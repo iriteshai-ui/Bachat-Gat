@@ -1,0 +1,397 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Bachat Gat ERP v2.0 — Client User Guide (EN / मराठी)</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Noto+Sans+Devanagari:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <style>
+    :root {
+      --navy-900: #0a1d30;
+      --navy-800: #0f2942;
+      --navy-700: #16324f;
+      --navy-100: #d9e2ec;
+      --navy-50: #f0f4f8;
+      --border: #dde3ea;
+      --muted: #64748b;
+      --bg: #f4f6f9;
+      --green: #047857;
+      --amber: #b45309;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: 'Inter', 'Noto Sans Devanagari', system-ui, sans-serif;
+      color: var(--navy-800);
+      background: var(--bg);
+      line-height: 1.55;
+      font-size: 13.5px;
+    }
+    .toolbar {
+      position: sticky; top: 0; z-index: 20;
+      background: var(--navy-900); color: #fff;
+      padding: 10px 20px; display: flex; align-items: center; justify-content: space-between;
+      box-shadow: 0 2px 8px rgba(10,29,48,0.18);
+    }
+    .toolbar button {
+      background: #fff; color: var(--navy-900); border: none; border-radius: 6px;
+      padding: 7px 14px; font-weight: 600; font-size: 12px; cursor: pointer;
+    }
+    .page {
+      max-width: 1040px; margin: 24px auto; background: #fff;
+      border: 1px solid var(--border); border-radius: 12px;
+      padding: 36px 42px; box-shadow: 0 4px 20px rgba(10,29,48,0.06);
+    }
+    .cover {
+      background: linear-gradient(135deg, var(--navy-900), var(--navy-700));
+      color: #fff; padding: 34px 36px; border-radius: 10px; margin-bottom: 26px;
+    }
+    .cover .badge {
+      display: inline-block; font-size: 11px; font-weight: 600;
+      background: rgba(255,255,255,0.14); border: 1px solid rgba(255,255,255,0.25);
+      padding: 4px 10px; border-radius: 999px; margin-bottom: 12px;
+    }
+    .cover h1 { margin: 0; font-size: 28px; line-height: 1.25; }
+    .cover .mr-title { font-size: 20px; color: #d9e2ec; margin-top: 6px; font-weight: 600; }
+    .cover p { margin: 12px 0 0; font-size: 13px; color: #bcccdc; max-width: 780px; }
+    .meta-grid {
+      display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin-top: 20px;
+    }
+    .meta-box {
+      background: rgba(255,255,255,0.08); border: 1px solid rgba(255,255,255,0.18);
+      border-radius: 8px; padding: 9px 12px; font-size: 11.5px;
+    }
+    .meta-box strong { display: block; color: #fff; font-size: 12px; }
+    h2 {
+      font-size: 18px; color: var(--navy-900);
+      border-bottom: 2px solid var(--navy-800);
+      padding-bottom: 6px; margin: 28px 0 12px;
+      page-break-after: avoid;
+    }
+    h2 span.mr { display: block; font-size: 13.5px; color: #334e68; font-weight: 600; margin-top: 2px; }
+    h3 {
+      font-size: 14px; color: var(--navy-800); margin: 18px 0 8px;
+      background: var(--navy-50); border-left: 4px solid var(--navy-800);
+      padding: 6px 10px; border-radius: 0 6px 6px 0;
+      page-break-after: avoid;
+    }
+    .bilingual-grid {
+      display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin: 10px 0 14px;
+    }
+    .box {
+      border: 1px solid var(--border); border-radius: 8px; padding: 12px 14px; background: #fafbfd;
+    }
+    .box .lang-tag {
+      font-size: 10px; font-weight: 700; text-transform: uppercase;
+      letter-spacing: 0.06em; color: var(--muted); margin-bottom: 4px;
+    }
+    .note {
+      background: #fffbeb; border: 1px solid #fcd34d; color: #78350f;
+      padding: 10px 14px; border-radius: 8px; font-size: 12px; margin: 12px 0;
+    }
+    table {
+      width: 100%; border-collapse: collapse; margin: 10px 0 16px;
+      font-size: 12px; page-break-inside: auto;
+    }
+    tr { page-break-inside: avoid; }
+    th, td {
+      border: 1px solid var(--border); padding: 7px 9px; text-align: left; vertical-align: top;
+    }
+    th { background: var(--navy-50); color: var(--navy-900); font-weight: 600; }
+    code {
+      background: #eef2f6; padding: 1px 5px; border-radius: 4px;
+      font-size: 11px; color: var(--navy-900); font-family: ui-monospace, Consolas, monospace;
+    }
+    .pill {
+      display: inline-block; padding: 2px 7px; border-radius: 999px;
+      font-size: 10.5px; font-weight: 600; background: var(--navy-100); color: var(--navy-900);
+    }
+    .pill.green { background: #d1fae5; color: #065f46; }
+    .pill.amber { background: #fef3c7; color: #92400e; }
+    .toc { columns: 2; gap: 24px; padding-left: 18px; font-size: 12.5px; }
+    .toc a { color: var(--navy-800); text-decoration: none; }
+    .toc a:hover { text-decoration: underline; }
+    .hierarchy {
+      background: var(--navy-900); color: #e2e8f0; border-radius: 8px;
+      padding: 14px 18px; font-family: ui-monospace, Consolas, monospace;
+      font-size: 12px; white-space: pre; overflow-x: auto; margin: 10px 0;
+    }
+    .footer {
+      margin-top: 32px; padding-top: 12px; border-top: 1px solid var(--border);
+      text-align: center; font-size: 11px; color: var(--muted);
+    }
+    @media print {
+      body { background: #fff; font-size: 11.5px; }
+      .toolbar { display: none !important; }
+      .page { border: none; box-shadow: none; margin: 0; padding: 12px 16px; max-width: 100%; }
+      .cover { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+      th { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+      .hierarchy { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+      .pill { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+      .note { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+      .page-break { page-break-before: always; }
+    }
+    @media (max-width: 720px) {
+      .page { padding: 18px; margin: 10px; }
+      .bilingual-grid, .meta-grid { grid-template-columns: 1fr; }
+      .toc { columns: 1; }
+    }
+  </style>
+</head>
+<body>
+  <div class="toolbar">
+    <div><strong>Bachat Gat ERP v2.0</strong> — Client Guidance Manual (English / मराठी)</div>
+    <button onclick="window.print()">Print / Save as PDF (प्रिंट / PDF)</button>
+  </div>
+
+  <main class="page">
+    <section class="cover">
+      <div class="badge">PRD v2.0 • Official Client User Manual / अधिकृत ग्राहक मार्गदर्शिका</div>
+      <h1>Bachat Gat ERP — Complete Product &amp; Field Guide</h1>
+      <div class="mr-title">बचत गट ईआरपी — संपूर्ण प्रणाली, मेनू व रकाना मार्गदर्शिका</div>
+      <p>Comprehensive bilingual handbook covering every portal, menu, screen, form field, role permission, financial statement, and daily workflow. / प्रत्येक पोर्टल, मेनू, स्क्रीन, फॉर्ममधील रकाने, भूमिका अधिकार, आर्थिक पत्रके व कार्यपद्धतींची संपूर्ण द्विभाषिक माहिती.</p>
+      <div class="meta-grid">
+        <div class="meta-box"><span>Product / प्रणाली</span><strong>Multi-Tenant SHG ERP</strong></div>
+        <div class="meta-box"><span>Languages / भाषा</span><strong>English &amp; मराठी</strong></div>
+        <div class="meta-box"><span>Version / आवृत्ती</span><strong>v2.0 (Demo + RLS Ready)</strong></div>
+        <div class="meta-box"><span>Demo Password</span><strong>demo123</strong></div>
+      </div>
+    </section>
+
+    <section>
+      <h3 style="margin-top:0">Table of Contents / अनुक्रमणिका</h3>
+      <ol class="toc">
+        <li><a href="#s1">Product Overview &amp; Hierarchy / प्रणालीचा आढावा</a></li>
+        <li><a href="#s2">Three Application Portals / तीन प्रमुख पोर्टल्स</a></li>
+        <li><a href="#s3">Roles &amp; Demo Accounts / भूमिका व डेमो खाती</a></li>
+        <li><a href="#s4">Global Header &amp; Sidebar / हेडर व साइडबार नियंत्रणे</a></li>
+        <li><a href="#s5">Platform Admin Menus &amp; Fields / प्लॅटफॉर्म प्रशासन</a></li>
+        <li><a href="#s6">Administrative ERP Menus &amp; All Fields / प्रशासकीय ईआरपी</a></li>
+        <li><a href="#s7">Member Self-Service Portal / सदस्य स्वयं-सेवा पोर्टल</a></li>
+        <li><a href="#s8">Public Registration Portal / सार्वजनिक नोंदणी पोर्टल</a></li>
+        <li><a href="#s9">10 Standard Account Heads / १० मानक खाते शीर्षके</a></li>
+        <li><a href="#s10">End-to-End Workflows / दैनंदिन कार्यपद्धती</a></li>
+        <li><a href="#s11">Status Glossary &amp; Rules / स्थिती शब्दकोश व नियम</a></li>
+      </ol>
+    </section>
+
+    <section id="s1">
+      <h2>1. Product Overview &amp; Multi-Tenant Architecture<span class="mr">१. प्रणालीचा आढावा व मल्टी-टेनंट संरचना</span></h2>
+      <div class="bilingual-grid">
+        <div class="box">
+          <div class="lang-tag">English</div>
+          <strong>Bachat Gat ERP</strong> is a scalable multi-tenant SaaS ERP built for federations, NGOs, trusts, and cooperatives operating Self Help Groups (SHGs). Each organization has strictly isolated data, exact integer-paise double-entry accounting, configurable RBAC, maker-checker approvals, custom EN/MR fields, and live financial statements.
+        </div>
+        <div class="box">
+          <div class="lang-tag">मराठी</div>
+          <strong>बचत गट ईआरपी</strong> ही अनेक स्वतंत्र महासंघ, एनजीओ, ट्रस्ट व सहकारी संस्थांसाठी तयार केलेली सुरक्षित मल्टी-टेनंट सास (SaaS) प्रणाली आहे. यात प्रत्येक संस्थेचा डेटा स्वतंत्र राहतो, पैशांमधील अचूक दुहेरी-नोंद लेखा, अधिकार-आधारित RBAC, मेकर-चेकर मंजुरी, सानुकूल रकाने आणि थेट आर्थिक पत्रके उपलब्ध आहेत.
+        </div>
+      </div>
+      <div class="hierarchy">Platform (प्लॅटफॉर्म)
+  └── Organization / Tenant (संस्था) — isolated by organization_id
+        └── Cluster (समूह)
+              └── SHG / Bachat Gat (बचत गट)
+                    └── Member (सदस्य)</div>
+      <div class="note">
+        <strong>Demo Notice / डेमो सूचना:</strong> This release stores data in browser <code>LocalStorage</code> (non-production mock authentication). Click <strong>Reset Demo Data</strong> in the top amber bar anytime to restore the original seeded dataset. / सध्याच्या आवृत्तीत डेमो डेटा ब्राउझरच्या <code>LocalStorage</code> मध्ये जतन राहतो. मूळ डेटा परत आणण्यासाठी <strong>डेमो डेटा रीसेट करा</strong> बटण वापरा.
+      </div>
+    </section>
+
+    <section id="s2">
+      <h2>2. Three Application Portals<span class="mr">२. तीन प्रमुख पोर्टल्स व वेब पत्ते</span></h2>
+      <table>
+        <thead><tr><th>Portal / पोर्टल</th><th>Route</th><th>Users / वापरकर्ते</th><th>Purpose (English)</th><th>उद्देश (मराठी)</th></tr></thead>
+        <tbody>
+          <tr><td><strong>Landing &amp; Login</strong></td><td><code>/</code>, <code>/login</code></td><td>All / सर्व</td><td>Product intro, one-click role cards, demo sign-in</td><td>प्रणालीची ओळख, एक-क्लिक भूमिका व लॉगिन</td></tr>
+          <tr><td><strong>Administrative ERP</strong></td><td><code>/app</code></td><td>Org, Cluster, SHG Admins, Accountant, Treasurer, Secretary, Auditor</td><td>Operations, savings, loans, ledger, reports, RBAC, customization</td><td>दैनंदिन कामकाज, बचत, कर्ज, लेखा, अहवाल व सेटिंग्ज</td></tr>
+          <tr><td><strong>Platform Admin</strong></td><td><code>/app/platform</code></td><td>Platform Super Admin / Support</td><td>Tenant approvals, plans, global settings, system health</td><td>संस्था मंजुरी, योजना व जागतिक सेटिंग्ज</td></tr>
+          <tr><td><strong>Member Self-Service</strong></td><td><code>/member</code></td><td>SHG Members</td><td>Mobile-first private savings, loans, dividends &amp; requests</td><td>स्वतःची बचत, कर्ज, लाभांश व विनंत्या पाहण्यासाठी पोर्टल</td></tr>
+          <tr><td><strong>Public Registration</strong></td><td><code>/register</code></td><td>Applicants (No Login)</td><td>Org/SHG/Member application forms &amp; status tracker</td><td>लॉगिनशिवाय अर्ज व संदर्भ क्रमांकाने स्थिती तपासणी</td></tr>
+        </tbody>
+      </table>
+    </section>
+
+    <section id="s3" class="page-break">
+      <h2>3. Roles, Permissions &amp; Demo Accounts<span class="mr">३. भूमिका, अधिकार व डेमो लॉगिन खाती (Password: <code>demo123</code>)</span></h2>
+      <table>
+        <thead><tr><th>Role (EN / मराठी)</th><th>Email</th><th>Tenant / Scope</th><th>Key Rights (EN / मराठी)</th></tr></thead>
+        <tbody>
+          <tr><td><strong>Platform Super Admin</strong><br>प्लॅटफॉर्म सुपर प्रशासक</td><td><code>platform@bachatgat.demo</code></td><td>Platform (All)</td><td>Approve/suspend orgs, manage plans &amp; settings. / संस्था मंजुरी, निलंबन, योजना व सेटिंग्ज.</td></tr>
+          <tr><td><strong>Organization Admin (Org A)</strong><br>संस्था प्रशासक (सह्याद्री)</td><td><code>admin@sahyadribachat.demo</code></td><td><code>ORG-SAH-01</code> (Full Org)</td><td>Full admin, unmasked KYC, reversals, RBAC, custom fields. / पूर्ण अधिकार, केवायसी, रिव्हर्सल व सेटिंग्ज.</td></tr>
+          <tr><td><strong>Organization Admin (Org B)</strong><br>संस्था प्रशासक (विदर्भ)</td><td><code>admin@vidarbhashg.demo</code></td><td><code>ORG-VID-02</code> (Full Org)</td><td>Isolated tenant admin for Vidarbha Sangh. / संस्था 'ब' साठी स्वतंत्र पूर्ण अधिकार.</td></tr>
+          <tr><td><strong>Cluster Admin</strong><br>समूह प्रशासक</td><td><code>cluster@sahyadribachat.demo</code></td><td>Haveli Cluster Only</td><td>Manage SHGs/members &amp; approve up to ₹1,00,000 in cluster. / समूहापुरते गट, सदस्य व ₹१ लाखांपर्यंत मंजुरी.</td></tr>
+          <tr><td><strong>SHG Admin</strong><br>बचत गट प्रशासक</td><td><code>shg@sahyadribachat.demo</code></td><td>Pragati SHG Only</td><td>Single SHG operations; approve up to ₹50,000. / एका गटाचे व्यवस्थापन व ₹५०,००० पर्यंत मंजुरी.</td></tr>
+          <tr><td><strong>Accountant (Maker)</strong><br>लेखापाल (मेकर)</td><td><code>accountant@sahyadribachat.demo</code></td><td>Whole Org A</td><td>Create vouchers/savings/loans/expenses; cannot self-approve. / नोंदी तयार करणे; स्वतः मंजूर करता येत नाही.</td></tr>
+          <tr><td><strong>Treasurer (Checker)</strong><br>खजिनदार (चेकर)</td><td><code>treasurer@sahyadribachat.demo</code></td><td>Whole Org A</td><td>Approve vouchers/loans (≤₹2L), expenses (≤₹1L). / तपासणी व मंजुरी (मेकर-चेकर चेकर भूमिका).</td></tr>
+          <tr><td><strong>Secretary</strong><br>सचिव</td><td><code>secretary@sahyadribachat.demo</code></td><td>Whole Org A</td><td>SHG/member registration &amp; approval coordination. / गट व सदस्य नोंदणी समन्वय.</td></tr>
+          <tr><td><strong>Auditor (Read-Only)</strong><br>लेखापरीक्षक</td><td><code>auditor@sahyadribachat.demo</code></td><td>Whole Org A</td><td>Read-only view &amp; export of statements &amp; audit logs. / केवळ पाहणे व डाउनलोड करणे.</td></tr>
+          <tr><td><strong>Member Self-Service</strong><br>बचत गट सदस्य</td><td><code>member@sahyadribachat.demo</code></td><td>Own Record (<code>M-101-01</code>)</td><td>Own savings, loans, dividends &amp; requests only. / केवळ स्वतःचा वैयक्तिक डेटा.</td></tr>
+        </tbody>
+      </table>
+      <p><strong>Permission Actions / कृती:</strong> <code>view</code>, <code>create</code>, <code>edit</code>, <code>approve</code>, <code>reject</code>, <code>delete</code>, <code>export</code>, <code>print</code>, <code>configure</code>, <code>reverse_transaction</code> &nbsp;|&nbsp; <strong>Scopes / कार्यक्षेत्र:</strong> <code>platform</code>, <code>organization</code>, <code>cluster</code>, <code>shg</code>, <code>self</code>.</p>
+    </section>
+
+    <section id="s4">
+      <h2>4. Global Header &amp; Sidebar Controls<span class="mr">४. मुख्य हेडर व साइडबार नियंत्रणे</span></h2>
+      <table>
+        <thead><tr><th>Control / नियंत्रण</th><th>English Description</th><th>मराठी माहिती</th></tr></thead>
+        <tbody>
+          <tr><td><strong>Demo Banner &amp; Reset</strong></td><td>Indicates mock mode; resets database to initial seeded state.</td><td>डेमो स्थिती दाखवते व मूळ डेटा परत आणते.</td></tr>
+          <tr><td><strong>Organization Switcher</strong></td><td>Switch between Platform Admin (<code>⚡</code>) and active organizations.</td><td>प्लॅटफॉर्म मोड व संस्थांमध्ये त्वरित बदल.</td></tr>
+          <tr><td><strong>Active Role Switcher</strong></td><td>Demo shortcut to test RBAC permissions across roles live.</td><td>विविध भूमिकांचे अधिकार तपासण्यासाठी त्वरित निवड.</td></tr>
+          <tr><td><strong>Language Toggle (EN / मराठी)</strong></td><td>Translates menus, forms, charts, dates &amp; reports immediately.</td><td>संपूर्ण प्रणाली इंग्रजी किंवा मराठी भाषेत बदलते.</td></tr>
+          <tr><td><strong>Notifications Bell</strong></td><td>Unread pending approvals, EMI reminders &amp; applications; Mark all read.</td><td>प्रलंबित मंजुरी, हप्ता व अर्ज सूचना.</td></tr>
+          <tr><td><strong>Sidebar Quick Links</strong></td><td>Direct jump to Member/Public portals + collapse toggle.</td><td>सदस्य/सार्वजनिक पोर्टल लिंक व साइडबार लहान करणे.</td></tr>
+        </tbody>
+      </table>
+    </section>
+
+    <section id="s5">
+      <h2>5. Platform Admin Menus &amp; Fields<span class="mr">५. प्लॅटफॉर्म प्रशासन मेनू व रकाने</span></h2>
+      <table>
+        <thead><tr><th>Menu &amp; Route</th><th>Screens / Key Fields (English)</th><th>तपशील व रकाने (मराठी)</th></tr></thead>
+        <tbody>
+          <tr><td><strong>Platform Overview</strong><br><code>/app/platform</code></td><td>KPIs (Active Tenants, Pending Apps, Clusters/SHGs, Members), Tenant Usage Table (Counts only — no financial exposure), System Health &amp; Activity Logs.</td><td>सक्रिय संस्था, प्रलंबित अर्ज, समूह/गट/सदस्य संख्या, संस्था वापर तक्ता आणि प्रणाली आरोग्य व ऑडिट.</td></tr>
+          <tr><td><strong>Tenants &amp; Onboarding</strong><br><code>/app/platform/orgs</code></td><td><strong>Onboarding Queue:</strong> Org Name, Ref No, Contact, Mobile, Email, Address, District, State, PIN, Expected Clusters/SHGs, <em>Approve &amp; Provision</em> / <em>Reject</em>.<br><strong>Registered Tenants:</strong> Plan selector, Support View, Suspend/Activate.</td><td>नवीन संस्था अर्जांची तपासणी व मंजुरी (१० मानक खाते शीर्षकांसह नवीन संस्था तयार होते). नोंदणीकृत संस्थांची योजना बदल व निलंबन/सक्रियता.</td></tr>
+          <tr><td><strong>Subscription Plans</strong><br><code>/app/platform/plans</code></td><td>Trial, Basic, Standard, Enterprise — Monthly Price (Demo), Limits (<code>maxClusters</code>, <code>maxShgs</code>, <code>maxMembers</code>, <code>maxUsers</code>, <code>maxCustomFields</code>), 9 Feature Flags.</td><td>ट्रायल, बेसिक, स्टँडर्ड व एंटरप्राइझ योजनांच्या मर्यादा व मॉड्यूल अधिकार (डेमो मोड).</td></tr>
+          <tr><td><strong>Platform Settings</strong><br><code>/app/platform/settings</code></td><td>Platform Name (EN), Platform Name (MR), Support Email, Default Language, Allow Public Org Registration toggle, 6 Global Module toggles.</td><td>प्लॅटफॉर्मचे नाव (EN/MR), सहाय्य ईमेल, मूळ भाषा, सार्वजनिक संस्था नोंदणी परवानगी आणि ६ जागतिक मॉड्यूल्स.</td></tr>
+        </tbody>
+      </table>
+    </section>
+
+    <section id="s6" class="page-break">
+      <h2>6. Administrative ERP Menus &amp; ALL Fields<span class="mr">६. प्रशासकीय ईआरपी मेनू व सर्व रकाने</span></h2>
+
+      <h3>6.1 Dashboard / डॅशबोर्ड (<code>/app</code>)</h3>
+      <p><strong>Includes:</strong> Ledger Balanced Badge, Plan Badge, 4 Financial KPIs (Total Member Savings, Outstanding Loans, Cash &amp; Bank Balance + Surplus, Fixed Deposits), 4 Count KPIs (Clusters, Active SHGs, Registered Members, Pending Approvals), <strong>Monthly Savings Chart (Apr–Mar)</strong>, <strong>Member Loan Account Pie Chart</strong>, Recent Transactions table, Subscription Usage bars, Cluster Savings &amp; Loan Summary.</p>
+
+      <h3>6.2 Organization, Clusters, SHGs &amp; Members / संस्था, समूह, गट व सदस्य</h3>
+      <table>
+        <thead><tr><th>Menu &amp; Route</th><th>All Form Fields (English / मराठी)</th><th>Features / वैशिष्ट्ये</th></tr></thead>
+        <tbody>
+          <tr><td><strong>Organization Profile</strong><br><code>/app/organization</code></td><td>Name EN (नाव इंग्रजी), Name MR (नाव मराठी), Registration No (नोंदणी क्र.), Contact Person (संपर्क व्यक्ती), Mobile (मोबाईल), Email (ईमेल), District (जिल्हा), Default Language (मूळ भाषा), Address (पत्ता), <em>Custom Fields</em>.</td><td>Org Admin editable; tenant-scoped config.</td></tr>
+          <tr><td><strong>Cluster Management</strong><br><code>/app/clusters</code></td><td>Cluster Code (समूह कोड), Block (तालुका), Name EN, Name MR, District (जिल्हा), Coordinator Name (समन्वयक), Coordinator Mobile, <em>Custom Fields</em>.</td><td>Search, sort, CSV export, plan limit check.</td></tr>
+          <tr><td><strong>SHG Management</strong><br><code>/app/shgs</code></td><td>Cluster (समूह), SHG Code Org Unique (अद्वितीय कोड), Name EN, Name MR, Village/Ward (गाव/प्रभाग), Meeting Day (बैठकीचा दिवस), Monthly Savings ₹ (मासिक बचत), Default Loan Interest % p.a. (व्याज दर), Bank Name, IFSC Code, <em>Custom Fields</em>.</td><td>Cluster filter, org-unique validation, CSV export.</td></tr>
+          <tr><td><strong>Member Management</strong><br><code>/app/members</code></td><td>SHG, Member Code Org Unique (सदस्य क्र.), Full Name EN, Full Name MR, Mobile, Role in SHG (<code>member/president/secretary/treasurer</code>), Opening Savings ₹ (प्रारंभिक बचत), Address, Enable Portal Access checkbox, <em>Custom Fields</em>.</td><td>2 Tabs: Directory (masked KYC unless permitted) &amp; Pending Public/Member Applications (Approve/Reject).</td></tr>
+        </tbody>
+      </table>
+
+      <h3>6.3 Financial Core Modules / आर्थिक व्यवस्थापन मॉड्यूल्स</h3>
+      <table>
+        <thead><tr><th>Menu &amp; Route</th><th>All Form Fields (English / मराठी)</th><th>Accounting / विशेष वैशिष्ट्ये</th></tr></thead>
+        <tbody>
+          <tr><td><strong>Member Savings</strong><br><code>/app/savings</code></td><td>Member (सदस्य), FY Month Apr–Mar (महिना), Entry Type (<code>monthly_deposit</code>, <code>voluntary_deposit</code>, <code>withdrawal</code>), Amount ₹ (रक्कम), Payment Mode (<code>cash/bank/upi</code>), Notes (टीप).</td><td>Auto-posts balanced voucher to Account <code>2001</code>. Shows opening, FY net &amp; cumulative cards.</td></tr>
+          <tr><td><strong>Loan Management</strong><br><code>/app/loans</code></td><td><strong>Sanction Loan:</strong> Member, Purpose (उद्देश), Principal ₹ (मुद्दल), Interest Rate % p.a., Tenure Months (कालावधी), Method (<code>Reducing Balance</code> / <code>Flat Rate</code>), <em>Custom Fields</em>.<br><strong>Record Repayment:</strong> Principal ₹, Interest ₹, Penalty ₹, Payment Mode.</td><td>Live EMI preview. Maker-checker routes new loans to Approvals. Repayment auto-splits <code>1004</code>/<code>4001</code>/<code>4002</code> &amp; closes loan at ₹0.</td></tr>
+          <tr><td><strong>Ledger &amp; Transactions</strong><br><code>/app/transactions</code></td><td><strong>New Voucher:</strong> Type, Payment Mode, Narration (तपशील), Account Head / Debit ₹ / Credit ₹ lines.<br><strong>Custom Account Head:</strong> Code, Category (<code>asset/liability/equity/income/expense</code>), Name EN, Name MR.</td><td>Blocks unbalanced entries (<code>Dr ≠ Cr</code>). Supports immutable <strong>Reverse</strong> entry creation. Houses Chart of Accounts (10 Standard + Custom).</td></tr>
+          <tr><td><strong>Bank Management</strong><br><code>/app/banking</code></td><td>Account Name, Bank Name, Branch, Account Number, IFSC Code, Opening Balance ₹, Account Type (<code>savings/current</code>).</td><td>Card grid displaying account details &amp; current balances.</td></tr>
+          <tr><td><strong>Fixed Deposits</strong><br><code>/app/fixed-deposits</code></td><td>Bank Name, FD Number, Principal ₹, Interest Rate %, Start Date, Maturity Date.</td><td>Live quarterly-compounding Projected Maturity Value.</td></tr>
+          <tr><td><strong>Expenses &amp; Receipts</strong><br><code>/app/expenses</code></td><td><strong>Expense:</strong> Category, Vendor Name, Amount ₹, Mode, Description.<br><strong>Other Receipt:</strong> Category (<code>admission_fee/late_fine/grant/donation/misc</code>), Received From, Amount ₹, Description.</td><td>2 Tabs: Expenses (खर्च) &amp; Other Receipts (इतर जमा).</td></tr>
+          <tr><td><strong>Dividend Management</strong><br><code>/app/dividends</code></td><td>SHG, Surplus Amount ₹ (अतिरिक्त रक्कम), Distribute % (वाटप टक्केवारी).</td><td>Auto-computes equal payout per active member in selected SHG.</td></tr>
+        </tbody>
+      </table>
+
+      <h3>6.4 Reports, Governance &amp; Configuration / अहवाल, नियम व सानुकूलन</h3>
+      <table>
+        <thead><tr><th>Menu &amp; Route</th><th>Tabs / All Fields (English / मराठी)</th></tr></thead>
+        <tbody>
+          <tr><td><strong>Financial Reports</strong><br><code>/app/reports</code></td><td><strong>Controls:</strong> Bilingual Layout checkbox (EN/MR), Consolidated/SHG filter, Print/PDF.<br><strong>4 Tabs:</strong> (1) <em>3 Primary Statements</em> — Balance Sheet (ताळेबंद), Income &amp; Expenditure (उत्पन्न व खर्च), Receipts &amp; Payments (प्राप्ती व शोधन); (2) <em>Trial Balance</em> (तेरीज पत्रक + CSV); (3) <em>Cluster / Member Consolidated Reports</em> (+ CSV); (4) <em>Custom Report Builder</em> (Entity, Template Name, Column chips, Save Template, Export).</td></tr>
+          <tr><td><strong>Approval Workflows</strong><br><code>/app/approvals</code></td><td>Maker-Checker ON/OFF badge, pending queue cards (Title, Entity, Status, Summary, Maker, Amount, Timestamp), Approve/Reject actions. Blocks self-approval automatically.</td></tr>
+          <tr><td><strong>Users &amp; RBAC</strong><br><code>/app/users-roles</code></td><td>2 Tabs: <em>Roles &amp; Permission Rules</em> + <em>Organization Users</em>.<br><strong>Create Custom Role Fields:</strong> Role Code, Data Scope (<code>organization/cluster/shg</code>), Name EN, Name MR, Description.</td></tr>
+          <tr><td><strong>Customization Engine</strong><br><code>/app/customization</code></td><td>Gated by subscription plan. 2 Tabs: <em>Custom Fields Engine</em> (Entity, Field Type, Key, Label EN, Label MR, Dropdown Options, Required flag; protects referenced fields from deletion) + <em>Workflow Builder</em> (Sequential step cards &amp; approver roles).</td></tr>
+          <tr><td><strong>Audit Logs</strong><br><code>/app/audit-logs</code></td><td>Immutable log columns: Timestamp, Actor &amp; Role, Action, Resource, Details, Severity (<code>info/warning/security</code>).</td></tr>
+          <tr><td><strong>System Settings</strong><br><code>/app/settings</code></td><td>Maker-Checker toggle, Member Self-Service Portal toggle, Default Loan Interest (% p.a.), Interest Method (Reducing/Flat), Monthly Savings Target (₹).</td></tr>
+        </tbody>
+      </table>
+    </section>
+
+    <section id="s7">
+      <h2>7. Member Self-Service Portal (<code>/member</code>)<span class="mr">७. सदस्य स्वयं-सेवा पोर्टल (मोबाईल-प्रथम)</span></h2>
+      <table>
+        <thead><tr><th>Tab / Route</th><th>Fields &amp; Capabilities (English / मराठी)</th></tr></thead>
+        <tbody>
+          <tr><td><strong>My Dashboard</strong> (<code>/member</code>)</td><td>Member Code, Role, Name (EN/MR), SHG &amp; Cluster, 4 KPIs (Current Savings Balance, Outstanding Loan Principal, Interest Paid, Est. Monthly Interest Payable), Dividend History, <strong>Download Statement (CSV)</strong>, <strong>Print Statement</strong>.</td></tr>
+          <tr><td><strong>My Savings</strong> (<code>/member/savings</code>)</td><td>Total savings balance header, CSV export, month-by-month deposit &amp; voluntary top-up history.</td></tr>
+          <tr><td><strong>My Loans</strong> (<code>/member/loans</code>)</td><td>Own loans (Loan No, Purpose, Rate, Method, Status, Principal, Outstanding, EMI, Interest Paid) + Repayment History.</td></tr>
+          <tr><td><strong>Requests &amp; Docs</strong> (<code>/member/requests</code>)</td><td><strong>Form Fields:</strong> Request Type (<code>Apply for Loan</code> / <code>Request Profile Update</code>), Requested Amount ₹ (loans), Details/Purpose. Shows submitted request tracker.</td></tr>
+          <tr><td><strong>My Profile</strong> (<code>/member/profile</code>)</td><td>Read-only: Member Code, Name (EN/MR), Mobile, Masked KYC, SHG, Joined Date, Address.</td></tr>
+        </tbody>
+      </table>
+    </section>
+
+    <section id="s8">
+      <h2>8. Public Registration Portal (<code>/register</code>)<span class="mr">८. सार्वजनिक नोंदणी पोर्टल (लॉगिन आवश्यक नाही)</span></h2>
+      <div class="note"><strong>Security Rule / सुरक्षा नियम:</strong> Public submissions always create <strong>pending applications</strong> for admin review — never instant active records. / सार्वजनिक अर्ज नेहमी मंजुरीसाठी प्रलंबित नोंद तयार करतात.</div>
+      <table>
+        <thead><tr><th>Page &amp; Route</th><th>All Fields (English / मराठी)</th></tr></thead>
+        <tbody>
+          <tr><td><strong>Register Organization</strong><br><code>/register/organization</code></td><td>Organization Name EN*, Name MR, Organization Type (Federation/NGO/Trust/Cooperative), Registration Number, Contact Person*, Mobile*, Email*, District*, PIN Code*, Preferred Language, Expected Clusters, Expected SHGs, Address*, Supporting Document Upload (simulated), Anti-Abuse Verification Checkbox*.</td></tr>
+          <tr><td><strong>SHG / Member Application</strong><br><code>/register/member</code></td><td>Application Type (<code>Member Registration</code> / <code>New SHG Registration</code>), Select Organization*, Full Name / Proposed SHG Name*, Mobile*, Village/Ward*, Anti-Abuse Verification Checkbox*.</td></tr>
+          <tr><td><strong>Track Application Status</strong><br><code>/register/track</code></td><td>Reference Number input + Track button. Sample references: <code>ORG-APP-2026-1042</code> (Org Onboarding), <code>MEM-APP-2026-4410</code> (Member Request).</td></tr>
+        </tbody>
+      </table>
+    </section>
+
+    <section id="s9" class="page-break">
+      <h2>9. 10 Standard Account Heads (Double-Entry Chart)<span class="mr">९. १० मानक खाते शीर्षके (दुहेरी-नोंद लेखा तक्ता)</span></h2>
+      <table>
+        <thead><tr><th>Code</th><th>Account Head (English)</th><th>खाते शीर्षक (मराठी)</th><th>Category</th><th>Normal Balance</th><th>Statement Mapping</th></tr></thead>
+        <tbody>
+          <tr><td><code>1001</code></td><td>Cash in Hand</td><td>रोख शिल्लक</td><td>Asset</td><td>Debit</td><td>Balance Sheet, R&amp;P</td></tr>
+          <tr><td><code>1002</code></td><td>Bank Account</td><td>बँक खाते</td><td>Asset</td><td>Debit</td><td>Balance Sheet, R&amp;P</td></tr>
+          <tr><td><code>1003</code></td><td>Fixed Deposit</td><td>मुदत ठेव</td><td>Asset</td><td>Debit</td><td>Balance Sheet</td></tr>
+          <tr><td><code>1004</code></td><td>Member Loans Receivable</td><td>सदस्य कर्ज येणे</td><td>Asset</td><td>Debit</td><td>Balance Sheet</td></tr>
+          <tr><td><code>2001</code></td><td>Member Savings / Deposits</td><td>सदस्य बचत ठेव</td><td>Liability</td><td>Credit</td><td>Balance Sheet</td></tr>
+          <tr><td><code>2002</code></td><td>External / Bank Loan Payable</td><td>बँक कर्ज देणे</td><td>Liability</td><td>Credit</td><td>Balance Sheet</td></tr>
+          <tr><td><code>3001</code></td><td>Reserve Fund / Surplus</td><td>राखीव निधी / अतिरिक्त</td><td>Equity</td><td>Credit</td><td>Balance Sheet</td></tr>
+          <tr><td><code>4001</code></td><td>Interest Income on Loans</td><td>कर्ज व्याज उत्पन्न</td><td>Income</td><td>Credit</td><td>I&amp;E, R&amp;P</td></tr>
+          <tr><td><code>4002</code></td><td>Other Receipts / Fees / Fines</td><td>इतर जमा / शुल्क / दंड</td><td>Income</td><td>Credit</td><td>I&amp;E, R&amp;P</td></tr>
+          <tr><td><code>5001</code></td><td>Administrative &amp; Operating Expenses</td><td>प्रशासकीय व संचालन खर्च</td><td>Expense</td><td>Debit</td><td>I&amp;E, R&amp;P</td></tr>
+        </tbody>
+      </table>
+    </section>
+
+    <section id="s10">
+      <h2>10. End-to-End Operational Workflows<span class="mr">१०. दैनंदिन कार्यपद्धती (सुरुवातीपासून शेवटपर्यंत)</span></h2>
+      <table>
+        <thead><tr><th>#</th><th>Workflow Step (English)</th><th>कार्यपद्धती (मराठी)</th></tr></thead>
+        <tbody>
+          <tr><td><strong>1</strong></td><td><strong>Org Onboarding:</strong> Submit <code>/register/organization</code> → Track via ref no → Platform Admin approves in <code>/app/platform/orgs</code> (auto-creates 10 account heads).</td><td><strong>संस्था नोंदणी:</strong> अर्ज सादर करा → प्लॅटफॉर्म प्रशासकाकडून मंजुरी → १० मानक खाते शीर्षकांसह नवीन संस्था तयार.</td></tr>
+          <tr><td><strong>2</strong></td><td><strong>Structure Setup:</strong> Update Org Profile → Create Clusters → Register SHGs → Add Members (or approve pending public applications).</td><td><strong>रचना उभारणी:</strong> संस्थेची माहिती → समूह → बचत गट → सदस्य नोंदणी (किंवा सार्वजनिक अर्ज मंजुरी).</td></tr>
+          <tr><td><strong>3</strong></td><td><strong>Monthly Savings:</strong> Record deposits in <code>/app/savings</code> → auto-posts balanced double-entry voucher (Dr Cash/Bank, Cr Member Savings <code>2001</code>).</td><td><strong>मासिक बचत:</strong> बचत नोंद करा → लेजरमध्ये आपोआप संतुलित दुहेरी-नोंद तयार होते.</td></tr>
+          <tr><td><strong>4</strong></td><td><strong>Loan &amp; Repayment:</strong> Accountant applies loan → Checker approves in <code>/app/approvals</code> (no self-approval) → Repayments split Principal, Interest &amp; Penalty.</td><td><strong>कर्ज व परतफेड:</strong> कर्ज अर्ज → खजिनदाराची मंजुरी → परतफेड करताना मुद्दल, व्याज व दंड वेगवेगळे नोंदवले जाते.</td></tr>
+          <tr><td><strong>5</strong></td><td><strong>Reports &amp; Audit:</strong> Open <code>/app/reports</code> → enable <em>Bilingual Layout</em> → Print PDF / Export CSV → review Audit Logs.</td><td><strong>अहवाल व ऑडिट:</strong> द्विभाषिक आर्थिक पत्रके पहा → PDF प्रिंट किंवा CSV डाउनलोड → ऑडिट नोंदी तपासा.</td></tr>
+        </tbody>
+      </table>
+    </section>
+
+    <section id="s11">
+      <h2>11. Status Glossary &amp; Key Validation Rules<span class="mr">११. स्थिती शब्दकोश व प्रमुख वैधता नियम</span></h2>
+      <table>
+        <thead><tr><th>Status</th><th>English / मराठी</th><th>Status</th><th>English / मराठी</th></tr></thead>
+        <tbody>
+          <tr><td><span class="pill">draft</span></td><td>Draft / मसुदा</td><td><span class="pill green">active</span></td><td>Active / सक्रिय</td></tr>
+          <tr><td><span class="pill">submitted</span></td><td>Submitted / सादर केलेले</td><td><span class="pill green">posted</span></td><td>Posted / नोंदवलेले</td></tr>
+          <tr><td><span class="pill amber">under_review</span></td><td>Under Review / तपासणी सुरू</td><td><span class="pill">reversed</span></td><td>Reversed / उलट केलेले</td></tr>
+          <tr><td><span class="pill amber">pending_approval</span></td><td>Pending Approval / मंजुरी प्रलंबित</td><td><span class="pill">closed</span></td><td>Closed / बंद</td></tr>
+          <tr><td><span class="pill green">approved</span></td><td>Approved / मंजूर</td><td><span class="pill amber">overdue</span></td><td>Overdue / थकीत</td></tr>
+          <tr><td><span class="pill green">distributed</span></td><td>Distributed / वाटप झालेले</td><td><span class="pill">matured</span></td><td>Matured / पूर्ण झालेले</td></tr>
+        </tbody>
+      </table>
+      <ul>
+        <li><strong>Org-Scoped Uniqueness / अद्वितीयता:</strong> SHG Codes and Member Codes must be unique inside an organization.</li>
+        <li><strong>Balanced Double-Entry / संतुलित लेखा:</strong> <code>Total Debit = Total Credit</code> is strictly enforced before posting any voucher.</li>
+        <li><strong>Maker-Checker Separation / मेकर-चेकर:</strong> Creators cannot approve their own transactions or loans when enabled.</li>
+        <li><strong>Protected Custom Fields / संरक्षित रकाने:</strong> Fields referenced by existing records cannot be deleted without migration.</li>
+        <li><strong>Subscription Quotas / योजना मर्यादा:</strong> Dynamic limits control Clusters, SHGs, Members, and Custom Fields per organization.</li>
+      </ul>
+    </section>
+
+    <footer class="footer">
+      Bachat Gat ERP v2.0 — Official Bilingual Client User Guide (English &amp; Marathi) • बचत गट ईआरपी आवृत्ती २.०<br>
+      Click <strong>Print / Save as PDF</strong> in the top bar to generate a client-ready PDF copy.
+    </footer>
+  </main>
+</body>
+</html>
