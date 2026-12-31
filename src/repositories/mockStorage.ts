@@ -45,6 +45,18 @@ function ensureCompatibility(db: DatabaseState): DatabaseState {
   const missingRoles = defaultRoles.filter((dr) => !existingRoles.some((er) => er.code === dr.code));
   const roles = [...existingRoles, ...missingRoles];
 
+  // Merge seed users/memberships added in newer releases (e.g. Bazar roles)
+  // into databases saved by older versions, without wiping existing data.
+  const seed = createSeedDatabase();
+  const existingUsers = db.users || [];
+  const missingUsers = seed.users.filter((su) => !existingUsers.some((u) => u.id === su.id));
+  const users = [...existingUsers, ...missingUsers];
+  const existingMemberships = db.memberships || [];
+  const missingMemberships = seed.memberships.filter(
+    (sm) => !existingMemberships.some((m) => m.id === sm.id),
+  );
+  const memberships = [...existingMemberships, ...missingMemberships];
+
   const bazar = db.bazar && db.bazar.products && db.bazar.products.length > 0
     ? db.bazar
     : createBazarSeedSlice();
@@ -63,6 +75,8 @@ function ensureCompatibility(db: DatabaseState): DatabaseState {
     ...db,
     platformSettings,
     roles,
+    users,
+    memberships,
     accountHeads,
     financialPeriods,
     bazar,
