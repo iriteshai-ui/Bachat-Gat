@@ -9,6 +9,7 @@ import {
   Layers,
   ShieldCheck,
   Sliders,
+  Store,
   UserCheck,
   Users,
 } from 'lucide-react';
@@ -48,6 +49,9 @@ export const LandingPage: React.FC = () => {
           </div>
           <div className="flex items-center gap-2">
             <LanguageToggle compact />
+            <Button variant="outline" size="sm" onClick={() => navigate('/bazar/login')}>
+              <Store className="w-3.5 h-3.5" /> {t('bazar.brandName')}
+            </Button>
             <Button variant="outline" size="sm" onClick={() => navigate('/register')}>
               {t('app.portalPublic')}
             </Button>
@@ -96,6 +100,15 @@ export const LandingPage: React.FC = () => {
             >
               <Users className="w-4 h-4" />
               {t('landing.openMember')}
+            </Button>
+            <Button
+              size="lg"
+              variant="outline"
+              className="border-amber-300 bg-amber-400 text-navy-950 hover:bg-amber-300"
+              onClick={() => navigate('/bazar/login')}
+            >
+              <Store className="w-4 h-4" />
+              {t('bazar.loginTitle')}
             </Button>
             <Button
               size="lg"

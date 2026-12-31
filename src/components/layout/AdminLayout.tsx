@@ -25,6 +25,7 @@ import {
   Settings,
   ShieldCheck,
   Sliders,
+  Store,
   Users,
   Wallet,
   X,
@@ -98,15 +99,21 @@ export const AdminLayout: React.FC = () => {
             { to: '/app/organization', labelKey: 'nav.organizations', icon: <Building2 className="w-4 h-4" /> },
             { to: '/app/clusters', labelKey: 'nav.clusters', icon: <Layers className="w-4 h-4" /> },
             { to: '/app/shgs', labelKey: 'nav.shgs', icon: <FolderKanban className="w-4 h-4" /> },
-            { to: '/app/members', labelKey: 'nav.members', icon: <Users className="w-4 h-4" /> },
+            { to: '/app/members', labelKey: 'nav.members', icon: <Users className="w-4 h-4" />, end: true },
+            { to: '/app/members/register', labelKey: 'nav.memberRegister', icon: <FileSpreadsheet className="w-4 h-4" /> },
           ],
         },
         {
           titleKey: 'nav.groupFinance',
           items: [
-            { to: '/app/savings', labelKey: 'nav.savings', icon: <PiggyBank className="w-4 h-4" /> },
-            { to: '/app/loans', labelKey: 'nav.loans', icon: <BadgeIndianRupee className="w-4 h-4" /> },
-            { to: '/app/transactions', labelKey: 'nav.transactions', icon: <Receipt className="w-4 h-4" /> },
+            { to: '/app/savings', labelKey: 'nav.savings', icon: <PiggyBank className="w-4 h-4" />, end: true },
+            { to: '/app/savings/entries', labelKey: 'nav.savingsEntries', icon: <PiggyBank className="w-4 h-4" /> },
+            { to: '/app/savings/ledger', labelKey: 'nav.savingsLedger', icon: <Wallet className="w-4 h-4" /> },
+            { to: '/app/loans', labelKey: 'nav.loans', icon: <BadgeIndianRupee className="w-4 h-4" />, end: true },
+            { to: '/app/loans/list', labelKey: 'nav.loansList', icon: <BadgeIndianRupee className="w-4 h-4" /> },
+            { to: '/app/transactions', labelKey: 'nav.transactions', icon: <Receipt className="w-4 h-4" />, end: true },
+            { to: '/app/transactions/micro-bank', labelKey: 'nav.microBankLedger', icon: <Landmark className="w-4 h-4" /> },
+            { to: '/app/transactions/cash-bank', labelKey: 'nav.cashBankBook', icon: <Landmark className="w-4 h-4" /> },
             { to: '/app/banking', labelKey: 'nav.banking', icon: <Landmark className="w-4 h-4" /> },
             { to: '/app/fixed-deposits', labelKey: 'nav.fixedDeposits', icon: <Wallet className="w-4 h-4" /> },
             { to: '/app/expenses', labelKey: 'nav.expenses', icon: <CreditCard className="w-4 h-4" /> },
@@ -116,7 +123,8 @@ export const AdminLayout: React.FC = () => {
         {
           titleKey: 'nav.groupReports',
           items: [
-            { to: '/app/reports', labelKey: 'nav.reports', icon: <FileSpreadsheet className="w-4 h-4" /> },
+            { to: '/app/reports', labelKey: 'nav.reports', icon: <FileSpreadsheet className="w-4 h-4" />, end: true },
+            { to: '/app/reports/directory', labelKey: 'nav.reportsDirectory', icon: <FileSpreadsheet className="w-4 h-4" /> },
             { to: '/app/approvals', labelKey: 'nav.approvals', icon: <CheckSquare className="w-4 h-4" />, badgeCount: pendingApprovalsCount },
             { to: '/app/audit-logs', labelKey: 'nav.auditLogs', icon: <Activity className="w-4 h-4" /> },
           ],
@@ -167,6 +175,18 @@ export const AdminLayout: React.FC = () => {
 
       {/* Nav Groups */}
       <nav className="flex-1 overflow-y-auto py-3 px-2 space-y-4">
+        <div className="px-1">
+          <button
+            onClick={() => {
+              setMobileOpen(false);
+              navigate('/bazar');
+            }}
+            className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-xs font-semibold bg-amber-400/15 text-amber-300 border border-amber-400/30 hover:bg-amber-400/25 transition-colors"
+          >
+            <Store className="w-4 h-4 shrink-0" />
+            {!collapsed && <span className="truncate">{t('bazar.brandName')} →</span>}
+          </button>
+        </div>
         {navGroups.map((group) => (
           <div key={group.titleKey}>
             {!collapsed && (

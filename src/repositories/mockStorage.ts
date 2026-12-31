@@ -1,8 +1,73 @@
-import type { DatabaseState } from '../domain/types';
-import { createSeedDatabase } from './seedData';
+import { ensureOrganizationAccountHeads } from '../domain/accounting';
+import type { DatabaseState, FinancialPeriod } from '../domain/types';
+import { createBazarSeedSlice } from './bazarSeedData';
+import { createDefaultRoles, createSeedDatabase } from './seedData';
 
 const STORAGE_KEY = 'bachat_gat_erp_v2_db';
 export const CURRENT_SCHEMA_VERSION = 2;
+
+function ensureCompatibility(db: DatabaseState): DatabaseState {
+  let accountHeads = db.accountHeads || [];
+  for (const org of db.organizations) {
+    accountHeads = ensureOrganizationAccountHeads(accountHeads, org.id);
+  }
+
+  let financialPeriods: FinancialPeriod[] = db.financialPeriods || [];
+  if (financialPeriods.length === 0) {
+    financialPeriods = db.organizations.flatMap((org) => [
+      {
+        id: `fp_${org.id}_2526`,
+        organizationId: org.id,
+        code: '2025-26',
+        nameEn: 'FY 2025-26 (Apr 2025 – Mar 2026)',
+        nameMr: 'आर्थिक वर्ष २०२५-२६',
+        startDate: '2025-04-01',
+        endDate: '2026-03-31',
+        status: 'closed' as const,
+        closedAt: '2026-04-05T10:00:00.000Z',
+        closedByName: 'System Migration',
+      },
+      {
+        id: `fp_${org.id}_2627`,
+        organizationId: org.id,
+        code: '2026-27',
+        nameEn: 'FY 2026-27 (Apr 2026 – Mar 2027)',
+        nameMr: 'आर्थिक वर्ष २०२६-२७',
+        startDate: '2026-04-01',
+        endDate: '2027-03-31',
+        status: 'open' as const,
+      },
+    ]);
+  }
+
+  const defaultRoles = createDefaultRoles();
+  const existingRoles = db.roles || [];
+  const missingRoles = defaultRoles.filter((dr) => !existingRoles.some((er) => er.code === dr.code));
+  const roles = [...existingRoles, ...missingRoles];
+
+  const bazar = db.bazar && db.bazar.products && db.bazar.products.length > 0
+    ? db.bazar
+    : createBazarSeedSlice();
+
+  const platformSettings = db.platformSettings
+    ? {
+        ...db.platformSettings,
+        globalModules: {
+          ...db.platformSettings.globalModules,
+          bazar: db.platformSettings.globalModules?.bazar ?? true,
+        },
+      }
+    : db.platformSettings;
+
+  return {
+    ...db,
+    platformSettings,
+    roles,
+    accountHeads,
+    financialPeriods,
+    bazar,
+  };
+}
 
 export function readMockDatabase(): DatabaseState {
   try {
@@ -18,7 +83,7 @@ export function readMockDatabase(): DatabaseState {
       writeMockDatabase(seeded);
       return seeded;
     }
-    return parsed;
+    return ensureCompatibility(parsed);
   } catch {
     const seeded = createSeedDatabase();
     writeMockDatabase(seeded);

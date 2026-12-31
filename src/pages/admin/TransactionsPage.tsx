@@ -1,7 +1,18 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { ColumnDef } from '@tanstack/react-table';
-import { CheckCircle2, Download, Plus, RotateCcw } from 'lucide-react';
+import {
+  BookOpen,
+  CheckCircle2,
+  Download,
+  Eye,
+  FileSpreadsheet,
+  Landmark,
+  Paperclip,
+  Plus,
+  Printer,
+  RotateCcw,
+} from 'lucide-react';
 import { useApp } from '../../services/appContext';
 import {
   AccessRestricted,
@@ -11,87 +22,336 @@ import {
   FormField,
   Modal,
   PageHeader,
+  StatCard,
   StatusBadge,
   Tabs,
   inputCls,
 } from '../../components/ui';
 import { DataTable } from '../../components/ui/DataTable';
-import { validateDoubleEntry } from '../../domain/accounting';
+import {
+  TEN_MICRO_BANK_CATEGORIES,
+  computeAccountLedgerHistory,
+  detectDuplicateTransaction,
+  isDateInClosedPeriod,
+  validateDoubleEntry,
+} from '../../domain/accounting';
 import { formatCurrency, formatDate, toPaise, uid } from '../../domain/money';
-import { exportToCsv } from '../../services/exportUtils';
-import type { AccountCategory, AccountHead, FinancialTransaction } from '../../domain/types';
+import { canAccessScopeRecord } from '../../domain/rbac';
+import { exportToCsv, exportToExcel } from '../../services/exportUtils';
+import type {
+  AccountCategory,
+  AccountHead,
+  DocumentMetadata,
+  FinancialTransaction,
+  MicroBankCategory,
+} from '../../domain/types';
 
-export const TransactionsPage: React.FC = () => {
-  const { db, currentOrg, can, mutateDb, notify, language, currentUser } = useApp();
+type VoucherMode = 'receipt' | 'payment' | 'transfer' | 'adjustment';
+
+export const TransactionsPage: React.FC<{ defaultTab?: string }> = ({ defaultTab = 'ledger' }) => {
+  const { db, currentOrg, currentMembership, can, mutateDb, notify, language, currentUser } = useApp();
   const { t } = useTranslation();
   const viewPerm = can('transactions', 'view');
   const createPerm = can('transactions', 'create');
   const reversePerm = can('transactions', 'reverse_transaction');
   const approvePerm = can('transactions', 'approve');
   const configPerm = can('customization', 'configure');
+  const reconcilePerm = can('banking', 'edit');
 
-  const [tab, setTab] = useState('ledger');
+  const [tab, setTab] = useState(defaultTab);
   const [txModal, setTxModal] = useState(false);
   const [acctModal, setAcctModal] = useState(false);
-  const [txForm, setTxForm] = useState({
-    type: 'journal_adjustment' as FinancialTransaction['type'],
-    paymentMode: 'journal' as FinancialTransaction['paymentMode'],
-    narration: '',
-    lines: [
-      { accountHeadId: '', debit: '1000', credit: '0' },
-      { accountHeadId: '', debit: '0', credit: '1000' },
-    ],
-  });
-  const [acctForm, setAcctForm] = useState({ code: '', nameEn: '', nameMr: '', category: 'expense' as AccountCategory });
+  const [viewTx, setViewTx] = useState<FinancialTransaction | null>(null);
+
+  // Micro-Bank Ledger filters
+  const [selectedHeadId, setSelectedHeadId] = useState('');
+  const [ledgerShgId, setLedgerShgId] = useState('');
+  const [ledgerMemberId, setLedgerMemberId] = useState('');
+  const [ledgerFrom, setLedgerFrom] = useState('2026-04-01');
+  const [ledgerTo, setLedgerTo] = useState('2027-03-31');
+  const [includeSubAccounts, setIncludeSubAccounts] = useState(true);
+
+  // Cash & Bank Book tab filter
+  const [bookMode, setBookMode] = useState<'cash' | 'bank'>('bank');
+
+  useEffect(() => {
+    setTab(defaultTab);
+  }, [defaultTab]);
 
   const accountHeads = useMemo(
-    () => (currentOrg ? db.accountHeads.filter((a) => a.organizationId === currentOrg.id) : []),
+    () => (currentOrg ? db.accountHeads.filter((a) => a.organizationId === currentOrg.id && a.active) : []),
     [db.accountHeads, currentOrg]
   );
 
-  const txs = useMemo(
-    () => (currentOrg ? db.transactions.filter((tx) => tx.organizationId === currentOrg.id) : []),
-    [db.transactions, currentOrg]
+  const shgs = useMemo(
+    () =>
+      currentOrg
+        ? db.shgs.filter(
+            (s) =>
+              s.organizationId === currentOrg.id &&
+              canAccessScopeRecord(viewPerm.scope, currentMembership, { clusterId: s.clusterId, shgId: s.id })
+          )
+        : [],
+    [db.shgs, currentOrg, viewPerm.scope, currentMembership]
   );
+
+  const members = useMemo(
+    () =>
+      currentOrg
+        ? db.members.filter(
+            (m) =>
+              m.organizationId === currentOrg.id &&
+              canAccessScopeRecord(viewPerm.scope, currentMembership, { clusterId: m.clusterId, shgId: m.shgId, memberId: m.id })
+          )
+        : [],
+    [db.members, currentOrg, viewPerm.scope, currentMembership]
+  );
+
+  const periods = useMemo(
+    () => (currentOrg ? (db.financialPeriods || []).filter((p) => p.organizationId === currentOrg.id) : []),
+    [db.financialPeriods, currentOrg]
+  );
+
+  const txs = useMemo(
+    () =>
+      currentOrg
+        ? db.transactions.filter(
+            (tx) =>
+              tx.organizationId === currentOrg.id &&
+              canAccessScopeRecord(viewPerm.scope, currentMembership, {
+                clusterId: tx.clusterId,
+                shgId: tx.shgId,
+                memberId: tx.memberId,
+              })
+          )
+        : [],
+    [db.transactions, currentOrg, viewPerm.scope, currentMembership]
+  );
+
+  // Transaction Entry form state
+  const [entryMode, setEntryMode] = useState<VoucherMode>('receipt');
+  const [txForm, setTxForm] = useState({
+    transactionDate: new Date().toISOString().slice(0, 10),
+    shgId: '',
+    memberId: '',
+    accountHeadId: '',
+    debitAccountHeadId: '',
+    creditAccountHeadId: '',
+    amount: '',
+    paymentMode: 'bank' as FinancialTransaction['paymentMode'],
+    referenceNumber: '',
+    narration: '',
+    attachmentName: '',
+    txSubtype: 'other_receipt' as FinancialTransaction['type'],
+  });
+
+  // Custom / Sub-account creation state
+  const [acctForm, setAcctForm] = useState({
+    code: '',
+    nameEn: '',
+    nameMr: '',
+    category: 'expense' as AccountCategory,
+    microBankCategory: 'expenses' as MicroBankCategory,
+    parentAccountId: '',
+  });
 
   if (!currentOrg || !viewPerm.allowed) return <AccessRestricted reason={viewPerm.reason} />;
 
-  const lineValidation = validateDoubleEntry(
-    txForm.lines.map((l) => ({ debitPaise: toPaise(l.debit), creditPaise: toPaise(l.credit) }))
-  );
+  const cashHead = accountHeads.find((a) => a.code === '1001') || accountHeads[0];
+  const bankHead = accountHeads.find((a) => a.code === '1002') || accountHeads[0];
+
+  const openTransactionModal = () => {
+    const defaultCashOrBank = bankHead?.id || accountHeads[0]?.id || '';
+    const defaultCredit = accountHeads.find((a) => a.code === '4002')?.id || accountHeads[1]?.id || '';
+    setEntryMode('receipt');
+    setTxForm({
+      transactionDate: new Date().toISOString().slice(0, 10),
+      shgId: shgs[0]?.id || '',
+      memberId: '',
+      accountHeadId: defaultCredit,
+      debitAccountHeadId: defaultCashOrBank,
+      creditAccountHeadId: defaultCredit,
+      amount: '',
+      paymentMode: 'bank',
+      referenceNumber: '',
+      narration: '',
+      attachmentName: '',
+      txSubtype: 'other_receipt',
+    });
+    setTxModal(true);
+  };
+
+  const syncAccountsForMode = (
+    mode: VoucherMode,
+    headId: string,
+    payMode: FinancialTransaction['paymentMode']
+  ) => {
+    const liquidHeadId = payMode === 'cash' ? (cashHead?.id || '') : (bankHead?.id || '');
+    const selectedHead = accountHeads.find((a) => a.id === headId);
+    let txSubtype: FinancialTransaction['type'] = 'journal_adjustment';
+    let drId = txForm.debitAccountHeadId;
+    let crId = txForm.creditAccountHeadId;
+
+    if (mode === 'receipt') {
+      drId = liquidHeadId;
+      crId = headId;
+      if (selectedHead?.code === '2001') txSubtype = 'savings_deposit';
+      else if (selectedHead?.code === '1004') txSubtype = 'loan_repayment';
+      else if (selectedHead?.code === '4001' || selectedHead?.code === '4003') txSubtype = 'interest_income';
+      else if (selectedHead?.code === '2002') txSubtype = 'external_loan_receipt';
+      else txSubtype = 'other_receipt';
+    } else if (mode === 'payment') {
+      drId = headId;
+      crId = liquidHeadId;
+      if (selectedHead?.code === '1004') txSubtype = 'loan_disbursement';
+      else if (selectedHead?.code === '2001') txSubtype = 'savings_withdrawal';
+      else if (selectedHead?.code === '2002') txSubtype = 'external_loan_repayment';
+      else if (selectedHead?.code === '1003') txSubtype = 'fd_open';
+      else if (selectedHead?.code === '2004' || selectedHead?.code === '3001') txSubtype = 'dividend_payout';
+      else txSubtype = 'expense';
+    } else if (mode === 'transfer') {
+      txSubtype = payMode === 'cash' ? 'bank_withdrawal' : 'bank_deposit';
+      drId = payMode === 'cash' ? (cashHead?.id || '') : (bankHead?.id || '');
+      crId = payMode === 'cash' ? (bankHead?.id || '') : (cashHead?.id || '');
+    } else {
+      txSubtype = 'journal_adjustment';
+    }
+
+    setTxForm((prev) => ({
+      ...prev,
+      accountHeadId: headId,
+      paymentMode: payMode,
+      debitAccountHeadId: drId,
+      creditAccountHeadId: crId,
+      txSubtype,
+    }));
+  };
+
+  const amountPaise = toPaise(txForm.amount);
+  const previewValidation = validateDoubleEntry([
+    { debitPaise: amountPaise, creditPaise: 0 },
+    { debitPaise: 0, creditPaise: amountPaise },
+  ]);
 
   const handleCreateTx = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!lineValidation.valid) {
-      notify('error', t('validation.unbalancedEntry'));
+    if (!previewValidation.valid || amountPaise <= 0) {
+      notify('error', t('validation.positiveAmount'));
       return;
     }
+    if (!txForm.debitAccountHeadId || !txForm.creditAccountHeadId) {
+      notify('error', 'Select both Debit and Credit accounts.');
+      return;
+    }
+    if (txForm.debitAccountHeadId === txForm.creditAccountHeadId) {
+      notify('error', 'Debit and Credit accounts cannot be identical.');
+      return;
+    }
+
+    // Closed financial period guard
+    const closedPeriod = isDateInClosedPeriod(txForm.transactionDate, periods);
+    if (closedPeriod && !(entryMode === 'adjustment' && configPerm.allowed)) {
+      notify('error', `Posting blocked: ${txForm.transactionDate} falls in closed period ${closedPeriod.code}.`);
+      return;
+    }
+
+    // SHG validation
+    const selectedShg = shgs.find((s) => s.id === txForm.shgId);
+    if (txForm.shgId && (!selectedShg || selectedShg.status !== 'active')) {
+      notify('error', 'Selected SHG must be active.');
+      return;
+    }
+
+    // Member requirement check for member-specific accounts
+    const drHead = accountHeads.find((a) => a.id === txForm.debitAccountHeadId);
+    const crHead = accountHeads.find((a) => a.id === txForm.creditAccountHeadId);
+    const needsMember = [drHead?.microBankCategory, crHead?.microBankCategory].some(
+      (cat) => cat === 'member_saving' || cat === 'member_loan' || cat === 'member_loan_interest' || cat === 'members_dividend'
+    );
+    if (needsMember && !txForm.memberId && entryMode !== 'adjustment') {
+      notify('error', 'Please select a Member for member-level account heads.');
+      return;
+    }
+
+    // Duplicate transaction check
+    const dup = detectDuplicateTransaction(txs, {
+      shgId: txForm.shgId || undefined,
+      memberId: txForm.memberId || undefined,
+      transactionDate: txForm.transactionDate,
+      amountPaise,
+      type: txForm.txSubtype,
+      referenceNumber: txForm.referenceNumber || undefined,
+    });
+    if (dup) {
+      notify('error', `Duplicate transaction blocked (matches existing voucher ${dup.voucherNumber}).`);
+      return;
+    }
+
     const id = uid('tx');
-    const today = new Date().toISOString().slice(0, 10);
-    const vch = `VCH-${today.slice(2, 4)}${today.slice(5, 7)}-${String(txs.length + 1).padStart(3, '0')}`;
+    const dt = txForm.transactionDate;
+    const vch = `VCH-${dt.slice(2, 4)}${dt.slice(5, 7)}-${String(txs.length + 1).padStart(3, '0')}`;
     const needsApproval = Boolean(currentOrg.makerCheckerEnabled && !approvePerm.allowed);
+    const selectedMember = members.find((m) => m.id === txForm.memberId);
+
+    const attachments: DocumentMetadata[] | undefined = txForm.attachmentName
+      ? [
+          {
+            id: uid('att'),
+            name: txForm.attachmentName,
+            type: 'application/pdf',
+            sizeBytes: 120000,
+            category: 'voucher_attachment',
+            uploadedAt: new Date().toISOString(),
+            simulatedUrl: '#demo-attachment',
+          },
+        ]
+      : undefined;
 
     const newTx: FinancialTransaction = {
       id,
       organizationId: currentOrg.id,
+      clusterId: selectedShg?.clusterId || selectedMember?.clusterId,
+      shgId: selectedShg?.id || selectedMember?.shgId,
+      memberId: selectedMember?.id,
       voucherNumber: vch,
-      transactionDate: today,
-      financialYear: '2026-27',
-      type: txForm.type,
+      voucherCategory: entryMode,
+      referenceNumber: txForm.referenceNumber.trim() || undefined,
+      transactionDate: dt,
+      financialYear: dt >= '2026-04-01' ? '2026-27' : '2025-26',
+      type: txForm.txSubtype,
       paymentMode: txForm.paymentMode,
-      amountPaise: lineValidation.totalDebitPaise,
-      narration: txForm.narration,
+      amountPaise,
+      narration: txForm.narration.trim(),
       status: needsApproval ? 'pending_approval' : 'posted',
-      entries: txForm.lines.map((l, idx) => ({
-        id: uid('le'),
-        transactionId: id,
-        organizationId: currentOrg.id,
-        accountHeadId: l.accountHeadId || accountHeads[idx % accountHeads.length]?.id || '',
-        debitPaise: toPaise(l.debit),
-        creditPaise: toPaise(l.credit),
-        description: txForm.narration,
-        postingDate: today,
-      })),
+      attachments,
+      entries: [
+        {
+          id: uid('le'),
+          transactionId: id,
+          organizationId: currentOrg.id,
+          clusterId: selectedShg?.clusterId,
+          shgId: selectedShg?.id,
+          memberId: selectedMember?.id,
+          accountHeadId: txForm.debitAccountHeadId,
+          debitPaise: amountPaise,
+          creditPaise: 0,
+          description: txForm.narration.trim(),
+          postingDate: dt,
+        },
+        {
+          id: uid('le'),
+          transactionId: id,
+          organizationId: currentOrg.id,
+          clusterId: selectedShg?.clusterId,
+          shgId: selectedShg?.id,
+          memberId: selectedMember?.id,
+          accountHeadId: txForm.creditAccountHeadId,
+          debitPaise: 0,
+          creditPaise: amountPaise,
+          description: txForm.narration.trim(),
+          postingDate: dt,
+        },
+      ],
       createdByUserId: currentUser?.id || 'sys',
       createdByName: currentUser?.name || 'System',
       approvedByUserId: needsApproval ? undefined : currentUser?.id,
@@ -109,6 +369,8 @@ export const TransactionsPage: React.FC = () => {
               {
                 id: uid('apr'),
                 organizationId: currentOrg.id,
+                clusterId: newTx.clusterId,
+                shgId: newTx.shgId,
                 entityType: 'transaction',
                 entityId: id,
                 title: `Voucher ${vch} — ${formatCurrency(newTx.amountPaise, 'en')}`,
@@ -128,10 +390,15 @@ export const TransactionsPage: React.FC = () => {
             ]
           : prev.approvalRequests,
       }),
-      { action: needsApproval ? 'TX_SUBMITTED' : 'TX_POSTED', resource: 'transactions', entityId: id, details: `Double-entry voucher ${vch} (${formatCurrency(newTx.amountPaise, 'en')})` }
+      {
+        action: needsApproval ? 'TX_SUBMITTED' : 'TX_POSTED',
+        resource: 'transactions',
+        entityId: id,
+        details: `Double-entry ${entryMode} voucher ${vch} (${formatCurrency(newTx.amountPaise, 'en')}): Dr ${drHead?.code} / Cr ${crHead?.code}`,
+      }
     );
 
-    notify('success', needsApproval ? 'Submitted for maker-checker review.' : 'Balanced double-entry voucher posted.');
+    notify('success', needsApproval ? 'Submitted for maker-checker review.' : `Balanced voucher ${vch} posted.`);
     setTxModal(false);
   };
 
@@ -146,8 +413,9 @@ export const TransactionsPage: React.FC = () => {
       shgId: tx.shgId,
       memberId: tx.memberId,
       voucherNumber: `REV-${tx.voucherNumber}`,
+      voucherCategory: 'adjustment',
       transactionDate: today,
-      financialYear: '2026-27',
+      financialYear: tx.financialYear,
       type: 'reversal',
       paymentMode: 'journal',
       amountPaise: tx.amountPaise,
@@ -182,21 +450,52 @@ export const TransactionsPage: React.FC = () => {
     notify('info', `Created reversing voucher ${revTx.voucherNumber}.`);
   };
 
+  const handleToggleReconcile = (tx: FinancialTransaction) => {
+    const nextState = !tx.reconciled;
+    mutateDb(
+      (prev) => ({
+        ...prev,
+        transactions: prev.transactions.map((x) =>
+          x.id === tx.id
+            ? {
+                ...x,
+                reconciled: nextState,
+                reconciledAt: nextState ? new Date().toISOString().slice(0, 10) : undefined,
+                reconciledRef: nextState ? `REC-${tx.voucherNumber}` : undefined,
+              }
+            : x
+        ),
+      }),
+      {
+        action: nextState ? 'TX_RECONCILED' : 'TX_UNRECONCILED',
+        resource: 'banking',
+        entityId: tx.id,
+        details: `${nextState ? 'Reconciled' : 'Unreconciled'} voucher ${tx.voucherNumber}`,
+      }
+    );
+    notify('success', `${tx.voucherNumber} marked ${nextState ? 'Reconciled' : 'Unreconciled'}.`);
+  };
+
   const handleAddAccountHead = (e: React.FormEvent) => {
     e.preventDefault();
     if (accountHeads.some((a) => a.code === acctForm.code.trim())) {
       notify('error', 'Account head code must be unique.');
       return;
     }
+    const parent = accountHeads.find((a) => a.id === acctForm.parentAccountId);
+    const cat = parent ? parent.category : acctForm.category;
     const ah: AccountHead = {
       id: `ah_${currentOrg.id}_${acctForm.code.trim()}`,
       organizationId: currentOrg.id,
       code: acctForm.code.trim(),
       nameEn: acctForm.nameEn.trim(),
       nameMr: acctForm.nameMr.trim() || acctForm.nameEn.trim(),
-      category: acctForm.category,
-      normalBalance: acctForm.category === 'asset' || acctForm.category === 'expense' ? 'debit' : 'credit',
-      statementMappings: acctForm.category === 'income' || acctForm.category === 'expense' ? ['income_expenditure'] : ['balance_sheet'],
+      category: cat,
+      normalBalance: cat === 'asset' || cat === 'expense' ? 'debit' : 'credit',
+      statementMappings: cat === 'income' || cat === 'expense' ? ['income_expenditure'] : ['balance_sheet'],
+      microBankCategory: parent?.microBankCategory || acctForm.microBankCategory,
+      parentAccountId: parent?.id,
+      isSubAccount: Boolean(parent),
       isStandardTen: false,
       isSystemProtected: false,
       active: true,
@@ -205,29 +504,70 @@ export const TransactionsPage: React.FC = () => {
       action: 'ACCOUNT_HEAD_CREATED',
       resource: 'customization',
       entityId: ah.id,
-      details: `Added custom account head ${ah.code} (${ah.nameEn})`,
+      details: `Added ${ah.isSubAccount ? 'subaccount' : 'account head'} ${ah.code} (${ah.nameEn})`,
     });
-    notify('success', 'Custom account head added.');
+    notify('success', `${ah.isSubAccount ? 'Subaccount' : 'Account head'} added.`);
     setAcctModal(false);
-    setAcctForm({ code: '', nameEn: '', nameMr: '', category: 'expense' });
+    setAcctForm({ code: '', nameEn: '', nameMr: '', category: 'expense', microBankCategory: 'expenses', parentAccountId: '' });
   };
 
+  // Micro-bank ledger computation
+  const activeLedgerHead =
+    accountHeads.find((a) => a.id === selectedHeadId) ||
+    accountHeads.find((a) => a.code === '2001') ||
+    accountHeads[0];
+
+  const ledgerReport = useMemo(() => {
+    if (!activeLedgerHead) return null;
+    return computeAccountLedgerHistory(activeLedgerHead, accountHeads, txs, {
+      includeSubAccounts,
+      shgId: ledgerShgId || undefined,
+      memberId: ledgerMemberId || undefined,
+      fromDate: ledgerFrom || undefined,
+      toDate: ledgerTo || undefined,
+    });
+  }, [activeLedgerHead, accountHeads, txs, includeSubAccounts, ledgerShgId, ledgerMemberId, ledgerFrom, ledgerTo]);
+
+  // Cash / Bank Book computation
+  const bookHead = bookMode === 'cash' ? cashHead : bankHead;
+  const bookLedger = useMemo(() => {
+    if (!bookHead) return null;
+    return computeAccountLedgerHistory(bookHead, accountHeads, txs, {
+      includeSubAccounts: true,
+      shgId: ledgerShgId || undefined,
+      fromDate: ledgerFrom || undefined,
+      toDate: ledgerTo || undefined,
+    });
+  }, [bookHead, accountHeads, txs, ledgerShgId, ledgerFrom, ledgerTo]);
+
   const columns: ColumnDef<FinancialTransaction, unknown>[] = [
-    { accessorKey: 'voucherNumber', header: t('finance.voucherNo'), cell: ({ row }) => <span className="font-mono text-xs text-navy-800">{row.original.voucherNumber}</span> },
+    { accessorKey: 'voucherNumber', header: t('finance.voucherNo'), cell: ({ row }) => <span className="font-mono text-xs font-semibold text-navy-800">{row.original.voucherNumber}</span> },
     { accessorKey: 'transactionDate', header: t('app.date'), cell: ({ row }) => formatDate(row.original.transactionDate, language) },
+    {
+      header: 'SHG',
+      cell: ({ row }) => {
+        const s = shgs.find((x) => x.id === row.original.shgId);
+        return s ? <span className="text-xs">{s.code}</span> : <span className="text-xs text-slate-400">Org</span>;
+      },
+    },
     { accessorKey: 'type', header: 'Type', cell: ({ row }) => <Badge tone="slate">{row.original.type.replace(/_/g, ' ')}</Badge> },
-    { accessorKey: 'narration', header: t('finance.narration'), cell: ({ row }) => <span className="block max-w-[260px] truncate" title={row.original.narration}>{row.original.narration}</span> },
+    { accessorKey: 'narration', header: t('finance.narration'), cell: ({ row }) => <span className="block max-w-[230px] truncate" title={row.original.narration}>{row.original.narration}</span> },
     { accessorKey: 'amountPaise', header: t('app.amount'), cell: ({ row }) => <span className="font-semibold tabular-nums">{formatCurrency(row.original.amountPaise, language)}</span> },
-    { accessorKey: 'createdByName', header: 'Maker' },
     { accessorKey: 'status', header: t('app.status'), cell: ({ row }) => <StatusBadge status={row.original.status} /> },
     {
       header: t('app.actions'),
-      cell: ({ row }) =>
-        row.original.status === 'posted' && row.original.type !== 'reversal' && reversePerm.allowed ? (
-          <Button size="sm" variant="ghost" onClick={() => handleReverse(row.original)}>
-            <RotateCcw className="w-3.5 h-3.5" /> {t('app.reverse')}
+      cell: ({ row }) => (
+        <div className="flex items-center gap-1">
+          <Button size="sm" variant="ghost" onClick={() => setViewTx(row.original)} title="View Journal Lines">
+            <Eye className="w-3.5 h-3.5" />
           </Button>
-        ) : null,
+          {row.original.status === 'posted' && row.original.type !== 'reversal' && reversePerm.allowed && (
+            <Button size="sm" variant="ghost" onClick={() => handleReverse(row.original)} title={t('app.reverse')}>
+              <RotateCcw className="w-3.5 h-3.5" />
+            </Button>
+          )}
+        </div>
+      ),
     },
   ];
 
@@ -235,14 +575,41 @@ export const TransactionsPage: React.FC = () => {
     <div className="space-y-4">
       <PageHeader
         title={t('nav.transactions')}
-        subtitle="Immutable double-entry ledger with 10 standard SHG account heads, custom heads, and reversal entries."
+        subtitle="SHG Micro-Bank Ledger • Double-entry immutable vouchers, reversal workflow, and Cash/Bank reconciliation."
         actions={
           <>
-            <Button variant="outline" size="sm" onClick={() => exportToCsv('transactions.csv', ['Voucher', 'Date', 'Type', 'Mode', 'Amount (INR)', 'Narration', 'Status'], txs.map((x) => [x.voucherNumber, x.transactionDate, x.type, x.paymentMode, x.amountPaise / 100, x.narration, x.status]))}>
-              <Download className="w-3.5 h-3.5" /> {t('app.exportCsv')}
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() =>
+                exportToCsv(
+                  'transactions.csv',
+                  ['Voucher', 'Date', 'Type', 'Mode', 'Reference', 'Amount (INR)', 'Narration', 'Status'],
+                  txs.map((x) => [x.voucherNumber, x.transactionDate, x.type, x.paymentMode, x.referenceNumber || '', x.amountPaise / 100, x.narration, x.status])
+                )
+              }
+            >
+              <Download className="w-3.5 h-3.5" /> CSV
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() =>
+                exportToExcel(
+                  'voucher_register.xls',
+                  `${currentOrg.nameEn} - Voucher Register`,
+                  ['Voucher', 'Date', 'Type', 'Mode', 'Reference', 'Amount (INR)', 'Narration', 'Status'],
+                  txs.map((x) => [x.voucherNumber, x.transactionDate, x.type, x.paymentMode, x.referenceNumber || '', x.amountPaise / 100, x.narration, x.status])
+                )
+              }
+            >
+              <FileSpreadsheet className="w-3.5 h-3.5" /> Excel
+            </Button>
+            <Button variant="outline" size="sm" onClick={() => window.print()}>
+              <Printer className="w-3.5 h-3.5" /> {t('app.printPdf')}
             </Button>
             {createPerm.allowed && (
-              <Button size="sm" onClick={() => setTxModal(true)}>
+              <Button size="sm" onClick={openTransactionModal}>
                 <Plus className="w-3.5 h-3.5" /> {t('finance.newTransaction')}
               </Button>
             )}
@@ -254,21 +621,262 @@ export const TransactionsPage: React.FC = () => {
         activeId={tab}
         onChange={setTab}
         tabs={[
-          { id: 'ledger', label: 'Journal Vouchers & Ledger', count: txs.length },
+          { id: 'ledger', label: 'Journal / Voucher Register', count: txs.length },
+          { id: 'micro_bank', label: language === 'mr' ? 'सूक्ष्म-बँक खातेवही (१० वर्ग)' : 'Micro-Bank Account Ledger (10 Categories)' },
+          { id: 'cash_bank', label: language === 'mr' ? 'रोख व बँक पुस्तक (मेळ)' : 'Cash & Bank Book (Reconciliation)' },
           { id: 'accounts', label: t('finance.accountHeads'), count: accountHeads.length },
         ]}
       />
 
-      {tab === 'ledger' ? (
+      {tab === 'ledger' && (
         <Card><DataTable data={txs} columns={columns} pageSize={12} /></Card>
-      ) : (
+      )}
+
+      {tab === 'micro_bank' && activeLedgerHead && ledgerReport && (
+        <div className="space-y-4">
+          {/* Quick 10 Micro-Bank Category Pills */}
+          <Card title="10 Micro-Bank Account Categories" subtitle="Click any account category to inspect Opening Balance, Debit (Dr), Credit (Cr), Closing Balance, and Ledger History">
+            <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+              {TEN_MICRO_BANK_CATEGORIES.map((cat) => {
+                const head = accountHeads.find((a) => a.microBankCategory === cat.key) || accountHeads.find((a) => a.code === cat.defaultCode);
+                const selected = head?.id === activeLedgerHead.id;
+                return (
+                  <button
+                    key={cat.key}
+                    type="button"
+                    onClick={() => head && setSelectedHeadId(head.id)}
+                    className={`p-2.5 rounded-lg border text-left transition-colors ${
+                      selected
+                        ? 'bg-navy-800 text-white border-navy-800 shadow-sm'
+                        : 'bg-surface-muted hover:bg-navy-50 text-navy-900 border-surface-border'
+                    }`}
+                  >
+                    <p className={`text-[10px] font-mono ${selected ? 'text-navy-200' : 'text-slate-500'}`}>{head?.code || cat.defaultCode} • {cat.normalBalance.toUpperCase()}</p>
+                    <p className="text-xs font-semibold mt-0.5 leading-snug">{language === 'mr' ? cat.nameMr : cat.nameEn}</p>
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-5 gap-3 mt-4 pt-4 border-t border-surface-border">
+              <FormField label="Account Head">
+                <select className={inputCls} value={activeLedgerHead.id} onChange={(e) => setSelectedHeadId(e.target.value)}>
+                  {accountHeads.map((a) => (
+                    <option key={a.id} value={a.id}>{a.code} — {language === 'mr' ? a.nameMr : a.nameEn}</option>
+                  ))}
+                </select>
+              </FormField>
+              <FormField label="SHG Filter">
+                <select className={inputCls} value={ledgerShgId} onChange={(e) => setLedgerShgId(e.target.value)}>
+                  <option value="">All SHGs</option>
+                  {shgs.map((s) => <option key={s.id} value={s.id}>{s.code} — {language === 'mr' ? s.nameMr : s.nameEn}</option>)}
+                </select>
+              </FormField>
+              <FormField label="Member Filter">
+                <select className={inputCls} value={ledgerMemberId} onChange={(e) => setLedgerMemberId(e.target.value)}>
+                  <option value="">All Members</option>
+                  {members.filter((m) => !ledgerShgId || m.shgId === ledgerShgId).map((m) => (
+                    <option key={m.id} value={m.id}>{m.memberCode} — {language === 'mr' ? m.fullNameMr : m.fullNameEn}</option>
+                  ))}
+                </select>
+              </FormField>
+              <FormField label="From Date">
+                <input type="date" className={inputCls} value={ledgerFrom} onChange={(e) => setLedgerFrom(e.target.value)} />
+              </FormField>
+              <FormField label="To Date">
+                <input type="date" className={inputCls} value={ledgerTo} onChange={(e) => setLedgerTo(e.target.value)} />
+              </FormField>
+            </div>
+            <label className="inline-flex items-center gap-2 text-xs text-slate-600 mt-3">
+              <input type="checkbox" checked={includeSubAccounts} onChange={(e) => setIncludeSubAccounts(e.target.checked)} />
+              <span>Include linked subaccounts under this head</span>
+            </label>
+          </Card>
+
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+            <StatCard label="Opening Balance" value={formatCurrency(ledgerReport.openingBalancePaise, language)} />
+            <StatCard label="Total Debit (Dr)" value={formatCurrency(ledgerReport.totalDebitPaise, language)} tone="blue" />
+            <StatCard label="Total Credit (Cr)" value={formatCurrency(ledgerReport.totalCreditPaise, language)} tone="emerald" />
+            <StatCard label="Closing Balance" value={formatCurrency(ledgerReport.closingBalancePaise, language)} tone="navy" sublabel={`Normal: ${activeLedgerHead.normalBalance.toUpperCase()}`} />
+          </div>
+
+          <Card
+            title={`${activeLedgerHead.code} — ${language === 'mr' ? activeLedgerHead.nameMr : activeLedgerHead.nameEn}`}
+            subtitle="Account Ledger History"
+            action={
+              <div className="flex gap-2">
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() =>
+                    exportToCsv(
+                      `ledger_${activeLedgerHead.code}.csv`,
+                      ['Date', 'Voucher', 'Reference', 'Description', 'Debit (Dr)', 'Credit (Cr)', 'Balance'],
+                      ledgerReport.rows.map((r) => [r.date, r.voucherNumber, r.referenceNumber || '', r.description, r.debitPaise / 100, r.creditPaise / 100, r.runningBalancePaise / 100])
+                    )
+                  }
+                >
+                  <Download className="w-3.5 h-3.5" /> CSV
+                </Button>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() =>
+                    exportToExcel(
+                      `ledger_${activeLedgerHead.code}.xls`,
+                      `${activeLedgerHead.code} ${activeLedgerHead.nameEn}`,
+                      ['Date', 'Voucher', 'Reference', 'Description', 'Debit (Dr)', 'Credit (Cr)', 'Balance'],
+                      ledgerReport.rows.map((r) => [r.date, r.voucherNumber, r.referenceNumber || '', r.description, r.debitPaise / 100, r.creditPaise / 100, r.runningBalancePaise / 100]),
+                      ['Closing Balance', '', '', '', ledgerReport.totalDebitPaise / 100, ledgerReport.totalCreditPaise / 100, ledgerReport.closingBalancePaise / 100]
+                    )
+                  }
+                >
+                  <FileSpreadsheet className="w-3.5 h-3.5" /> Excel
+                </Button>
+              </div>
+            }
+          >
+            <div className="overflow-x-auto">
+              <table className="w-full text-xs text-left">
+                <thead className="bg-navy-50 text-navy-800 border-b border-surface-border">
+                  <tr>
+                    <th className="px-3 py-2">Date</th>
+                    <th className="px-3 py-2">Voucher No</th>
+                    <th className="px-3 py-2">Reference</th>
+                    <th className="px-3 py-2">Description</th>
+                    <th className="px-3 py-2 text-right">Debit (Dr)</th>
+                    <th className="px-3 py-2 text-right">Credit (Cr)</th>
+                    <th className="px-3 py-2 text-right">Running Balance</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-surface-border">
+                  <tr className="bg-slate-50 font-semibold">
+                    <td colSpan={6} className="px-3 py-2 text-slate-600">Opening Balance</td>
+                    <td className="px-3 py-2 text-right tabular-nums">{formatCurrency(ledgerReport.openingBalancePaise, language)}</td>
+                  </tr>
+                  {ledgerReport.rows.length === 0 ? (
+                    <tr><td colSpan={7} className="px-3 py-8 text-center text-slate-400">{t('app.noData')}</td></tr>
+                  ) : (
+                    ledgerReport.rows.map((r) => (
+                      <tr key={r.entryId} className="hover:bg-navy-50/30">
+                        <td className="px-3 py-2 whitespace-nowrap">{formatDate(r.date, language)}</td>
+                        <td className="px-3 py-2 font-mono text-navy-800">{r.voucherNumber}</td>
+                        <td className="px-3 py-2 font-mono text-slate-500">{r.referenceNumber || '—'}</td>
+                        <td className="px-3 py-2">{r.description}</td>
+                        <td className="px-3 py-2 text-right tabular-nums text-rose-700">{r.debitPaise > 0 ? formatCurrency(r.debitPaise, language) : '—'}</td>
+                        <td className="px-3 py-2 text-right tabular-nums text-emerald-700">{r.creditPaise > 0 ? formatCurrency(r.creditPaise, language) : '—'}</td>
+                        <td className="px-3 py-2 text-right tabular-nums font-semibold text-navy-900">{formatCurrency(r.runningBalancePaise, language)}</td>
+                      </tr>
+                    ))
+                  )}
+                  <tr className="bg-navy-50 font-bold text-navy-900">
+                    <td colSpan={4} className="px-3 py-2.5">Closing Balance Totals</td>
+                    <td className="px-3 py-2.5 text-right tabular-nums">{formatCurrency(ledgerReport.totalDebitPaise, language)}</td>
+                    <td className="px-3 py-2.5 text-right tabular-nums">{formatCurrency(ledgerReport.totalCreditPaise, language)}</td>
+                    <td className="px-3 py-2.5 text-right tabular-nums">{formatCurrency(ledgerReport.closingBalancePaise, language)}</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </Card>
+        </div>
+      )}
+
+      {tab === 'cash_bank' && bookLedger && bookHead && (
+        <div className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="inline-flex rounded-lg border border-surface-border bg-white p-1">
+              <button
+                type="button"
+                onClick={() => setBookMode('cash')}
+                className={`px-3 py-1.5 rounded-md text-xs font-semibold flex items-center gap-1.5 ${bookMode === 'cash' ? 'bg-navy-800 text-white' : 'text-slate-600'}`}
+              >
+                <BookOpen className="w-3.5 h-3.5" /> Cash Book (1001)
+              </button>
+              <button
+                type="button"
+                onClick={() => setBookMode('bank')}
+                className={`px-3 py-1.5 rounded-md text-xs font-semibold flex items-center gap-1.5 ${bookMode === 'bank' ? 'bg-navy-800 text-white' : 'text-slate-600'}`}
+              >
+                <Landmark className="w-3.5 h-3.5" /> Bank Book & Reconciliation (1002)
+              </button>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <select className="text-xs rounded-lg border border-surface-border px-2.5 py-1.5 bg-white" value={ledgerShgId} onChange={(e) => setLedgerShgId(e.target.value)}>
+                <option value="">All SHGs</option>
+                {shgs.map((s) => <option key={s.id} value={s.id}>{s.code} — {language === 'mr' ? s.nameMr : s.nameEn}</option>)}
+              </select>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+            <StatCard label="Opening Balance" value={formatCurrency(bookLedger.openingBalancePaise, language)} />
+            <StatCard label="Total Receipts (Dr)" value={formatCurrency(bookLedger.totalDebitPaise, language)} tone="emerald" />
+            <StatCard label="Total Payments (Cr)" value={formatCurrency(bookLedger.totalCreditPaise, language)} tone="rose" />
+            <StatCard label="Closing Balance" value={formatCurrency(bookLedger.closingBalancePaise, language)} tone="navy" />
+          </div>
+
+          <Card title={bookMode === 'cash' ? 'Cash Book Register' : 'Bank Book & Statement Reconciliation'}>
+            <div className="overflow-x-auto">
+              <table className="w-full text-xs text-left">
+                <thead className="bg-navy-50 text-navy-800 border-b border-surface-border">
+                  <tr>
+                    <th className="px-3 py-2">Date</th>
+                    <th className="px-3 py-2">Voucher</th>
+                    <th className="px-3 py-2">Particulars</th>
+                    <th className="px-3 py-2 text-right">Receipts (Dr)</th>
+                    <th className="px-3 py-2 text-right">Payments (Cr)</th>
+                    <th className="px-3 py-2 text-right">Balance</th>
+                    <th className="px-3 py-2 text-center">Reconciliation</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-surface-border">
+                  <tr className="bg-slate-50 font-semibold">
+                    <td colSpan={5} className="px-3 py-2">Opening Balance</td>
+                    <td className="px-3 py-2 text-right tabular-nums">{formatCurrency(bookLedger.openingBalancePaise, language)}</td>
+                    <td />
+                  </tr>
+                  {bookLedger.rows.map((r) => {
+                    const parentTx = txs.find((x) => x.id === r.transactionId);
+                    return (
+                      <tr key={r.entryId}>
+                        <td className="px-3 py-2">{formatDate(r.date, language)}</td>
+                        <td className="px-3 py-2 font-mono">{r.voucherNumber}</td>
+                        <td className="px-3 py-2">{r.description}</td>
+                        <td className="px-3 py-2 text-right tabular-nums text-emerald-700">{r.debitPaise > 0 ? formatCurrency(r.debitPaise, language) : '—'}</td>
+                        <td className="px-3 py-2 text-right tabular-nums text-rose-700">{r.creditPaise > 0 ? formatCurrency(r.creditPaise, language) : '—'}</td>
+                        <td className="px-3 py-2 text-right tabular-nums font-semibold">{formatCurrency(r.runningBalancePaise, language)}</td>
+                        <td className="px-3 py-2 text-center">
+                          {parentTx && reconcilePerm.allowed ? (
+                            <Button
+                              size="sm"
+                              variant={r.reconciled ? 'success' : 'outline'}
+                              onClick={() => handleToggleReconcile(parentTx)}
+                            >
+                              {r.reconciled ? 'Reconciled ✓' : 'Mark Reconciled'}
+                            </Button>
+                          ) : (
+                            <Badge tone={r.reconciled ? 'green' : 'slate'}>{r.reconciled ? 'Reconciled' : 'Pending'}</Badge>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </Card>
+        </div>
+      )}
+
+      {tab === 'accounts' && (
         <Card
           title={t('finance.accountHeads')}
-          subtitle="Original 10 Standard SHG Account Heads + tenant custom heads"
+          subtitle="Standard SHG Account Heads + Configurable Subaccounts"
           action={
             configPerm.allowed && (
               <Button size="sm" onClick={() => setAcctModal(true)}>
-                <Plus className="w-3.5 h-3.5" /> {t('finance.addAccountHead')}
+                <Plus className="w-3.5 h-3.5" /> Add Account / Subaccount
               </Button>
             )
           }
@@ -280,7 +888,7 @@ export const TransactionsPage: React.FC = () => {
                   <th className="px-3 py-2">Code</th>
                   <th className="px-3 py-2">Account Head (EN / MR)</th>
                   <th className="px-3 py-2">Category</th>
-                  <th className="px-3 py-2">Normal Balance</th>
+                  <th className="px-3 py-2">Normal</th>
                   <th className="px-3 py-2">Type</th>
                 </tr>
               </thead>
@@ -289,12 +897,19 @@ export const TransactionsPage: React.FC = () => {
                   <tr key={a.id}>
                     <td className="px-3 py-2.5 font-mono font-semibold text-navy-800">{a.code}</td>
                     <td className="px-3 py-2.5">
-                      <p className="font-medium text-navy-900">{a.nameEn}</p>
+                      <p className="font-medium text-navy-900">
+                        {a.isSubAccount && <span className="text-slate-400 mr-1">↳</span>}
+                        {a.nameEn}
+                      </p>
                       <p className="text-[11px] text-slate-500">{a.nameMr}</p>
                     </td>
                     <td className="px-3 py-2.5 uppercase text-[11px]">{a.category}</td>
                     <td className="px-3 py-2.5 capitalize">{a.normalBalance}</td>
-                    <td className="px-3 py-2.5"><Badge tone={a.isStandardTen ? 'navy' : 'blue'}>{a.isStandardTen ? 'Standard 10' : 'Custom'}</Badge></td>
+                    <td className="px-3 py-2.5">
+                      <Badge tone={a.isSystemProtected ? 'navy' : a.isSubAccount ? 'green' : 'blue'}>
+                        {a.isSystemProtected ? 'Protected Standard' : a.isSubAccount ? 'Subaccount' : 'Custom'}
+                      </Badge>
+                    </td>
                   </tr>
                 ))}
               </tbody>
@@ -303,101 +918,229 @@ export const TransactionsPage: React.FC = () => {
         </Card>
       )}
 
-      {/* New Balanced Double-Entry Voucher Modal */}
-      <Modal open={txModal} onClose={() => setTxModal(false)} title={t('finance.newTransaction')} size="lg">
+      {/* Enhanced Micro-Bank Transaction Entry Modal */}
+      <Modal open={txModal} onClose={() => setTxModal(false)} title={t('finance.newTransaction')} subtitle="Generates balanced double-entry journal vouchers automatically." size="lg">
         <form onSubmit={handleCreateTx} className="space-y-4">
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <FormField label="Transaction Type">
-              <select className={inputCls} value={txForm.type} onChange={(e) => setTxForm({ ...txForm, type: e.target.value as FinancialTransaction['type'] })}>
-                <option value="journal_adjustment">Journal Adjustment</option>
-                <option value="expense">Expense</option>
-                <option value="other_receipt">Other Receipt</option>
-                <option value="interest_income">Interest Income</option>
-                <option value="savings_deposit">Savings Deposit</option>
+              <select
+                className={inputCls}
+                value={entryMode}
+                onChange={(e) => {
+                  const mode = e.target.value as VoucherMode;
+                  setEntryMode(mode);
+                  syncAccountsForMode(mode, txForm.accountHeadId, txForm.paymentMode);
+                }}
+              >
+                <option value="receipt">Receipt (प्राप्ती)</option>
+                <option value="payment">Payment (देय / खर्च)</option>
+                <option value="transfer">Transfer (रोख ↔ बँक)</option>
+                <option value="adjustment">Adjustment (समायोजन)</option>
               </select>
             </FormField>
+            <FormField label="Transaction Date" required>
+              <input
+                type="date"
+                className={inputCls}
+                value={txForm.transactionDate}
+                onChange={(e) => setTxForm({ ...txForm, transactionDate: e.target.value })}
+                required
+              />
+            </FormField>
             <FormField label={t('finance.paymentMode')}>
-              <select className={inputCls} value={txForm.paymentMode} onChange={(e) => setTxForm({ ...txForm, paymentMode: e.target.value as FinancialTransaction['paymentMode'] })}>
+              <select
+                className={inputCls}
+                value={txForm.paymentMode}
+                onChange={(e) => {
+                  const pm = e.target.value as FinancialTransaction['paymentMode'];
+                  syncAccountsForMode(entryMode, txForm.accountHeadId, pm);
+                }}
+              >
                 <option value="cash">Cash</option>
                 <option value="bank">Bank</option>
                 <option value="upi">UPI</option>
+                <option value="cheque">Other / Cheque</option>
                 <option value="journal">Journal</option>
               </select>
             </FormField>
           </div>
-          <FormField label={t('finance.narration')} required>
-            <input className={inputCls} value={txForm.narration} onChange={(e) => setTxForm({ ...txForm, narration: e.target.value })} placeholder="Describe financial transaction..." required />
-          </FormField>
 
-          <div className="border border-surface-border rounded-lg overflow-hidden">
-            <div className="bg-navy-50 px-3 py-2 text-xs font-semibold text-navy-800 grid grid-cols-12 gap-2">
-              <span className="col-span-6">{t('finance.accountHead')}</span>
-              <span className="col-span-3">{t('finance.debit')} (₹)</span>
-              <span className="col-span-3">{t('finance.credit')} (₹)</span>
-            </div>
-            <div className="p-3 space-y-2">
-              {txForm.lines.map((line, i) => (
-                <div key={i} className="grid grid-cols-12 gap-2">
-                  <select
-                    className={`${inputCls} col-span-6 text-xs`}
-                    value={line.accountHeadId || accountHeads[i % accountHeads.length]?.id || ''}
-                    onChange={(e) => {
-                      const next = [...txForm.lines];
-                      next[i] = { ...next[i], accountHeadId: e.target.value };
-                      setTxForm({ ...txForm, lines: next });
-                    }}
-                  >
-                    {accountHeads.map((ah) => (
-                      <option key={ah.id} value={ah.id}>{ah.code} — {language === 'mr' ? ah.nameMr : ah.nameEn}</option>
-                    ))}
-                  </select>
-                  <input
-                    type="number"
-                    className={`${inputCls} col-span-3 text-xs tabular-nums`}
-                    value={line.debit}
-                    onChange={(e) => {
-                      const next = [...txForm.lines];
-                      next[i] = { ...next[i], debit: e.target.value };
-                      setTxForm({ ...txForm, lines: next });
-                    }}
-                  />
-                  <input
-                    type="number"
-                    className={`${inputCls} col-span-3 text-xs tabular-nums`}
-                    value={line.credit}
-                    onChange={(e) => {
-                      const next = [...txForm.lines];
-                      next[i] = { ...next[i], credit: e.target.value };
-                      setTxForm({ ...txForm, lines: next });
-                    }}
-                  />
-                </div>
-              ))}
-            </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <FormField label="SHG Selection">
+              <select
+                className={inputCls}
+                value={txForm.shgId}
+                onChange={(e) => setTxForm({ ...txForm, shgId: e.target.value, memberId: '' })}
+              >
+                <option value="">Organization-Level (No specific SHG)</option>
+                {shgs.map((s) => (
+                  <option key={s.id} value={s.id}>{s.code} — {language === 'mr' ? s.nameMr : s.nameEn}</option>
+                ))}
+              </select>
+            </FormField>
+            <FormField label="Member Selection (where applicable)">
+              <select
+                className={inputCls}
+                value={txForm.memberId}
+                onChange={(e) => setTxForm({ ...txForm, memberId: e.target.value })}
+              >
+                <option value="">Not member-specific</option>
+                {members
+                  .filter((m) => !txForm.shgId || m.shgId === txForm.shgId)
+                  .map((m) => (
+                    <option key={m.id} value={m.id}>{m.memberCode} — {language === 'mr' ? m.fullNameMr : m.fullNameEn}</option>
+                  ))}
+              </select>
+            </FormField>
           </div>
 
-          <div className={`p-3 rounded-lg border text-xs flex items-center justify-between ${lineValidation.valid ? 'bg-emerald-50 border-emerald-200 text-emerald-900' : 'bg-rose-50 border-rose-200 text-rose-900'}`}>
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <FormField label="Account Head">
+              <select
+                className={inputCls}
+                value={txForm.accountHeadId}
+                onChange={(e) => syncAccountsForMode(entryMode, e.target.value, txForm.paymentMode)}
+              >
+                {accountHeads.map((ah) => (
+                  <option key={ah.id} value={ah.id}>{ah.code} — {language === 'mr' ? ah.nameMr : ah.nameEn}</option>
+                ))}
+              </select>
+            </FormField>
+            <FormField label="Amount (₹)" required>
+              <input
+                type="number"
+                step="0.01"
+                min="0.01"
+                className={inputCls}
+                value={txForm.amount}
+                onChange={(e) => setTxForm({ ...txForm, amount: e.target.value })}
+                placeholder="0.00"
+                required
+              />
+            </FormField>
+            <FormField label="Reference Number">
+              <input
+                className={inputCls}
+                value={txForm.referenceNumber}
+                onChange={(e) => setTxForm({ ...txForm, referenceNumber: e.target.value })}
+                placeholder="UTR / Cheque / Receipt No"
+              />
+            </FormField>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3 rounded-lg bg-surface-muted border border-surface-border">
+            <FormField label="Debit Account (Dr)" required>
+              <select
+                className={inputCls}
+                value={txForm.debitAccountHeadId}
+                onChange={(e) => setTxForm({ ...txForm, debitAccountHeadId: e.target.value })}
+              >
+                {accountHeads.map((ah) => (
+                  <option key={ah.id} value={ah.id}>{ah.code} — {language === 'mr' ? ah.nameMr : ah.nameEn}</option>
+                ))}
+              </select>
+            </FormField>
+            <FormField label="Credit Account (Cr)" required>
+              <select
+                className={inputCls}
+                value={txForm.creditAccountHeadId}
+                onChange={(e) => setTxForm({ ...txForm, creditAccountHeadId: e.target.value })}
+              >
+                {accountHeads.map((ah) => (
+                  <option key={ah.id} value={ah.id}>{ah.code} — {language === 'mr' ? ah.nameMr : ah.nameEn}</option>
+                ))}
+              </select>
+            </FormField>
+          </div>
+
+          <FormField label="Remarks / Narration" required>
+            <input
+              className={inputCls}
+              value={txForm.narration}
+              onChange={(e) => setTxForm({ ...txForm, narration: e.target.value })}
+              placeholder="Describe voucher details..."
+              required
+            />
+          </FormField>
+
+          <div className="flex items-center justify-between p-2.5 rounded-lg border border-dashed border-surface-border text-xs">
+            <span className="flex items-center gap-1.5 text-slate-600">
+              <Paperclip className="w-3.5 h-3.5" /> {txForm.attachmentName || 'Attach supporting voucher/receipt (optional)'}
+            </span>
+            <input type="file" className="text-[11px] max-w-[200px]" onChange={(e) => setTxForm({ ...txForm, attachmentName: e.target.files?.[0]?.name || '' })} />
+          </div>
+
+          <div className={`p-3 rounded-lg border text-xs flex items-center justify-between ${previewValidation.valid ? 'bg-emerald-50 border-emerald-200 text-emerald-900' : 'bg-amber-50 border-amber-200 text-amber-900'}`}>
             <span className="flex items-center gap-1.5 font-medium">
               <CheckCircle2 className="w-4 h-4" />
-              Dr: {formatCurrency(lineValidation.totalDebitPaise, language)} | Cr: {formatCurrency(lineValidation.totalCreditPaise, language)}
+              Dr: {formatCurrency(previewValidation.totalDebitPaise, language)} | Cr: {formatCurrency(previewValidation.totalCreditPaise, language)}
             </span>
-            <span className="font-semibold">{lineValidation.valid ? 'Balanced ✓' : t('validation.unbalancedEntry')}</span>
+            <span className="font-semibold">{previewValidation.valid ? 'Double-Entry Balanced ✓' : 'Enter valid amount'}</span>
           </div>
 
           <div className="flex justify-end gap-2">
             <Button variant="outline" type="button" onClick={() => setTxModal(false)}>{t('app.cancel')}</Button>
-            <Button type="submit" disabled={!lineValidation.valid}>{t('app.submit')}</Button>
+            <Button type="submit" disabled={!previewValidation.valid}>{t('app.submit')}</Button>
           </div>
         </form>
       </Modal>
 
-      {/* Add Custom Account Head Modal */}
-      <Modal open={acctModal} onClose={() => setAcctModal(false)} title={t('finance.addAccountHead')}>
+      {/* View Immutable Journal Voucher Modal */}
+      <Modal open={Boolean(viewTx)} onClose={() => setViewTx(null)} title={viewTx ? `Voucher ${viewTx.voucherNumber}` : ''} size="lg">
+        {viewTx && (
+          <div className="space-y-4 text-xs">
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 p-3 rounded-lg bg-surface-muted border border-surface-border">
+              <div><span className="text-slate-500 block">Date</span><strong>{formatDate(viewTx.transactionDate, language)}</strong></div>
+              <div><span className="text-slate-500 block">Type / Mode</span><strong>{viewTx.type} ({viewTx.paymentMode})</strong></div>
+              <div><span className="text-slate-500 block">Reference No</span><strong className="font-mono">{viewTx.referenceNumber || '—'}</strong></div>
+              <div><span className="text-slate-500 block">Maker</span><strong>{viewTx.createdByName}</strong></div>
+              <div><span className="text-slate-500 block">Approver</span><strong>{viewTx.approvedByName || 'Pending'}</strong></div>
+              <div><span className="text-slate-500 block">Status</span><StatusBadge status={viewTx.status} /></div>
+              <div className="col-span-2 sm:col-span-3"><span className="text-slate-500 block">Narration</span><strong>{viewTx.narration}</strong></div>
+            </div>
+            <table className="w-full text-xs text-left border border-surface-border rounded-lg overflow-hidden">
+              <thead className="bg-navy-50 text-navy-800">
+                <tr><th className="px-3 py-2">Account Head</th><th className="px-3 py-2 text-right">Debit (Dr)</th><th className="px-3 py-2 text-right">Credit (Cr)</th></tr>
+              </thead>
+              <tbody className="divide-y divide-surface-border">
+                {viewTx.entries.map((e) => {
+                  const ah = accountHeads.find((a) => a.id === e.accountHeadId);
+                  return (
+                    <tr key={e.id}>
+                      <td className="px-3 py-2">{ah ? `${ah.code} — ${ah.nameEn}` : e.accountHeadId}</td>
+                      <td className="px-3 py-2 text-right tabular-nums">{e.debitPaise > 0 ? formatCurrency(e.debitPaise, language) : '—'}</td>
+                      <td className="px-3 py-2 text-right tabular-nums">{e.creditPaise > 0 ? formatCurrency(e.creditPaise, language) : '—'}</td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+            <div className="flex justify-end">
+              <Button size="sm" variant="outline" onClick={() => setViewTx(null)}>{t('app.close')}</Button>
+            </div>
+          </div>
+        )}
+      </Modal>
+
+      {/* Add Custom Account Head / Subaccount Modal */}
+      <Modal open={acctModal} onClose={() => setAcctModal(false)} title="Add Account Head / Subaccount">
         <form onSubmit={handleAddAccountHead} className="space-y-3">
+          <FormField label="Parent Account (Optional — creates a Subaccount)">
+            <select
+              className={inputCls}
+              value={acctForm.parentAccountId}
+              onChange={(e) => setAcctForm({ ...acctForm, parentAccountId: e.target.value })}
+            >
+              <option value="">None (Top-level Account Head)</option>
+              {accountHeads.filter((a) => !a.isSubAccount).map((a) => (
+                <option key={a.id} value={a.id}>{a.code} — {a.nameEn}</option>
+              ))}
+            </select>
+          </FormField>
           <div className="grid grid-cols-2 gap-3">
-            <FormField label="Account Code" required><input className={inputCls} value={acctForm.code} onChange={(e) => setAcctForm({ ...acctForm, code: e.target.value })} placeholder="5002" required /></FormField>
+            <FormField label="Account Code" required><input className={inputCls} value={acctForm.code} onChange={(e) => setAcctForm({ ...acctForm, code: e.target.value })} placeholder="5003" required /></FormField>
             <FormField label="Category">
-              <select className={inputCls} value={acctForm.category} onChange={(e) => setAcctForm({ ...acctForm, category: e.target.value as AccountCategory })}>
+              <select className={inputCls} disabled={Boolean(acctForm.parentAccountId)} value={acctForm.category} onChange={(e) => setAcctForm({ ...acctForm, category: e.target.value as AccountCategory })}>
                 <option value="asset">Asset</option>
                 <option value="liability">Liability</option>
                 <option value="equity">Equity</option>

@@ -1,7 +1,7 @@
 import React from 'react';
 import { NavLink, Outlet, useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
-import { BadgeIndianRupee, FileText, Home, LogOut, PiggyBank, UserCircle } from 'lucide-react';
+import { BadgeIndianRupee, FileText, Home, LogOut, PiggyBank, Store, UserCircle } from 'lucide-react';
 import { useApp } from '../../services/appContext';
 import { LanguageToggle } from '../ui';
 
@@ -35,6 +35,12 @@ export const MemberLayout: React.FC = () => {
           </div>
           <div className="flex items-center gap-2">
             <LanguageToggle compact />
+            <button
+              onClick={() => navigate('/bazar/storefront')}
+              className="inline-flex items-center gap-1 text-xs px-2.5 py-1.5 rounded-lg bg-amber-400 text-navy-950 font-semibold hover:bg-amber-300"
+            >
+              <Store className="w-3.5 h-3.5" /> {t('bazar.brandName')}
+            </button>
             <button
               onClick={() => navigate('/app')}
               className="hidden sm:inline-flex text-xs px-2.5 py-1.5 rounded-lg bg-navy-800 hover:bg-navy-700 text-navy-100"

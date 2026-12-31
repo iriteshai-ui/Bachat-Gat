@@ -1,0 +1,608 @@
+import React, { useMemo, useState } from 'react';
+import { useTranslation } from 'react-i18next';
+import type { ColumnDef } from '@tanstack/react-table';
+import { Check, Download, FileText, IndianRupee, Printer, RotateCcw, X } from 'lucide-react';
+import type { BazarPayment, BazarSalesInvoice, BazarSalesReturn } from '../../domain/bazarTypes';
+import { formatCurrency, formatDate, fromPaise, toPaise } from '../../domain/money';
+import { useApp } from '../../services/appContext';
+import { createOrApproveSalesReturn, recordBazarPayment } from '../../services/bazarService';
+import { exportToCsv, exportToExcel } from '../../services/exportUtils';
+import {
+  AccessRestricted,
+  Badge,
+  Button,
+  Card,
+  FormField,
+  Modal,
+  PageHeader,
+  StatusBadge,
+  Tabs,
+  inputCls,
+} from '../../components/ui';
+import { DataTable } from '../../components/ui/DataTable';
+
+export const BazarSalesPaymentsPage: React.FC = () => {
+  const { t } = useTranslation();
+  const { db, currentOrg, currentUser, currentMembership, can, mutateDb, notify } = useApp();
+
+  const orgId = currentOrg?.id || '';
+  const bazar = db.bazar;
+  const [tab, setTab] = useState<'invoices' | 'register' | 'returns' | 'payments'>('invoices');
+  const [fromDate, setFromDate] = useState('2026-04-01');
+  const [toDate, setToDate] = useState('2027-03-31');
+
+  const [previewInvoice, setPreviewInvoice] = useState<BazarSalesInvoice | null>(null);
+
+  const [payModalOpen, setPayModalOpen] = useState(false);
+  const [payForm, setPayForm] = useState({
+    direction: 'customer_receipt' as BazarPayment['direction'],
+    salesInvoiceId: '',
+    invoiceNumber: '',
+    payer: '',
+    payee: '',
+    amountRs: '0',
+    transactionDate: new Date().toISOString().slice(0, 10),
+    paymentMode: 'upi' as BazarPayment['paymentMode'],
+    referenceNumber: `PAY-${Date.now().toString().slice(-5)}`,
+    remarks: '',
+  });
+
+  const [retModalOpen, setRetModalOpen] = useState(false);
+  const [retForm, setRetForm] = useState({
+    salesInvoiceId: '',
+    productId: '',
+    returnQty: '1',
+    reason: 'Packaging damaged / wrong pack size',
+  });
+
+  const canView =
+    can('bazar_sales', 'view').allowed ||
+    can('bazar_seller', 'view').allowed ||
+    can('bazar_storefront', 'view').allowed;
+  const isPrivileged = can('bazar_admin', 'view').allowed || can('bazar_sales', 'view').allowed;
+  const canCreatePay = can('bazar_sales', 'create').allowed || can('bazar_seller', 'create').allowed || can('bazar_admin', 'create').allowed;
+  const canApproveReturn = can('bazar_sales', 'approve').allowed || can('bazar_admin', 'approve').allowed;
+
+  const actor = {
+    userId: currentUser?.id || 'system',
+    userName: currentUser?.name || 'System',
+    roleCode: currentMembership?.roleCodes[0] || 'bazar_buyer',
+  };
+
+  const assignedShgs = currentMembership?.assignedShgIds || [];
+  const linkedMemberId = currentMembership?.linkedMemberId;
+
+  const invoices = useMemo(
+    () =>
+      (bazar?.salesInvoices || []).filter((inv) => {
+        if (inv.organizationId !== orgId) return false;
+        if (fromDate && inv.invoiceDate < fromDate) return false;
+        if (toDate && inv.invoiceDate > toDate) return false;
+        if (isPrivileged) return true;
+        if (linkedMemberId) {
+          return inv.buyerMemberId === linkedMemberId || inv.sellerMemberId === linkedMemberId;
+        }
+        if (assignedShgs.length > 0) {
+          return assignedShgs.includes(inv.buyerShgId || '') || assignedShgs.includes(inv.sellerShgId);
+        }
+        return true;
+      }),
+    [bazar, orgId, fromDate, toDate, isPrivileged, assignedShgs, linkedMemberId]
+  );
+
+  const salesReturns = useMemo(
+    () =>
+      (bazar?.salesReturns || []).filter(
+        (r) =>
+          r.organizationId === orgId &&
+          (!fromDate || r.returnDate >= fromDate) &&
+          (!toDate || r.returnDate <= toDate)
+      ),
+    [bazar, orgId, fromDate, toDate]
+  );
+
+  const payments = useMemo(
+    () =>
+      (bazar?.payments || []).filter(
+        (p) =>
+          p.organizationId === orgId &&
+          (!fromDate || p.transactionDate >= fromDate) &&
+          (!toDate || p.transactionDate <= toDate)
+      ),
+    [bazar, orgId, fromDate, toDate]
+  );
+
+  if (!canView) {
+    return <AccessRestricted reason="You do not have permission to view Bazar Sales or Payments." />;
+  }
+
+  const getDuePaise = (inv: BazarSalesInvoice) => Math.max(0, inv.grossAmountPaise - inv.paidAmountPaise);
+
+  const openReceivePayment = (inv: BazarSalesInvoice) => {
+    setPayForm({
+      direction: 'customer_receipt',
+      salesInvoiceId: inv.id,
+      invoiceNumber: inv.invoiceNumber,
+      payer: inv.buyerName,
+      payee: inv.sellerName,
+      amountRs: String(fromPaise(getDuePaise(inv))),
+      transactionDate: new Date().toISOString().slice(0, 10),
+      paymentMode: 'upi',
+      referenceNumber: `UPI-${Date.now().toString().slice(-6)}`,
+      remarks: `Settlement against ${inv.invoiceNumber}`,
+    });
+    setPayModalOpen(true);
+  };
+
+  const handleSavePayment = (e: React.FormEvent) => {
+    e.preventDefault();
+    const linkedInv = invoices.find((i) => i.id === payForm.salesInvoiceId);
+    let ok = false;
+    let msg = '';
+    mutateDb((prev) => {
+      const res = recordBazarPayment(
+        prev,
+        {
+          organizationId: orgId,
+          clusterId: linkedInv?.sellerClusterId,
+          shgId: linkedInv?.sellerShgId,
+          transactionDate: payForm.transactionDate,
+          direction: payForm.direction,
+          invoiceNumber: payForm.invoiceNumber,
+          salesInvoiceId: payForm.salesInvoiceId || undefined,
+          orderId: linkedInv?.orderId,
+          payer: payForm.payer,
+          payee: payForm.payee,
+          amountPaise: toPaise(Number(payForm.amountRs) || 0),
+          paymentMode: payForm.paymentMode,
+          referenceNumber: payForm.referenceNumber,
+          remarks: payForm.remarks,
+        },
+        actor
+      );
+      ok = res.ok;
+      msg = res.message;
+      return res.ok ? res.db : prev;
+    });
+    notify(ok ? 'success' : 'error', msg);
+    if (ok) setPayModalOpen(false);
+  };
+
+  const handleCreateReturn = (e: React.FormEvent) => {
+    e.preventDefault();
+    let ok = false;
+    let msg = '';
+    mutateDb((prev) => {
+      const res = createOrApproveSalesReturn(
+        prev,
+        {
+          mode: 'create',
+          salesInvoiceId: retForm.salesInvoiceId,
+          productId: retForm.productId,
+          returnQty: Number(retForm.returnQty) || 0,
+          reason: retForm.reason,
+        },
+        actor
+      );
+      ok = res.ok;
+      msg = res.message;
+      return res.ok ? res.db : prev;
+    });
+    notify(ok ? 'success' : 'error', msg);
+    if (ok) setRetModalOpen(false);
+  };
+
+  const invoiceCols: ColumnDef<BazarSalesInvoice, unknown>[] = [
+    {
+      id: 'num',
+      header: 'Sales Invoice #',
+      accessorFn: (inv) => `${inv.invoiceNumber} ${inv.orderNumber} ${inv.buyerName} ${inv.sellerName}`,
+      cell: ({ row }) => {
+        const inv = row.original;
+        return (
+          <div>
+            <div className="font-mono font-bold text-navy-900">{inv.invoiceNumber}</div>
+            <div className="text-[11px] text-slate-500">{formatDate(inv.invoiceDate)} • Order {inv.orderNumber}</div>
+          </div>
+        );
+      },
+    },
+    { id: 'seller', header: 'Seller', accessorKey: 'sellerName' },
+    {
+      id: 'buyer',
+      header: 'Buyer',
+      accessorFn: (inv) => inv.buyerName,
+      cell: ({ row }) => {
+        const inv = row.original;
+        return (
+          <div>
+            <div className="font-medium text-navy-900">{inv.buyerName}</div>
+            <div className="text-[10px] text-slate-500 capitalize">{inv.buyerType.replace('_', ' ')}</div>
+          </div>
+        );
+      },
+    },
+    { id: 'net', header: 'Net', cell: ({ row }) => formatCurrency(row.original.netAmountPaise) },
+    { id: 'gst', header: 'GST', cell: ({ row }) => formatCurrency(row.original.gstAmountPaise) },
+    { id: 'gross', header: 'Gross Total', cell: ({ row }) => <span className="font-bold text-navy-900">{formatCurrency(row.original.grossAmountPaise)}</span> },
+    {
+      id: 'due',
+      header: 'Balance Due',
+      cell: ({ row }) => {
+        const due = getDuePaise(row.original);
+        return <span className={due > 0 ? 'font-bold text-rose-700' : 'text-emerald-700'}>{formatCurrency(due)}</span>;
+      },
+    },
+    { id: 'payStatus', header: 'Payment', cell: ({ row }) => <StatusBadge status={row.original.paymentStatus} /> },
+    {
+      id: 'actions',
+      header: 'Actions',
+      cell: ({ row }) => {
+        const inv = row.original;
+        return (
+          <div className="flex flex-wrap gap-1">
+            <Button size="sm" variant="outline" onClick={() => setPreviewInvoice(inv)}><FileText className="w-3 h-3" /> Invoice / Print</Button>
+            {getDuePaise(inv) > 0 && canCreatePay && (
+              <Button size="sm" variant="success" onClick={() => openReceivePayment(inv)}><IndianRupee className="w-3 h-3" /> Record Receipt</Button>
+            )}
+          </div>
+        );
+      },
+    },
+  ];
+
+  const returnCols: ColumnDef<BazarSalesReturn, unknown>[] = [
+    {
+      id: 'num',
+      header: 'Return # / Date',
+      accessorFn: (r) => `${r.returnNumber} ${r.originalInvoiceNumber} ${r.itemName} ${r.buyerName}`,
+      cell: ({ row }) => <div><div className="font-mono font-bold">{row.original.returnNumber}</div><div className="text-[11px] text-slate-500">{row.original.returnDate}</div></div>,
+    },
+    { id: 'inv', header: 'Orig. Invoice', cell: ({ row }) => <span className="font-mono text-xs">{row.original.originalInvoiceNumber}</span> },
+    { id: 'parties', header: 'Buyer → Seller', cell: ({ row }) => <span className="text-xs">{row.original.buyerName} → {row.original.sellerName}</span> },
+    { id: 'item', header: 'Item & Qty', cell: ({ row }) => <span>{row.original.itemName} × <strong>{row.original.returnQuantity}</strong></span> },
+    { id: 'reason', header: 'Reason', cell: ({ row }) => <span className="text-xs text-slate-600">{row.original.returnReason}</span> },
+    { id: 'refund', header: 'Refund / Adj', cell: ({ row }) => <strong>{formatCurrency(row.original.refundAmountPaise)}</strong> },
+    { id: 'status', header: 'Approval', cell: ({ row }) => <StatusBadge status={row.original.approvalStatus} /> },
+    {
+      id: 'actions',
+      header: 'Actions',
+      cell: ({ row }) => {
+        const r = row.original;
+        return (r.approvalStatus === 'submitted' || r.approvalStatus === 'under_review') && canApproveReturn ? (
+          <div className="flex gap-1">
+            <Button
+              size="sm"
+              variant="success"
+              onClick={() =>
+                mutateDb((prev) => {
+                  const res = createOrApproveSalesReturn(prev, { mode: 'approve', returnId: r.id }, actor);
+                  notify(res.ok ? 'success' : 'error', res.message);
+                  return res.ok ? res.db : prev;
+                })
+              }
+            >
+              <Check className="w-3 h-3" /> Approve
+            </Button>
+            <Button
+              size="sm"
+              variant="danger"
+              onClick={() =>
+                mutateDb((prev) => {
+                  const res = createOrApproveSalesReturn(prev, { mode: 'reject', returnId: r.id }, actor);
+                  notify(res.ok ? 'success' : 'error', res.message);
+                  return res.ok ? res.db : prev;
+                })
+              }
+            >
+              <X className="w-3 h-3" /> Reject
+            </Button>
+          </div>
+        ) : null;
+      },
+    },
+  ];
+
+  const paymentCols: ColumnDef<BazarPayment, unknown>[] = [
+    {
+      id: 'id',
+      header: 'Tx ID / Date',
+      accessorFn: (p) => `${p.transactionId} ${p.invoiceNumber} ${p.payer} ${p.payee} ${p.referenceNumber}`,
+      cell: ({ row }) => <div><div className="font-mono font-bold">{row.original.transactionId}</div><div className="text-[11px] text-slate-500">{row.original.transactionDate}</div></div>,
+    },
+    { id: 'dir', header: 'Direction', cell: ({ row }) => <Badge tone={row.original.direction === 'customer_receipt' ? 'green' : row.original.direction === 'supplier_payment' ? 'navy' : 'amber'}>{row.original.direction.replace(/_/g, ' ')}</Badge> },
+    { id: 'inv', header: 'Invoice #', cell: ({ row }) => <span className="font-mono text-xs">{row.original.invoiceNumber}</span> },
+    { id: 'flow', header: 'Payer → Payee', cell: ({ row }) => <span className="text-xs">{row.original.payer} → {row.original.payee}</span> },
+    { id: 'mode', header: 'Mode / Ref', cell: ({ row }) => <span className="text-xs">{row.original.paymentMode.toUpperCase()} ({row.original.referenceNumber})</span> },
+    { id: 'amt', header: 'Amount', cell: ({ row }) => <strong>{formatCurrency(row.original.amountPaise)}</strong> },
+    { id: 'status', header: 'Status', cell: ({ row }) => <StatusBadge status={row.original.paymentStatus} /> },
+  ];
+
+  const exportSalesRegister = (asExcel: boolean) => {
+    const headers = ['Date', 'Sales Invoice Number', 'Seller', 'Buyer', 'Product(s)', 'Total Qty', 'Discount', 'GST', 'Total Amount', 'Payment Status'];
+    const rows = invoices.map((inv) => [
+      inv.invoiceDate,
+      inv.invoiceNumber,
+      inv.sellerName,
+      inv.buyerName,
+      inv.items.map((i) => `${i.itemName} (${i.quantity})`).join('; '),
+      inv.items.reduce((s, i) => s + i.quantity, 0),
+      fromPaise(inv.discountPaise),
+      fromPaise(inv.gstAmountPaise),
+      fromPaise(inv.grossAmountPaise),
+      inv.paymentStatus,
+    ]);
+    if (asExcel) exportToExcel('Bazar-Sales-Register.xls', 'Bazar Sales Register', headers, rows);
+    else exportToCsv('Bazar-Sales-Register.csv', headers, rows);
+  };
+
+  const selectedReturnInv = invoices.find((i) => i.id === retForm.salesInvoiceId);
+
+  return (
+    <div className="space-y-5">
+      <PageHeader
+        title={t('bazar.salesAndPayments')}
+        subtitle="Finalized Sales Invoices, Bazar Sales Register, Sales Return Register & Payment Management"
+        actions={
+          <div className="flex flex-wrap gap-2 no-print">
+            {invoices.length > 0 && (
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => {
+                  const firstInv = invoices[0];
+                  setRetForm({ salesInvoiceId: firstInv.id, productId: firstInv.items[0]?.productId || '', returnQty: '1', reason: 'Damaged pack' });
+                  setRetModalOpen(true);
+                }}
+              >
+                <RotateCcw className="w-4 h-4" /> Sales Return Request
+              </Button>
+            )}
+            {canCreatePay && (
+              <Button
+                size="sm"
+                onClick={() => {
+                  const inv = invoices.find((i) => getDuePaise(i) > 0) || invoices[0];
+                  if (inv) openReceivePayment(inv);
+                  else setPayModalOpen(true);
+                }}
+              >
+                <IndianRupee className="w-4 h-4" /> Record Payment / Refund
+              </Button>
+            )}
+          </div>
+        }
+      />
+
+      <Tabs
+        activeId={tab}
+        onChange={(k) => setTab(k as typeof tab)}
+        tabs={[
+          { id: 'invoices', label: 'Sales Invoices', count: invoices.length },
+          { id: 'register', label: 'Bazar Sales Register', count: invoices.length },
+          { id: 'returns', label: 'Sales Return Register', count: salesReturns.length },
+          { id: 'payments', label: 'Payment Ledger', count: payments.length },
+        ]}
+      />
+
+      <Card className="no-print">
+        <div className="flex flex-wrap items-end justify-between gap-3">
+          <div className="flex flex-wrap gap-3">
+            <div>
+              <label className="block text-[11px] text-slate-500 mb-1">From Date</label>
+              <input type="date" className={inputCls} value={fromDate} onChange={(e) => setFromDate(e.target.value)} />
+            </div>
+            <div>
+              <label className="block text-[11px] text-slate-500 mb-1">To Date</label>
+              <input type="date" className={inputCls} value={toDate} onChange={(e) => setToDate(e.target.value)} />
+            </div>
+          </div>
+          <div className="flex gap-1.5">
+            <Button size="sm" variant="outline" onClick={() => exportSalesRegister(false)}><Download className="w-3.5 h-3.5" /> CSV</Button>
+            <Button size="sm" variant="outline" onClick={() => exportSalesRegister(true)}><Download className="w-3.5 h-3.5" /> Excel</Button>
+            <Button size="sm" variant="outline" onClick={() => window.print()}><Printer className="w-3.5 h-3.5" /> Print</Button>
+          </div>
+        </div>
+      </Card>
+
+      {tab === 'invoices' && (
+        <Card title="Finalized Sales Invoices" subtitle="Delivery never auto-marks invoices as paid — payments are tracked independently below">
+          <DataTable data={invoices} columns={invoiceCols} searchPlaceholder="Search invoice number, buyer, seller..." />
+        </Card>
+      )}
+
+      {tab === 'register' && (
+        <Card title="Bazar Marketplace Sales Register" subtitle="Itemized sales register view clearly separated from Purchase Formats 1–7">
+          <div className="overflow-x-auto border border-surface-border rounded-lg">
+            <table className="w-full text-xs text-left">
+              <thead className="bg-surface-muted border-b border-surface-border">
+                <tr>
+                  <th className="px-3 py-2">Date</th>
+                  <th className="px-3 py-2">Sales Invoice #</th>
+                  <th className="px-3 py-2">Seller</th>
+                  <th className="px-3 py-2">Buyer</th>
+                  <th className="px-3 py-2">Product(s)</th>
+                  <th className="px-3 py-2 text-right">Qty</th>
+                  <th className="px-3 py-2 text-right">Discount</th>
+                  <th className="px-3 py-2 text-right">GST</th>
+                  <th className="px-3 py-2 text-right">Total Amount</th>
+                  <th className="px-3 py-2">Payment Status</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-surface-border">
+                {invoices.map((inv) => (
+                  <tr key={inv.id}>
+                    <td className="px-3 py-2">{inv.invoiceDate}</td>
+                    <td className="px-3 py-2 font-mono font-semibold">{inv.invoiceNumber}</td>
+                    <td className="px-3 py-2">{inv.sellerName}</td>
+                    <td className="px-3 py-2">{inv.buyerName}</td>
+                    <td className="px-3 py-2">{inv.items.map((i) => i.itemName).join(', ')}</td>
+                    <td className="px-3 py-2 text-right">{inv.items.reduce((s, i) => s + i.quantity, 0)}</td>
+                    <td className="px-3 py-2 text-right">{formatCurrency(inv.discountPaise)}</td>
+                    <td className="px-3 py-2 text-right">{formatCurrency(inv.gstAmountPaise)}</td>
+                    <td className="px-3 py-2 text-right font-bold">{formatCurrency(inv.grossAmountPaise)}</td>
+                    <td className="px-3 py-2"><StatusBadge status={inv.paymentStatus} /></td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </Card>
+      )}
+
+      {tab === 'returns' && (
+        <Card title="Sales Return Register" subtitle="Approved sales returns automatically restore seller stock and adjust receivable/refund balances">
+          <DataTable data={salesReturns} columns={returnCols} searchPlaceholder="Search return number, invoice, item..." />
+        </Card>
+      )}
+
+      {tab === 'payments' && (
+        <Card title="Payment & Settlement Ledger" subtitle="Cash / Bank / UPI / Credit settlements and customer refunds posted to ERP Ledger">
+          <DataTable data={payments} columns={paymentCols} searchPlaceholder="Search transaction ID, invoice, payer..." />
+        </Card>
+      )}
+
+      <Modal open={Boolean(previewInvoice)} onClose={() => setPreviewInvoice(null)} title={previewInvoice ? `Sales Invoice — ${previewInvoice.invoiceNumber}` : ''} size="lg">
+        {previewInvoice && (
+          <div className="space-y-4 text-xs">
+            <div className="flex justify-between items-start border-b border-surface-border pb-3">
+              <div>
+                <div className="text-base font-bold text-navy-900">{currentOrg?.nameEn} — BAZAR SALES INVOICE</div>
+                <div className="text-slate-500">Order Ref: {previewInvoice.orderNumber} • Date: {previewInvoice.invoiceDate}</div>
+              </div>
+              <Button size="sm" variant="outline" className="no-print" onClick={() => window.print()}><Printer className="w-3.5 h-3.5" /> Print / PDF</Button>
+            </div>
+            <div className="grid grid-cols-2 gap-3 bg-surface-muted p-3 rounded">
+              <div><div className="font-bold text-navy-900">Seller Enterprise</div><div>{previewInvoice.sellerName}</div></div>
+              <div><div className="font-bold text-navy-900">Buyer ({previewInvoice.buyerType.replace('_', ' ')})</div><div>{previewInvoice.buyerName}</div></div>
+            </div>
+            <table className="w-full border border-surface-border text-xs">
+              <thead className="bg-surface-muted">
+                <tr>
+                  <th className="border px-2 py-1.5">Item Code</th>
+                  <th className="border px-2 py-1.5">Product</th>
+                  <th className="border px-2 py-1.5">Unit / Wt</th>
+                  <th className="border px-2 py-1.5 text-right">Qty</th>
+                  <th className="border px-2 py-1.5 text-right">Sale Rate</th>
+                  <th className="border px-2 py-1.5 text-right">GST</th>
+                  <th className="border px-2 py-1.5 text-right">Total</th>
+                </tr>
+              </thead>
+              <tbody>
+                {previewInvoice.items.map((it) => (
+                  <tr key={it.id}>
+                    <td className="border px-2 py-1 font-mono">{it.itemCode}</td>
+                    <td className="border px-2 py-1">{it.itemName}</td>
+                    <td className="border px-2 py-1">{it.weight} / {it.unit}</td>
+                    <td className="border px-2 py-1 text-right">{it.quantity}</td>
+                    <td className="border px-2 py-1 text-right">{formatCurrency(it.unitPricePaise)}</td>
+                    <td className="border px-2 py-1 text-right">{formatCurrency(it.gstPaise)}</td>
+                    <td className="border px-2 py-1 text-right font-semibold">{formatCurrency(it.totalPaise)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            <div className="flex justify-between items-end">
+              <div className="space-y-1">
+                <div><strong>Payment Mode:</strong> {previewInvoice.paymentMode.toUpperCase()}</div>
+                <div><strong>Status:</strong> <StatusBadge status={previewInvoice.paymentStatus} /></div>
+              </div>
+              <div className="w-60 space-y-1 bg-surface-muted p-3 rounded border border-surface-border">
+                <div className="flex justify-between"><span>Net Amount:</span><strong>{formatCurrency(previewInvoice.netAmountPaise)}</strong></div>
+                <div className="flex justify-between"><span>GST:</span><strong>{formatCurrency(previewInvoice.gstAmountPaise)}</strong></div>
+                <div className="flex justify-between text-sm text-navy-900 border-t pt-1"><span>Gross Total:</span><strong>{formatCurrency(previewInvoice.grossAmountPaise)}</strong></div>
+                <div className="flex justify-between text-emerald-700"><span>Paid:</span><strong>{formatCurrency(previewInvoice.paidAmountPaise)}</strong></div>
+                <div className="flex justify-between text-rose-700"><span>Balance Due:</span><strong>{formatCurrency(getDuePaise(previewInvoice))}</strong></div>
+              </div>
+            </div>
+          </div>
+        )}
+      </Modal>
+
+      <Modal open={payModalOpen} onClose={() => setPayModalOpen(false)} title="Record Bazar Payment / Customer Refund" size="md">
+        <form onSubmit={handleSavePayment} className="space-y-3">
+          <div className="grid grid-cols-2 gap-3">
+            <FormField label="Transaction Type">
+              <select className={inputCls} value={payForm.direction} onChange={(e) => setPayForm({ ...payForm, direction: e.target.value as BazarPayment['direction'] })}>
+                <option value="customer_receipt">Customer Payment Receipt</option>
+                <option value="customer_refund">Customer Refund</option>
+              </select>
+            </FormField>
+            <FormField label="Linked Sales Invoice">
+              <select
+                className={inputCls}
+                value={payForm.salesInvoiceId}
+                onChange={(e) => {
+                  const inv = invoices.find((i) => i.id === e.target.value);
+                  if (!inv) return;
+                  setPayForm({
+                    ...payForm,
+                    salesInvoiceId: inv.id,
+                    invoiceNumber: inv.invoiceNumber,
+                    payer: inv.buyerName,
+                    payee: inv.sellerName,
+                    amountRs: String(fromPaise(getDuePaise(inv) || inv.grossAmountPaise)),
+                  });
+                }}
+              >
+                <option value="">-- Optional Invoice Link --</option>
+                {invoices.map((i) => <option key={i.id} value={i.id}>{i.invoiceNumber} — Due {formatCurrency(getDuePaise(i))}</option>)}
+              </select>
+            </FormField>
+          </div>
+          <div className="grid grid-cols-2 gap-3">
+            <FormField label="Payer" required><input className={inputCls} value={payForm.payer} onChange={(e) => setPayForm({ ...payForm, payer: e.target.value })} required /></FormField>
+            <FormField label="Payee" required><input className={inputCls} value={payForm.payee} onChange={(e) => setPayForm({ ...payForm, payee: e.target.value })} required /></FormField>
+          </div>
+          <div className="grid grid-cols-3 gap-3">
+            <FormField label="Date" required><input type="date" className={inputCls} value={payForm.transactionDate} onChange={(e) => setPayForm({ ...payForm, transactionDate: e.target.value })} required /></FormField>
+            <FormField label="Mode" required>
+              <select className={inputCls} value={payForm.paymentMode} onChange={(e) => setPayForm({ ...payForm, paymentMode: e.target.value as BazarPayment['paymentMode'] })}>
+                <option value="upi">UPI</option>
+                <option value="bank">Bank Transfer</option>
+                <option value="cash">Cash</option>
+                <option value="other">Other</option>
+              </select>
+            </FormField>
+            <FormField label="Amount (₹)" required><input type="number" step="0.01" className={inputCls} value={payForm.amountRs} onChange={(e) => setPayForm({ ...payForm, amountRs: e.target.value })} required /></FormField>
+          </div>
+          <FormField label="Reference Number" required><input className={inputCls} value={payForm.referenceNumber} onChange={(e) => setPayForm({ ...payForm, referenceNumber: e.target.value })} required /></FormField>
+          <FormField label="Remarks"><input className={inputCls} value={payForm.remarks} onChange={(e) => setPayForm({ ...payForm, remarks: e.target.value })} /></FormField>
+          <div className="flex justify-end gap-2">
+            <Button type="button" variant="outline" size="sm" onClick={() => setPayModalOpen(false)}>Cancel</Button>
+            <Button type="submit" size="sm">Record Payment</Button>
+          </div>
+        </form>
+      </Modal>
+
+      <Modal open={retModalOpen} onClose={() => setRetModalOpen(false)} title="Submit Sales Return Request" size="sm">
+        <form onSubmit={handleCreateReturn} className="space-y-3">
+          <FormField label="Original Sales Invoice" required>
+            <select
+              className={inputCls}
+              value={retForm.salesInvoiceId}
+              onChange={(e) => {
+                const inv = invoices.find((i) => i.id === e.target.value);
+                setRetForm({ ...retForm, salesInvoiceId: e.target.value, productId: inv?.items[0]?.productId || '' });
+              }}
+              required
+            >
+              {invoices.map((i) => <option key={i.id} value={i.id}>{i.invoiceNumber} — {i.buyerName}</option>)}
+            </select>
+          </FormField>
+          <FormField label="Item to Return" required>
+            <select className={inputCls} value={retForm.productId} onChange={(e) => setRetForm({ ...retForm, productId: e.target.value })} required>
+              {(selectedReturnInv?.items || []).map((it) => <option key={it.id} value={it.productId}>{it.itemName} (Sold: {it.quantity})</option>)}
+            </select>
+          </FormField>
+          <FormField label="Return Quantity" required><input type="number" min={1} className={inputCls} value={retForm.returnQty} onChange={(e) => setRetForm({ ...retForm, returnQty: e.target.value })} required /></FormField>
+          <FormField label="Return Reason" required><input className={inputCls} value={retForm.reason} onChange={(e) => setRetForm({ ...retForm, reason: e.target.value })} required /></FormField>
+          <div className="flex justify-end gap-2">
+            <Button type="button" variant="outline" size="sm" onClick={() => setRetModalOpen(false)}>Cancel</Button>
+            <Button type="submit" size="sm">Submit Return</Button>
+          </div>
+        </form>
+      </Modal>
+    </div>
+  );
+};

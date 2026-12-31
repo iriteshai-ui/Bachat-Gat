@@ -5,6 +5,8 @@
 // to eliminate floating-point arithmetic errors.
 // ============================================================
 
+import type { BazarDatabaseSlice } from './bazarTypes';
+
 export type Language = 'en' | 'mr';
 
 export type OrganizationStatus =
@@ -69,7 +71,19 @@ export interface PlatformSettings {
     workflows: boolean;
     dividends: boolean;
     fixedDeposits: boolean;
+    bazar?: boolean;
   };
+}
+
+export interface IdGenerationConfig {
+  clusterPrefix: string;
+  clusterStartSeq: number;
+  shgFormat: 'CLUSTER_ALPHA' | 'PREFIX_SEQ';
+  shgAlphaLength: number;
+  memberPrefix: string;
+  memberPadding: number;
+  separator: string;
+  allowManualOverrideRoles: string[];
 }
 
 export interface Organization {
@@ -96,9 +110,12 @@ export interface Organization {
   financialYearStartMonth: number; // 4 = April
   memberPortalEnabled: boolean;
   makerCheckerEnabled: boolean;
+  bazarEnabled?: boolean;
+  allowNegativeSavings?: boolean;
   defaultInterestRateAnnual: number; // e.g., 12 for 12%
   interestCalculationMethod: 'reducing_balance' | 'flat_rate';
   monthlySavingsTargetPaise: number;
+  idConfig?: IdGenerationConfig;
   createdAt: string;
   updatedAt: string;
   customValues?: Record<string, string | number | boolean | string[]>;
@@ -153,6 +170,7 @@ export interface Shg {
   code: string; // Org-scoped unique SHG ID
   nameEn: string;
   nameMr: string;
+  address?: string;
   village: string;
   formationDate: string;
   meetingDay: string; // e.g., '5th of every month'
@@ -160,6 +178,7 @@ export interface Shg {
   defaultLoanInterestRate: number;
   bankAccountNumber?: string;
   bankName?: string;
+  bankBranch?: string;
   ifscCode?: string;
   presidentMemberId?: string;
   secretaryMemberId?: string;
@@ -190,6 +209,9 @@ export interface Member {
   joinDate: string;
   portalAccessEnabled: boolean;
   openingSavingsPaise: number;
+  validated?: boolean;
+  validatedAt?: string;
+  validatedByName?: string;
   status: 'active' | 'inactive' | 'exited';
   createdAt: string;
   updatedAt: string;
@@ -233,7 +255,15 @@ export type PermissionResource =
   | 'customization'
   | 'audit_logs'
   | 'settings'
-  | 'member_portal';
+  | 'member_portal'
+  | 'bazar_admin'
+  | 'bazar_storefront'
+  | 'bazar_seller'
+  | 'bazar_purchase'
+  | 'bazar_inventory'
+  | 'bazar_sales'
+  | 'bazar_demands'
+  | 'bazar_reports';
 
 export type DataScope =
   | 'platform'
@@ -301,6 +331,21 @@ export type StatementMapping =
   | 'income_expenditure'
   | 'receipts_payments';
 
+export type MicroBankCategory =
+  | 'member_saving'
+  | 'member_loan'
+  | 'bank_saving'
+  | 'bank_loan'
+  | 'member_loan_interest'
+  | 'bank_loan_interest'
+  | 'member_fd'
+  | 'other_receipts'
+  | 'expenses'
+  | 'members_dividend'
+  | 'cash_in_hand'
+  | 'bank_interest_income'
+  | 'reserve_surplus';
+
 export interface AccountHead {
   id: string;
   organizationId: string;
@@ -310,6 +355,9 @@ export interface AccountHead {
   category: AccountCategory;
   normalBalance: NormalBalance;
   statementMappings: StatementMapping[];
+  microBankCategory?: MicroBankCategory;
+  parentAccountId?: string;
+  isSubAccount?: boolean;
   isStandardTen: boolean;
   isSystemProtected: boolean;
   active: boolean;
@@ -365,6 +413,8 @@ export interface FinancialTransaction {
   shgId?: string;
   memberId?: string;
   voucherNumber: string;
+  voucherCategory?: 'receipt' | 'payment' | 'transfer' | 'adjustment';
+  referenceNumber?: string;
   transactionDate: string;
   financialYear: string; // e.g., '2026-27'
   type: TransactionType;
@@ -376,6 +426,10 @@ export interface FinancialTransaction {
   referenceEntityId?: string;
   reversesTransactionId?: string;
   reversedByTransactionId?: string;
+  reconciled?: boolean;
+  reconciledAt?: string;
+  reconciledRef?: string;
+  attachments?: DocumentMetadata[];
   entries: LedgerEntry[];
   createdByUserId: string;
   createdByName: string;
@@ -416,11 +470,19 @@ export interface LoanRecord {
   purpose: string;
   principalPaise: number;
   interestRateAnnual: number;
+  interestRatePeriod?: 'annual' | 'monthly';
   interestMethod: 'reducing_balance' | 'flat_rate';
   tenureMonths: number;
+  repaymentFrequency?: 'monthly' | 'weekly' | 'fortnightly' | 'quarterly';
   emiPaise: number;
   disbursementDate: string;
+  interestStartDate?: string;
   dueDate: string;
+  gracePeriodDays?: number;
+  penaltyRatePercent?: number;
+  penaltyFlatPaise?: number;
+  sanctionedDate?: string;
+  closedDate?: string;
   outstandingPrincipalPaise: number;
   totalInterestAccruedPaise: number;
   totalInterestPaidPaise: number;
@@ -713,6 +775,19 @@ export interface AppNotification {
 // ============================================================
 // Root Mock Database State
 // ============================================================
+export interface FinancialPeriod {
+  id: string;
+  organizationId: string;
+  code: string; // e.g. '2026-27'
+  nameEn: string;
+  nameMr: string;
+  startDate: string;
+  endDate: string;
+  status: 'open' | 'closed';
+  closedAt?: string;
+  closedByName?: string;
+}
+
 export interface DatabaseState {
   schemaVersion: number;
   platformSettings: PlatformSettings;
@@ -727,6 +802,7 @@ export interface DatabaseState {
   users: AppUser[];
   memberships: OrganizationMembership[];
   accountHeads: AccountHead[];
+  financialPeriods: FinancialPeriod[];
   transactions: FinancialTransaction[];
   savingsEntries: SavingsEntry[];
   loans: LoanRecord[];
@@ -743,4 +819,5 @@ export interface DatabaseState {
   applications: ShgMemberApplication[];
   auditLogs: AuditLog[];
   notifications: AppNotification[];
+  bazar?: BazarDatabaseSlice;
 }

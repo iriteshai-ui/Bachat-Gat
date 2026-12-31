@@ -1,6 +1,6 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { CheckCircle2, Plus, ShieldAlert, ShieldCheck, Trash2, XCircle } from 'lucide-react';
+import { CheckCircle2, Lock, Plus, ShieldAlert, ShieldCheck, Trash2, Unlock, XCircle } from 'lucide-react';
 import { useApp } from '../../services/appContext';
 import {
   AccessRestricted,
@@ -14,6 +14,7 @@ import {
   Tabs,
   inputCls,
 } from '../../components/ui';
+import { DEFAULT_ID_CONFIG, getOrgIdConfig } from '../../domain/idGenerator';
 import { formatCurrency, formatDateTime, uid } from '../../domain/money';
 import type {
   CustomFieldDefinition,
@@ -50,61 +51,125 @@ export const ApprovalsPage: React.FC = () => {
     }
 
     const now = new Date().toISOString();
+    const today = now.slice(0, 10);
+    const targetLoan = req.entityType === 'loan' ? db.loans.find((l) => l.id === req.entityId) : undefined;
+    const shouldDisburseLoan = Boolean(decision === 'approved' && targetLoan && !targetLoan.transactionId);
+    const disbTxId = shouldDisburseLoan ? uid('tx') : undefined;
+
     mutateDb(
-      (prev) => ({
-        ...prev,
-        approvalRequests: prev.approvalRequests.map((a) =>
-          a.id === reqId
-            ? {
-                ...a,
-                status: decision,
-                updatedAt: now,
-                history: [
-                  ...a.history,
-                  {
-                    stepOrder: a.currentStepOrder,
-                    action: decision,
-                    actorUserId: currentUser?.id || 'sys',
-                    actorName: currentUser?.name || 'System',
-                    roleCode: session.activeRoleCode || 'approver',
-                    timestamp: now,
-                  },
-                ],
-              }
-            : a
-        ),
-        transactions:
-          req.entityType === 'transaction' || req.entityType === 'expense'
-            ? prev.transactions.map((tx) =>
-                tx.id === req.entityId
-                  ? {
-                      ...tx,
-                      status: decision === 'approved' ? 'posted' : 'rejected',
-                      approvedByUserId: currentUser?.id,
-                      approvedByName: currentUser?.name,
-                      postedAt: decision === 'approved' ? now : undefined,
-                    }
-                  : tx
-              )
-            : prev.transactions,
-        loans:
-          req.entityType === 'loan'
-            ? prev.loans.map((l) =>
-                l.id === req.entityId
-                  ? {
-                      ...l,
-                      status: decision === 'approved' ? 'active' : 'rejected',
-                      approvedByName: currentUser?.name,
-                    }
-                  : l
-              )
-            : prev.loans,
-      }),
+      (prev) => {
+        const extraTx =
+          shouldDisburseLoan && targetLoan && disbTxId
+            ? [
+                {
+                  id: disbTxId,
+                  organizationId: currentOrg.id,
+                  clusterId: targetLoan.clusterId,
+                  shgId: targetLoan.shgId,
+                  memberId: targetLoan.memberId,
+                  voucherNumber: `LND-${today.slice(2, 4)}${today.slice(5, 7)}-${String(prev.transactions.length + 1).padStart(3, '0')}`,
+                  transactionDate: today,
+                  financialYear: '2026-27',
+                  type: 'loan_disbursement' as const,
+                  paymentMode: 'bank' as const,
+                  amountPaise: targetLoan.principalPaise,
+                  narration: `Loan ${targetLoan.loanNumber} sanctioned & disbursed (${targetLoan.purpose})`,
+                  status: 'posted' as const,
+                  entries: [
+                    {
+                      id: uid('le'),
+                      transactionId: disbTxId,
+                      organizationId: currentOrg.id,
+                      clusterId: targetLoan.clusterId,
+                      shgId: targetLoan.shgId,
+                      memberId: targetLoan.memberId,
+                      accountHeadId: `ah_${currentOrg.id}_1004`,
+                      debitPaise: targetLoan.principalPaise,
+                      creditPaise: 0,
+                      description: `Loan disbursement ${targetLoan.loanNumber}`,
+                      postingDate: today,
+                    },
+                    {
+                      id: uid('le'),
+                      transactionId: disbTxId,
+                      organizationId: currentOrg.id,
+                      clusterId: targetLoan.clusterId,
+                      shgId: targetLoan.shgId,
+                      memberId: targetLoan.memberId,
+                      accountHeadId: `ah_${currentOrg.id}_1002`,
+                      debitPaise: 0,
+                      creditPaise: targetLoan.principalPaise,
+                      description: `Bank disbursement ${targetLoan.loanNumber}`,
+                      postingDate: today,
+                    },
+                  ],
+                  createdByUserId: req.requestedByUserId,
+                  createdByName: req.requestedByName,
+                  approvedByUserId: currentUser?.id,
+                  approvedByName: currentUser?.name,
+                  createdAt: now,
+                  postedAt: now,
+                },
+              ]
+            : [];
+
+        return {
+          ...prev,
+          approvalRequests: prev.approvalRequests.map((a) =>
+            a.id === reqId
+              ? {
+                  ...a,
+                  status: decision,
+                  updatedAt: now,
+                  history: [
+                    ...a.history,
+                    {
+                      stepOrder: a.currentStepOrder,
+                      action: decision,
+                      actorUserId: currentUser?.id || 'sys',
+                      actorName: currentUser?.name || 'System',
+                      roleCode: session.activeRoleCode || 'approver',
+                      timestamp: now,
+                    },
+                  ],
+                }
+              : a
+          ),
+          transactions:
+            req.entityType === 'transaction' || req.entityType === 'expense'
+              ? prev.transactions.map((tx) =>
+                  tx.id === req.entityId
+                    ? {
+                        ...tx,
+                        status: decision === 'approved' ? 'posted' : 'rejected',
+                        approvedByUserId: currentUser?.id,
+                        approvedByName: currentUser?.name,
+                        postedAt: decision === 'approved' ? now : undefined,
+                      }
+                    : tx
+                )
+              : [...extraTx, ...prev.transactions],
+          loans:
+            req.entityType === 'loan'
+              ? prev.loans.map((l) =>
+                  l.id === req.entityId
+                    ? {
+                        ...l,
+                        status: decision === 'approved' ? 'active' : 'rejected',
+                        approvedByName: currentUser?.name,
+                        sanctionedDate: decision === 'approved' ? today : l.sanctionedDate,
+                        transactionId: disbTxId || l.transactionId,
+                      }
+                    : l
+                )
+              : prev.loans,
+        };
+      },
       {
         action: `APPROVAL_${decision.toUpperCase()}`,
         resource: 'approvals',
         entityId: req.entityId,
-        details: `${decision.toUpperCase()} "${req.title}"`,
+        details: `${decision.toUpperCase()} "${req.title}"${shouldDisburseLoan ? ' (Disbursement ledger posted)' : ''}`,
         severity: decision === 'rejected' ? 'warning' : 'info',
       }
     );
@@ -461,41 +526,74 @@ export const AuditLogsPage: React.FC = () => {
 // 5. Organization System Settings
 // ============================================================
 export const SettingsPage: React.FC = () => {
-  const { currentOrg, can, mutateDb, notify } = useApp();
+  const { db, currentOrg, currentUser, can, mutateDb, notify } = useApp();
   const { t } = useTranslation();
   const perm = can('settings', 'edit');
-  const [form, setForm] = useState(
+  const [form, setForm] = useState(() =>
     currentOrg
       ? {
           makerCheckerEnabled: currentOrg.makerCheckerEnabled,
           memberPortalEnabled: currentOrg.memberPortalEnabled,
+          allowNegativeSavings: Boolean(currentOrg.allowNegativeSavings),
+          financialYearStartMonth: currentOrg.financialYearStartMonth || 4,
           defaultInterestRateAnnual: currentOrg.defaultInterestRateAnnual,
           interestCalculationMethod: currentOrg.interestCalculationMethod,
           monthlySavingsTarget: currentOrg.monthlySavingsTargetPaise / 100,
+          idConfig: getOrgIdConfig(currentOrg),
         }
       : null
   );
 
+  useEffect(() => {
+    if (currentOrg) {
+      setForm({
+        makerCheckerEnabled: currentOrg.makerCheckerEnabled,
+        memberPortalEnabled: currentOrg.memberPortalEnabled,
+        allowNegativeSavings: Boolean(currentOrg.allowNegativeSavings),
+        financialYearStartMonth: currentOrg.financialYearStartMonth || 4,
+        defaultInterestRateAnnual: currentOrg.defaultInterestRateAnnual,
+        interestCalculationMethod: currentOrg.interestCalculationMethod,
+        monthlySavingsTarget: currentOrg.monthlySavingsTargetPaise / 100,
+        idConfig: getOrgIdConfig(currentOrg),
+      });
+    }
+  }, [currentOrg]);
+
   if (!currentOrg || !form) return <AccessRestricted />;
 
+  const periods = (db.financialPeriods || []).filter((p) => p.organizationId === currentOrg.id);
+  const previewCluster = `${form.idConfig.clusterPrefix}${String(form.idConfig.clusterStartSeq).padStart(2, '0')}`;
+  const previewShg =
+    form.idConfig.shgFormat === 'PREFIX_SEQ'
+      ? `${previewCluster}${form.idConfig.separator}S001`
+      : `${previewCluster}${form.idConfig.separator}${'JIJA'.slice(0, form.idConfig.shgAlphaLength)}`;
+  const previewMember = `${previewShg}${form.idConfig.separator}${form.idConfig.memberPrefix}${'1'.padStart(form.idConfig.memberPadding, '0')}`;
+
   return (
-    <div className="space-y-4 max-w-3xl">
-      <PageHeader title={t('nav.settings')} subtitle="Configure financial defaults, maker-checker policy, and member self-service access." />
-      <Card>
+    <div className="space-y-5 max-w-4xl">
+      <PageHeader title={t('nav.settings')} subtitle="Configure financial defaults, ID generation rules, financial periods, and maker-checker policy." />
+
+      <Card title="Financial & Portal Defaults">
         <div className="space-y-4">
           <div className="flex items-start gap-3 p-3 rounded-lg bg-navy-50 border border-navy-200 text-xs text-navy-900">
             <ShieldCheck className="w-4 h-4 shrink-0 mt-0.5" />
             <span>Changes only affect <strong>{currentOrg.nameEn}</strong>. Other tenant organizations remain unaffected.</span>
           </div>
-          <label className="flex items-center gap-2.5 text-sm">
-            <input type="checkbox" disabled={!perm.allowed} checked={form.makerCheckerEnabled} onChange={(e) => setForm({ ...form, makerCheckerEnabled: e.target.checked })} />
-            <span>Enable Maker-Checker workflow (prevent self-approval)</span>
-          </label>
-          <label className="flex items-center gap-2.5 text-sm">
-            <input type="checkbox" disabled={!perm.allowed} checked={form.memberPortalEnabled} onChange={(e) => setForm({ ...form, memberPortalEnabled: e.target.checked })} />
-            <span>Enable Member Self-Service Portal (/member)</span>
-          </label>
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-sm">
+            <label className="flex items-center gap-2.5">
+              <input type="checkbox" disabled={!perm.allowed} checked={form.makerCheckerEnabled} onChange={(e) => setForm({ ...form, makerCheckerEnabled: e.target.checked })} />
+              <span>Enable Maker-Checker workflow (prevent self-approval)</span>
+            </label>
+            <label className="flex items-center gap-2.5">
+              <input type="checkbox" disabled={!perm.allowed} checked={form.memberPortalEnabled} onChange={(e) => setForm({ ...form, memberPortalEnabled: e.target.checked })} />
+              <span>Enable Member Self-Service Portal (/member)</span>
+            </label>
+            <label className="flex items-center gap-2.5">
+              <input type="checkbox" disabled={!perm.allowed} checked={form.allowNegativeSavings} onChange={(e) => setForm({ ...form, allowNegativeSavings: e.target.checked })} />
+              <span>Permit negative savings balances on withdrawals</span>
+            </label>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 pt-2">
             <FormField label="Default Loan Interest (% p.a.)">
               <input type="number" step="0.5" disabled={!perm.allowed} className={inputCls} value={form.defaultInterestRateAnnual} onChange={(e) => setForm({ ...form, defaultInterestRateAnnual: Number(e.target.value) })} />
             </FormField>
@@ -508,36 +606,135 @@ export const SettingsPage: React.FC = () => {
             <FormField label="Monthly Savings Target (₹)">
               <input type="number" disabled={!perm.allowed} className={inputCls} value={form.monthlySavingsTarget} onChange={(e) => setForm({ ...form, monthlySavingsTarget: Number(e.target.value) })} />
             </FormField>
+            <FormField label="FY Start Month">
+              <select disabled={!perm.allowed} className={inputCls} value={form.financialYearStartMonth} onChange={(e) => setForm({ ...form, financialYearStartMonth: Number(e.target.value) })}>
+                <option value={4}>April (Apr – Mar)</option>
+                <option value={1}>January (Jan – Dec)</option>
+              </select>
+            </FormField>
+          </div>
+        </div>
+      </Card>
+
+      <Card title="ID Generation Engine Configuration" subtitle="Controls automatic unique code generation for Clusters, SHGs, and Members">
+        <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+          <FormField label="Cluster Prefix">
+            <input disabled={!perm.allowed} className={inputCls} value={form.idConfig.clusterPrefix} onChange={(e) => setForm({ ...form, idConfig: { ...form.idConfig, clusterPrefix: e.target.value.toUpperCase() } })} />
+          </FormField>
+          <FormField label="Cluster Start Seq">
+            <input type="number" min={1} disabled={!perm.allowed} className={inputCls} value={form.idConfig.clusterStartSeq} onChange={(e) => setForm({ ...form, idConfig: { ...form.idConfig, clusterStartSeq: Number(e.target.value) || 1 } })} />
+          </FormField>
+          <FormField label="Separator">
+            <input disabled={!perm.allowed} maxLength={2} className={inputCls} value={form.idConfig.separator} onChange={(e) => setForm({ ...form, idConfig: { ...form.idConfig, separator: e.target.value || '-' } })} />
+          </FormField>
+          <FormField label="SHG Format">
+            <select disabled={!perm.allowed} className={inputCls} value={form.idConfig.shgFormat} onChange={(e) => setForm({ ...form, idConfig: { ...form.idConfig, shgFormat: e.target.value as 'CLUSTER_ALPHA' | 'PREFIX_SEQ' } })}>
+              <option value="CLUSTER_ALPHA">Cluster + Name Alpha (MH2701-JIJA)</option>
+              <option value="PREFIX_SEQ">Cluster + Sequence (MH2701-S001)</option>
+            </select>
+          </FormField>
+          <FormField label="SHG Alpha Length">
+            <input type="number" min={2} max={6} disabled={!perm.allowed} className={inputCls} value={form.idConfig.shgAlphaLength} onChange={(e) => setForm({ ...form, idConfig: { ...form.idConfig, shgAlphaLength: Number(e.target.value) || 4 } })} />
+          </FormField>
+          <FormField label="Member Prefix & Padding">
+            <div className="flex gap-2">
+              <input disabled={!perm.allowed} className={inputCls} value={form.idConfig.memberPrefix} onChange={(e) => setForm({ ...form, idConfig: { ...form.idConfig, memberPrefix: e.target.value.toUpperCase() } })} />
+              <input type="number" min={2} max={5} disabled={!perm.allowed} className={inputCls} value={form.idConfig.memberPadding} onChange={(e) => setForm({ ...form, idConfig: { ...form.idConfig, memberPadding: Number(e.target.value) || 3 } })} />
+            </div>
+          </FormField>
+        </div>
+
+        <div className="mt-3 p-3 rounded-lg bg-surface-muted border border-surface-border text-xs flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <span className="text-slate-500 mr-2">Live Preview:</span>
+            <Badge tone="navy">{previewCluster}</Badge> → <Badge tone="blue">{previewShg}</Badge> → <Badge tone="green">{previewMember}</Badge>
           </div>
           {perm.allowed && (
-            <div className="flex justify-end pt-3">
-              <Button
-                onClick={() => {
-                  mutateDb(
-                    (prev) => ({
-                      ...prev,
-                      organizations: prev.organizations.map((o) =>
-                        o.id === currentOrg.id
-                          ? {
-                              ...o,
-                              makerCheckerEnabled: form.makerCheckerEnabled,
-                              memberPortalEnabled: form.memberPortalEnabled,
-                              defaultInterestRateAnnual: form.defaultInterestRateAnnual,
-                              interestCalculationMethod: form.interestCalculationMethod,
-                              monthlySavingsTargetPaise: Math.round(form.monthlySavingsTarget * 100),
-                            }
-                          : o
-                      ),
-                    }),
-                    { action: 'ORG_SETTINGS_UPDATED', resource: 'settings', entityId: currentOrg.id, details: 'Updated financial & portal configuration' }
-                  );
-                  notify('success', 'Organization settings updated.');
-                }}
-              >
-                {t('app.save')}
-              </Button>
-            </div>
+            <Button
+              size="sm"
+              variant="ghost"
+              type="button"
+              onClick={() => setForm({ ...form, idConfig: DEFAULT_ID_CONFIG })}
+            >
+              Reset Format
+            </Button>
           )}
+        </div>
+
+        {perm.allowed && (
+          <div className="flex justify-end pt-4">
+            <Button
+              onClick={() => {
+                mutateDb(
+                  (prev) => ({
+                    ...prev,
+                    organizations: prev.organizations.map((o) =>
+                      o.id === currentOrg.id
+                        ? {
+                            ...o,
+                            makerCheckerEnabled: form.makerCheckerEnabled,
+                            memberPortalEnabled: form.memberPortalEnabled,
+                            allowNegativeSavings: form.allowNegativeSavings,
+                            financialYearStartMonth: form.financialYearStartMonth,
+                            defaultInterestRateAnnual: form.defaultInterestRateAnnual,
+                            interestCalculationMethod: form.interestCalculationMethod,
+                            monthlySavingsTargetPaise: Math.round(form.monthlySavingsTarget * 100),
+                            idConfig: form.idConfig,
+                          }
+                        : o
+                    ),
+                  }),
+                  { action: 'ORG_SETTINGS_UPDATED', resource: 'settings', entityId: currentOrg.id, details: 'Updated financial, ID format & portal configuration' }
+                );
+                notify('success', 'Organization settings updated.');
+              }}
+            >
+              {t('app.save')}
+            </Button>
+          </div>
+        )}
+      </Card>
+
+      <Card title="Financial Periods (Period Lock Control)" subtitle="Posting into closed financial periods is blocked unless authorized adjustment is used">
+        <div className="overflow-x-auto">
+          <table className="w-full text-xs text-left">
+            <thead className="bg-navy-50 text-navy-800 border-b border-surface-border">
+              <tr><th className="px-3 py-2">Code</th><th className="px-3 py-2">Period</th><th className="px-3 py-2">Date Range</th><th className="px-3 py-2">Status</th><th className="px-3 py-2 text-right">Action</th></tr>
+            </thead>
+            <tbody className="divide-y divide-surface-border">
+              {periods.map((p) => (
+                <tr key={p.id}>
+                  <td className="px-3 py-2.5 font-mono font-semibold">{p.code}</td>
+                  <td className="px-3 py-2.5">{p.nameEn}</td>
+                  <td className="px-3 py-2.5">{p.startDate} → {p.endDate}</td>
+                  <td className="px-3 py-2.5"><Badge tone={p.status === 'open' ? 'green' : 'slate'}>{p.status.toUpperCase()}</Badge></td>
+                  <td className="px-3 py-2.5 text-right">
+                    {perm.allowed && (
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() => {
+                          const nextStatus = p.status === 'open' ? 'closed' : 'open';
+                          mutateDb(
+                            (prev) => ({
+                              ...prev,
+                              financialPeriods: prev.financialPeriods.map((fp) =>
+                                fp.id === p.id ? { ...fp, status: nextStatus, closedAt: nextStatus === 'closed' ? new Date().toISOString() : undefined, closedByName: currentUser?.name } : fp
+                              ),
+                            }),
+                            { action: `PERIOD_${nextStatus.toUpperCase()}`, resource: 'settings', entityId: p.id, details: `Marked financial period ${p.code} as ${nextStatus}`, severity: 'warning' }
+                          );
+                          notify('info', `Period ${p.code} is now ${nextStatus}.`);
+                        }}
+                      >
+                        {p.status === 'open' ? <><Lock className="w-3 h-3" /> Close Period</> : <><Unlock className="w-3 h-3" /> Reopen</>}
+                      </Button>
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
         </div>
       </Card>
     </div>

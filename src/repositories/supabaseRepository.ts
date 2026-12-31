@@ -45,6 +45,27 @@ export const SUPABASE_TABLE_MAPPING = {
   applications: 'member_applications / shg_applications',
   auditLogs: 'audit_logs',
   notifications: 'notifications',
+  // Bachat Gat Bazar Tables
+  bazarSellers: 'bazar_sellers',
+  bazarCategories: 'bazar_categories',
+  bazarProducts: 'bazar_products',
+  bazarInventory: 'bazar_products',
+  bazarPurchaseBills: 'bazar_purchase_bills',
+  bazarPurchaseItems: 'bazar_purchase_items',
+  bazarGoodsInward: 'bazar_goods_inward',
+  bazarPurchaseRegister: 'bazar_purchase_register',
+  bazarStockMovements: 'bazar_stock_movements',
+  bazarSuppliers: 'bazar_suppliers',
+  bazarCreditorTransactions: 'bazar_creditor_transactions',
+  bazarDemands: 'bazar_demands',
+  bazarOrders: 'bazar_orders',
+  bazarOrderItems: 'bazar_order_items',
+  bazarSalesInvoices: 'bazar_sales_invoices',
+  bazarSalesItems: 'bazar_sales_items',
+  bazarSalesReturns: 'bazar_sales_returns',
+  bazarPayments: 'bazar_payments',
+  bazarApprovals: 'bazar_approvals',
+  bazarAuditLogs: 'bazar_audit_logs',
 } as const;
 
 export function createSupabaseRepositoryNotConfiguredError(): Error {

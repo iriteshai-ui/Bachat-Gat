@@ -88,21 +88,49 @@ export const FixedDepositsPage: React.FC = () => {
   const viewPerm = can('fixed_deposits', 'view');
   const createPerm = can('fixed_deposits', 'create');
   const [open, setOpen] = useState(false);
-  const [form, setForm] = useState({ bankName: '', fdNumber: '', principal: '25000', rate: '7.25', startDate: '2026-12-27', maturityDate: '2027-12-27' });
+  const [form, setForm] = useState({ shgId: '', bankName: '', fdNumber: '', principal: '25000', rate: '7.25', startDate: '2026-12-27', maturityDate: '2027-12-27' });
 
   if (!currentOrg || !viewPerm.allowed) return <AccessRestricted reason={viewPerm.reason} />;
+  const shgs = db.shgs.filter((s) => s.organizationId === currentOrg.id);
   const fds = db.fixedDeposits.filter((f) => f.organizationId === currentOrg.id);
   const previewMaturity = calculateFdMaturityPaise(toPaise(form.principal), Number(form.rate), form.startDate, form.maturityDate);
 
   const handleCreate = (e: React.FormEvent) => {
     e.preventDefault();
+    const principalPaise = toPaise(form.principal);
+    if (principalPaise <= 0) return;
+    const selectedShg = shgs.find((s) => s.id === form.shgId);
+    const txId = uid('tx');
+    const today = form.startDate || new Date().toISOString().slice(0, 10);
     const fd: FixedDeposit = {
-      id: uid('fd'), organizationId: currentOrg.id, bankName: form.bankName, fdNumber: form.fdNumber,
-      principalPaise: toPaise(form.principal), interestRateAnnual: Number(form.rate),
+      id: uid('fd'), organizationId: currentOrg.id, clusterId: selectedShg?.clusterId, shgId: selectedShg?.id,
+      bankName: form.bankName, fdNumber: form.fdNumber,
+      principalPaise, interestRateAnnual: Number(form.rate),
       startDate: form.startDate, maturityDate: form.maturityDate, maturityAmountPaise: previewMaturity, status: 'active',
     };
-    mutateDb((prev) => ({ ...prev, fixedDeposits: [fd, ...prev.fixedDeposits] }), { action: 'FD_OPENED', resource: 'fixed_deposits', entityId: fd.id, details: `Opened FD ${fd.fdNumber} (${formatCurrency(fd.principalPaise, 'en')})` });
-    notify('success', 'Fixed deposit recorded.');
+    mutateDb(
+      (prev) => ({
+        ...prev,
+        fixedDeposits: [fd, ...prev.fixedDeposits],
+        transactions: [
+          {
+            id: txId, organizationId: currentOrg.id, clusterId: selectedShg?.clusterId, shgId: selectedShg?.id,
+            voucherNumber: `FD-${today.slice(2, 4)}${today.slice(5, 7)}-${String(prev.transactions.length + 1).padStart(3, '0')}`,
+            transactionDate: today, financialYear: '2026-27', type: 'fd_open', paymentMode: 'bank',
+            amountPaise: principalPaise, narration: `Fixed Deposit ${fd.fdNumber} opened at ${fd.bankName}`, status: 'posted',
+            entries: [
+              { id: uid('le'), transactionId: txId, organizationId: currentOrg.id, clusterId: selectedShg?.clusterId, shgId: selectedShg?.id, accountHeadId: `ah_${currentOrg.id}_1003`, debitPaise: principalPaise, creditPaise: 0, description: `FD ${fd.fdNumber}`, postingDate: today },
+              { id: uid('le'), transactionId: txId, organizationId: currentOrg.id, clusterId: selectedShg?.clusterId, shgId: selectedShg?.id, accountHeadId: `ah_${currentOrg.id}_1002`, debitPaise: 0, creditPaise: principalPaise, description: `FD ${fd.fdNumber}`, postingDate: today },
+            ],
+            createdByUserId: 'sys', createdByName: 'Treasury', approvedByUserId: 'sys', approvedByName: 'Auto-posted',
+            createdAt: new Date().toISOString(), postedAt: new Date().toISOString(),
+          },
+          ...prev.transactions,
+        ],
+      }),
+      { action: 'FD_OPENED', resource: 'fixed_deposits', entityId: fd.id, details: `Opened FD ${fd.fdNumber} (${formatCurrency(fd.principalPaise, 'en')}) & posted ledger` }
+    );
+    notify('success', 'Fixed deposit recorded and posted to double-entry ledger.');
     setOpen(false);
   };
 
@@ -157,10 +185,11 @@ export const ExpensesReceiptsPage: React.FC = () => {
   const [tab, setTab] = useState('expenses');
   const [expModal, setExpModal] = useState(false);
   const [recModal, setRecModal] = useState(false);
-  const [expForm, setExpForm] = useState({ category: 'Stationery', vendorName: '', amount: '', description: '', mode: 'cash' as 'cash' | 'bank' | 'upi' });
-  const [recForm, setRecForm] = useState({ category: 'admission_fee' as OtherReceipt['category'], receivedFrom: '', amount: '', description: '', mode: 'cash' as 'cash' | 'bank' | 'upi' });
+  const [expForm, setExpForm] = useState({ shgId: '', category: 'Stationery', vendorName: '', amount: '', description: '', mode: 'cash' as 'cash' | 'bank' | 'upi' });
+  const [recForm, setRecForm] = useState({ shgId: '', category: 'admission_fee' as OtherReceipt['category'], receivedFrom: '', amount: '', description: '', mode: 'cash' as 'cash' | 'bank' | 'upi' });
 
   if (!currentOrg || !viewPerm.allowed) return <AccessRestricted reason={viewPerm.reason} />;
+  const shgs = db.shgs.filter((s) => s.organizationId === currentOrg.id);
   const expenses = db.expenses.filter((e) => e.organizationId === currentOrg.id);
   const receipts = db.otherReceipts.filter((r) => r.organizationId === currentOrg.id);
 
@@ -202,10 +231,44 @@ export const ExpensesReceiptsPage: React.FC = () => {
       <Modal open={expModal} onClose={() => setExpModal(false)} title={t('finance.newExpense')}>
         <form onSubmit={(e) => {
           e.preventDefault();
-          const exp: ExpenseRecord = { id: uid('exp'), organizationId: currentOrg.id, category: expForm.category, vendorName: expForm.vendorName, amountPaise: toPaise(expForm.amount), expenseDate: new Date().toISOString().slice(0, 10), paymentMode: expForm.mode, description: expForm.description, status: 'posted', createdByUserId: currentUser?.id || 'sys', createdByName: currentUser?.name || 'System' };
-          mutateDb((prev) => ({ ...prev, expenses: [exp, ...prev.expenses] }), { action: 'EXPENSE_ADDED', resource: 'expenses', entityId: exp.id, details: `Added expense ${exp.category} (${formatCurrency(exp.amountPaise, 'en')})` });
-          notify('success', 'Expense recorded.'); setExpModal(false);
+          const amtPaise = toPaise(expForm.amount);
+          if (amtPaise <= 0) return;
+          const today = new Date().toISOString().slice(0, 10);
+          const selectedShg = shgs.find((s) => s.id === expForm.shgId);
+          const txId = uid('tx');
+          const cashBankHead = expForm.mode === 'cash' ? `ah_${currentOrg.id}_1001` : `ah_${currentOrg.id}_1002`;
+          const exp: ExpenseRecord = { id: uid('exp'), organizationId: currentOrg.id, clusterId: selectedShg?.clusterId, shgId: selectedShg?.id, category: expForm.category, vendorName: expForm.vendorName, amountPaise: amtPaise, expenseDate: today, paymentMode: expForm.mode, description: expForm.description, status: 'posted', transactionId: txId, createdByUserId: currentUser?.id || 'sys', createdByName: currentUser?.name || 'System' };
+          mutateDb(
+            (prev) => ({
+              ...prev,
+              expenses: [exp, ...prev.expenses],
+              transactions: [
+                {
+                  id: txId, organizationId: currentOrg.id, clusterId: selectedShg?.clusterId, shgId: selectedShg?.id,
+                  voucherNumber: `EXP-${today.slice(2, 4)}${today.slice(5, 7)}-${String(prev.transactions.length + 1).padStart(3, '0')}`,
+                  transactionDate: today, financialYear: '2026-27', type: 'expense', paymentMode: expForm.mode,
+                  amountPaise: amtPaise, narration: `${expForm.category}: ${expForm.description || expForm.vendorName}`, status: 'posted',
+                  entries: [
+                    { id: uid('le'), transactionId: txId, organizationId: currentOrg.id, clusterId: selectedShg?.clusterId, shgId: selectedShg?.id, accountHeadId: `ah_${currentOrg.id}_5001`, debitPaise: amtPaise, creditPaise: 0, description: expForm.description || expForm.category, postingDate: today },
+                    { id: uid('le'), transactionId: txId, organizationId: currentOrg.id, clusterId: selectedShg?.clusterId, shgId: selectedShg?.id, accountHeadId: cashBankHead, debitPaise: 0, creditPaise: amtPaise, description: expForm.vendorName, postingDate: today },
+                  ],
+                  createdByUserId: currentUser?.id || 'sys', createdByName: currentUser?.name || 'System',
+                  approvedByUserId: currentUser?.id || 'sys', approvedByName: currentUser?.name || 'Auto-posted',
+                  createdAt: new Date().toISOString(), postedAt: new Date().toISOString(),
+                },
+                ...prev.transactions,
+              ],
+            }),
+            { action: 'EXPENSE_ADDED', resource: 'expenses', entityId: exp.id, details: `Added expense ${exp.category} (${formatCurrency(exp.amountPaise, 'en')}) & posted ledger` }
+          );
+          notify('success', 'Expense recorded and posted to ledger.'); setExpModal(false);
         }} className="space-y-3">
+          <FormField label="SHG (Optional)">
+            <select className={inputCls} value={expForm.shgId} onChange={(e) => setExpForm({ ...expForm, shgId: e.target.value })}>
+              <option value="">Organization-level</option>
+              {shgs.map((s) => <option key={s.id} value={s.id}>{s.code} — {s.nameEn}</option>)}
+            </select>
+          </FormField>
           <FormField label="Category" required><input className={inputCls} value={expForm.category} onChange={(e) => setExpForm({ ...expForm, category: e.target.value })} required /></FormField>
           <FormField label="Vendor Name" required><input className={inputCls} value={expForm.vendorName} onChange={(e) => setExpForm({ ...expForm, vendorName: e.target.value })} required /></FormField>
           <div className="grid grid-cols-2 gap-3">
@@ -220,10 +283,44 @@ export const ExpensesReceiptsPage: React.FC = () => {
       <Modal open={recModal} onClose={() => setRecModal(false)} title={t('finance.newReceipt')}>
         <form onSubmit={(e) => {
           e.preventDefault();
-          const rec: OtherReceipt = { id: uid('or'), organizationId: currentOrg.id, category: recForm.category, receivedFrom: recForm.receivedFrom, amountPaise: toPaise(recForm.amount), receiptDate: new Date().toISOString().slice(0, 10), paymentMode: recForm.mode, description: recForm.description, status: 'posted' };
-          mutateDb((prev) => ({ ...prev, otherReceipts: [rec, ...prev.otherReceipts] }), { action: 'RECEIPT_ADDED', resource: 'expenses', entityId: rec.id, details: `Added receipt ${rec.category} (${formatCurrency(rec.amountPaise, 'en')})` });
-          notify('success', 'Other receipt recorded.'); setRecModal(false);
+          const amtPaise = toPaise(recForm.amount);
+          if (amtPaise <= 0) return;
+          const today = new Date().toISOString().slice(0, 10);
+          const selectedShg = shgs.find((s) => s.id === recForm.shgId);
+          const txId = uid('tx');
+          const cashBankHead = recForm.mode === 'cash' ? `ah_${currentOrg.id}_1001` : `ah_${currentOrg.id}_1002`;
+          const rec: OtherReceipt = { id: uid('or'), organizationId: currentOrg.id, clusterId: selectedShg?.clusterId, shgId: selectedShg?.id, category: recForm.category, receivedFrom: recForm.receivedFrom, amountPaise: amtPaise, receiptDate: today, paymentMode: recForm.mode, description: recForm.description, status: 'posted', transactionId: txId };
+          mutateDb(
+            (prev) => ({
+              ...prev,
+              otherReceipts: [rec, ...prev.otherReceipts],
+              transactions: [
+                {
+                  id: txId, organizationId: currentOrg.id, clusterId: selectedShg?.clusterId, shgId: selectedShg?.id,
+                  voucherNumber: `REC-${today.slice(2, 4)}${today.slice(5, 7)}-${String(prev.transactions.length + 1).padStart(3, '0')}`,
+                  transactionDate: today, financialYear: '2026-27', type: 'other_receipt', paymentMode: recForm.mode,
+                  amountPaise: amtPaise, narration: `${recForm.category}: ${recForm.description || recForm.receivedFrom}`, status: 'posted',
+                  entries: [
+                    { id: uid('le'), transactionId: txId, organizationId: currentOrg.id, clusterId: selectedShg?.clusterId, shgId: selectedShg?.id, accountHeadId: cashBankHead, debitPaise: amtPaise, creditPaise: 0, description: recForm.receivedFrom, postingDate: today },
+                    { id: uid('le'), transactionId: txId, organizationId: currentOrg.id, clusterId: selectedShg?.clusterId, shgId: selectedShg?.id, accountHeadId: `ah_${currentOrg.id}_4002`, debitPaise: 0, creditPaise: amtPaise, description: recForm.description || recForm.category, postingDate: today },
+                  ],
+                  createdByUserId: currentUser?.id || 'sys', createdByName: currentUser?.name || 'System',
+                  approvedByUserId: currentUser?.id || 'sys', approvedByName: currentUser?.name || 'Auto-posted',
+                  createdAt: new Date().toISOString(), postedAt: new Date().toISOString(),
+                },
+                ...prev.transactions,
+              ],
+            }),
+            { action: 'RECEIPT_ADDED', resource: 'expenses', entityId: rec.id, details: `Added receipt ${rec.category} (${formatCurrency(rec.amountPaise, 'en')}) & posted ledger` }
+          );
+          notify('success', 'Other receipt recorded and posted to ledger.'); setRecModal(false);
         }} className="space-y-3">
+          <FormField label="SHG (Optional)">
+            <select className={inputCls} value={recForm.shgId} onChange={(e) => setRecForm({ ...recForm, shgId: e.target.value })}>
+              <option value="">Organization-level</option>
+              {shgs.map((s) => <option key={s.id} value={s.id}>{s.code} — {s.nameEn}</option>)}
+            </select>
+          </FormField>
           <FormField label="Category"><select className={inputCls} value={recForm.category} onChange={(e) => setRecForm({ ...recForm, category: e.target.value as OtherReceipt['category'] })}><option value="admission_fee">Admission Fee</option><option value="late_fine">Late Fine</option><option value="grant">Grant</option><option value="donation">Donation</option><option value="misc">Misc</option></select></FormField>
           <FormField label="Received From" required><input className={inputCls} value={recForm.receivedFrom} onChange={(e) => setRecForm({ ...recForm, receivedFrom: e.target.value })} required /></FormField>
           <FormField label="Amount (₹)" required><input type="number" className={inputCls} value={recForm.amount} onChange={(e) => setRecForm({ ...recForm, amount: e.target.value })} required /></FormField>
@@ -256,15 +353,39 @@ export const DividendsPage: React.FC = () => {
     const totalDistributedPaise = Math.round((totalSurplusPaise * Number(form.percent)) / 100);
     const perMember = Math.round(totalDistributedPaise / shgMembers.length);
 
+    const shgObj = shgs.find((s) => s.id === shgId);
+    const today = new Date().toISOString().slice(0, 10);
+    const txId = uid('tx');
     const div: DividendDistribution = {
-      id: uid('div'), organizationId: currentOrg.id, shgId, financialYear: form.fy,
-      distributionDate: new Date().toISOString().slice(0, 10), totalSurplusPaise,
+      id: uid('div'), organizationId: currentOrg.id, clusterId: shgObj?.clusterId, shgId, financialYear: form.fy,
+      distributionDate: today, totalSurplusPaise,
       distributionPercent: Number(form.percent), totalDistributedPaise, memberCount: shgMembers.length,
       status: 'distributed',
       payouts: shgMembers.map((m) => ({ memberId: m.id, memberName: m.fullNameEn, savingsPaise: m.openingSavingsPaise, dividendPaise: perMember })),
     };
-    mutateDb((prev) => ({ ...prev, dividends: [div, ...prev.dividends] }), { action: 'DIVIDEND_DISTRIBUTED', resource: 'dividends', entityId: div.id, details: `Distributed ${formatCurrency(totalDistributedPaise, 'en')} across ${shgMembers.length} members` });
-    notify('success', 'Dividend distribution computed and recorded.');
+    mutateDb(
+      (prev) => ({
+        ...prev,
+        dividends: [div, ...prev.dividends],
+        transactions: [
+          {
+            id: txId, organizationId: currentOrg.id, clusterId: shgObj?.clusterId, shgId,
+            voucherNumber: `DIV-${today.slice(2, 4)}${today.slice(5, 7)}-${String(prev.transactions.length + 1).padStart(3, '0')}`,
+            transactionDate: today, financialYear: form.fy, type: 'dividend_payout', paymentMode: 'bank',
+            amountPaise: totalDistributedPaise, narration: `Dividend distribution FY ${form.fy} (${shgObj?.nameEn || shgId})`, status: 'posted',
+            entries: [
+              { id: uid('le'), transactionId: txId, organizationId: currentOrg.id, clusterId: shgObj?.clusterId, shgId, accountHeadId: `ah_${currentOrg.id}_3001`, debitPaise: totalDistributedPaise, creditPaise: 0, description: `Dividend ${form.fy}`, postingDate: today },
+              { id: uid('le'), transactionId: txId, organizationId: currentOrg.id, clusterId: shgObj?.clusterId, shgId, accountHeadId: `ah_${currentOrg.id}_1002`, debitPaise: 0, creditPaise: totalDistributedPaise, description: `Dividend payout ${form.fy}`, postingDate: today },
+            ],
+            createdByUserId: 'sys', createdByName: 'System', approvedByUserId: 'sys', approvedByName: 'Auto-posted',
+            createdAt: new Date().toISOString(), postedAt: new Date().toISOString(),
+          },
+          ...prev.transactions,
+        ],
+      }),
+      { action: 'DIVIDEND_DISTRIBUTED', resource: 'dividends', entityId: div.id, details: `Distributed ${formatCurrency(totalDistributedPaise, 'en')} across ${shgMembers.length} members & posted ledger` }
+    );
+    notify('success', 'Dividend distribution computed and posted to ledger.');
     setOpen(false);
   };
 

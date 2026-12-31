@@ -3,12 +3,114 @@
 // Enforces debit == credit invariant in integer paise.
 // Derives the 3 Primary Financial Statements strictly from posted ledger entries:
 //   1. Receipts & Payments Account
-//   2. Income & Expenditure Statement
+//   2. Profit & Loss (Income & Expenditure) Statement
 //   3. Balance Sheet
+// Also provides Micro-Bank Account categories, ledger history,
+// financial period guards, duplicate detection, and loan calculator.
 // ============================================================
 
-import type { AccountHead, FinancialTransaction, LedgerEntry } from './types';
+import type {
+  AccountHead,
+  FinancialPeriod,
+  FinancialTransaction,
+  LedgerEntry,
+  MicroBankCategory,
+  Shg,
+} from './types';
 import { addPaise, mulPercentPaise } from './money';
+import { ensureBazarAccountHeads } from './bazarEngine';
+
+export interface MicroBankCategoryMeta {
+  key: MicroBankCategory;
+  defaultCode: string;
+  nameEn: string;
+  nameMr: string;
+  accountCategory: AccountHead['category'];
+  normalBalance: AccountHead['normalBalance'];
+}
+
+export const TEN_MICRO_BANK_CATEGORIES: MicroBankCategoryMeta[] = [
+  {
+    key: 'member_saving',
+    defaultCode: '2001',
+    nameEn: "Member's Saving Account",
+    nameMr: 'सदस्य बचत खाते',
+    accountCategory: 'liability',
+    normalBalance: 'credit',
+  },
+  {
+    key: 'member_loan',
+    defaultCode: '1004',
+    nameEn: "Member's Individual Loan Account",
+    nameMr: 'सदस्य वैयक्तिक कर्ज खाते',
+    accountCategory: 'asset',
+    normalBalance: 'debit',
+  },
+  {
+    key: 'bank_saving',
+    defaultCode: '1002',
+    nameEn: 'Bank Saving Account',
+    nameMr: 'बँक बचत खाते',
+    accountCategory: 'asset',
+    normalBalance: 'debit',
+  },
+  {
+    key: 'bank_loan',
+    defaultCode: '2002',
+    nameEn: 'Bank Loan Account',
+    nameMr: 'बँक कर्ज खाते',
+    accountCategory: 'liability',
+    normalBalance: 'credit',
+  },
+  {
+    key: 'member_loan_interest',
+    defaultCode: '4001',
+    nameEn: 'SHG Member Interest Account (Individual Loans)',
+    nameMr: 'सदस्य कर्ज व्याज उत्पन्न खाते',
+    accountCategory: 'income',
+    normalBalance: 'credit',
+  },
+  {
+    key: 'bank_loan_interest',
+    defaultCode: '5002',
+    nameEn: 'Bank Loan Interest Account',
+    nameMr: 'बँक कर्ज व्याज खर्च खाते',
+    accountCategory: 'expense',
+    normalBalance: 'debit',
+  },
+  {
+    key: 'member_fd',
+    defaultCode: '1003',
+    nameEn: "Member's / SHG Fixed Deposit Account",
+    nameMr: 'मुदत ठेव खाते',
+    accountCategory: 'asset',
+    normalBalance: 'debit',
+  },
+  {
+    key: 'other_receipts',
+    defaultCode: '4002',
+    nameEn: 'Other Receipts Account',
+    nameMr: 'इतर जमा खाते',
+    accountCategory: 'income',
+    normalBalance: 'credit',
+  },
+  {
+    key: 'expenses',
+    defaultCode: '5001',
+    nameEn: 'Expenses Account',
+    nameMr: 'खर्च खाते',
+    accountCategory: 'expense',
+    normalBalance: 'debit',
+  },
+  {
+    key: 'members_dividend',
+    defaultCode: '2004',
+    nameEn: 'Members Dividend Account',
+    nameMr: 'सदस्य लाभांश खाते',
+    accountCategory: 'liability',
+    normalBalance: 'credit',
+  },
+];
 
 export const STANDARD_TEN_ACCOUNT_HEADS: Omit<AccountHead, 'id' | 'organizationId'>[] = [
   {
@@ -18,6 +120,7 @@ export const STANDARD_TEN_ACCOUNT_HEADS: Omit<AccountHead, 'id' | 'organizationI
     category: 'asset',
     normalBalance: 'debit',
     statementMappings: ['balance_sheet', 'receipts_payments'],
+    microBankCategory: 'cash_in_hand',
     isStandardTen: true,
     isSystemProtected: true,
     active: true,
@@ -25,11 +128,12 @@ export const STANDARD_TEN_ACCOUNT_HEADS: Omit<AccountHead, 'id' | 'organizationI
   },
   {
     code: '1002',
-    nameEn: 'Bank Account',
-    nameMr: 'बँक खाते',
+    nameEn: 'Bank Saving Account',
+    nameMr: 'बँक बचत खाते',
     category: 'asset',
     normalBalance: 'debit',
     statementMappings: ['balance_sheet', 'receipts_payments'],
+    microBankCategory: 'bank_saving',
     isStandardTen: true,
     isSystemProtected: true,
     active: true,
@@ -37,23 +141,25 @@ export const STANDARD_TEN_ACCOUNT_HEADS: Omit<AccountHead, 'id' | 'organizationI
   },
   {
     code: '1003',
-    nameEn: 'Fixed Deposit',
-    nameMr: 'मुदत ठेव',
+    nameEn: "Member's / SHG Fixed Deposit Account",
+    nameMr: 'मुदत ठेव खाते',
     category: 'asset',
     normalBalance: 'debit',
     statementMappings: ['balance_sheet'],
+    microBankCategory: 'member_fd',
     isStandardTen: true,
     isSystemProtected: true,
     active: true,
-    description: 'Term deposits parked with banks for long-term yield.',
+    description: 'Term deposits parked with banks or member FD instruments.',
   },
   {
     code: '1004',
-    nameEn: 'Member Loans Receivable',
-    nameMr: 'सदस्य कर्ज येणे',
+    nameEn: "Member's Individual Loan Account",
+    nameMr: 'सदस्य वैयक्तिक कर्ज खाते',
     category: 'asset',
     normalBalance: 'debit',
     statementMappings: ['balance_sheet'],
+    microBankCategory: 'member_loan',
     isStandardTen: true,
     isSystemProtected: true,
     active: true,
@@ -61,11 +167,12 @@ export const STANDARD_TEN_ACCOUNT_HEADS: Omit<AccountHead, 'id' | 'organizationI
   },
   {
     code: '2001',
-    nameEn: 'Member Savings / Deposits',
-    nameMr: 'सदस्य बचत ठेव',
+    nameEn: "Member's Saving Account",
+    nameMr: 'सदस्य बचत ठेव खाते',
     category: 'liability',
     normalBalance: 'credit',
     statementMappings: ['balance_sheet'],
+    microBankCategory: 'member_saving',
     isStandardTen: true,
     isSystemProtected: true,
     active: true,
@@ -73,15 +180,29 @@ export const STANDARD_TEN_ACCOUNT_HEADS: Omit<AccountHead, 'id' | 'organizationI
   },
   {
     code: '2002',
-    nameEn: 'External / Bank Loan Payable',
-    nameMr: 'बँक कर्ज देणे',
+    nameEn: 'Bank Loan Account (Payable)',
+    nameMr: 'बँक कर्ज देणे खाते',
     category: 'liability',
     normalBalance: 'credit',
     statementMappings: ['balance_sheet'],
+    microBankCategory: 'bank_loan',
     isStandardTen: true,
     isSystemProtected: true,
     active: true,
     description: 'Bank linkage or federation loans payable.',
+  },
+  {
+    code: '2004',
+    nameEn: 'Members Dividend Account',
+    nameMr: 'सदस्य लाभांश खाते',
+    category: 'liability',
+    normalBalance: 'credit',
+    statementMappings: ['balance_sheet'],
+    microBankCategory: 'members_dividend',
+    isStandardTen: false,
+    isSystemProtected: true,
+    active: true,
+    description: 'Declared member dividends payable / distributed.',
   },
   {
     code: '3001',
@@ -90,6 +211,7 @@ export const STANDARD_TEN_ACCOUNT_HEADS: Omit<AccountHead, 'id' | 'organizationI
     category: 'equity',
     normalBalance: 'credit',
     statementMappings: ['balance_sheet'],
+    microBankCategory: 'reserve_surplus',
     isStandardTen: true,
     isSystemProtected: true,
     active: true,
@@ -97,41 +219,90 @@ export const STANDARD_TEN_ACCOUNT_HEADS: Omit<AccountHead, 'id' | 'organizationI
   },
   {
     code: '4001',
-    nameEn: 'Interest Income on Loans',
-    nameMr: 'कर्ज व्याज उत्पन्न',
+    nameEn: 'SHG Member Interest Account (Loans)',
+    nameMr: 'सदस्य कर्ज व्याज उत्पन्न',
     category: 'income',
     normalBalance: 'credit',
     statementMappings: ['income_expenditure', 'receipts_payments'],
+    microBankCategory: 'member_loan_interest',
     isStandardTen: true,
     isSystemProtected: true,
     active: true,
-    description: 'Interest earned on internal member loans and fixed deposits.',
+    description: 'Interest earned on internal member individual loans.',
   },
   {
     code: '4002',
-    nameEn: 'Other Receipts / Fees / Fines',
+    nameEn: 'Other Receipts Account',
     nameMr: 'इतर जमा / शुल्क / दंड',
     category: 'income',
     normalBalance: 'credit',
     statementMappings: ['income_expenditure', 'receipts_payments'],
+    microBankCategory: 'other_receipts',
     isStandardTen: true,
     isSystemProtected: true,
     active: true,
     description: 'Admission fees, late payment fines, grants, and miscellaneous receipts.',
   },
   {
+    code: '4003',
+    nameEn: 'Bank Savings Interest Received',
+    nameMr: 'बँक बचत व्याज उत्पन्न',
+    category: 'income',
+    normalBalance: 'credit',
+    statementMappings: ['income_expenditure', 'receipts_payments'],
+    microBankCategory: 'bank_interest_income',
+    isStandardTen: false,
+    isSystemProtected: true,
+    active: true,
+    description: 'Interest earned on SHG bank savings and fixed deposits.',
+  },
+  {
     code: '5001',
-    nameEn: 'Administrative & Operating Expenses',
+    nameEn: 'Expenses Account (Admin & Operating)',
     nameMr: 'प्रशासकीय व संचालन खर्च',
     category: 'expense',
     normalBalance: 'debit',
     statementMappings: ['income_expenditure', 'receipts_payments'],
+    microBankCategory: 'expenses',
     isStandardTen: true,
     isSystemProtected: true,
     active: true,
-    description: 'Stationery, meeting costs, audit fees, travel, and bank charges.',
+    description: 'Stationery, meeting costs, audit fees, travel, and operating charges.',
+  },
+  {
+    code: '5002',
+    nameEn: 'Bank Loan Interest Account',
+    nameMr: 'बँक कर्ज व्याज खर्च',
+    category: 'expense',
+    normalBalance: 'debit',
+    statementMappings: ['income_expenditure', 'receipts_payments'],
+    microBankCategory: 'bank_loan_interest',
+    isStandardTen: false,
+    isSystemProtected: true,
+    active: true,
+    description: 'Interest paid by the SHG on external / bank linkage loans.',
   },
 ];
+
+export function ensureOrganizationAccountHeads(
+  existingHeads: AccountHead[],
+  organizationId: string
+): AccountHead[] {
+  const existingCodes = new Set(
+    existingHeads.filter((h) => h.organizationId === organizationId).map((h) => h.code)
+  );
+  const missing = STANDARD_TEN_ACCOUNT_HEADS.filter((h) => !existingCodes.has(h.code)).map((h) => ({
+    ...h,
+    id: `ah_${organizationId}_${h.code}`,
+    organizationId,
+  }));
+  const updated = existingHeads.map((h) => {
+    if (h.organizationId !== organizationId || h.microBankCategory) return h;
+    const match = STANDARD_TEN_ACCOUNT_HEADS.find((s) => s.code === h.code);
+    return match ? { ...h, microBankCategory: match.microBankCategory } : h;
+  });
+  return ensureBazarAccountHeads([...updated, ...missing], organizationId);
+}
 
 export function validateDoubleEntry(entries: Pick<LedgerEntry, 'debitPaise' | 'creditPaise'>[]): {
   valid: boolean;
@@ -150,6 +321,34 @@ export function validateDoubleEntry(entries: Pick<LedgerEntry, 'debitPaise' | 'c
   };
 }
 
+export interface StatementScopeFilter {
+  clusterId?: string;
+  shgId?: string;
+  memberId?: string;
+  fromDate?: string;
+  toDate?: string;
+  financialYear?: string;
+  shgs?: Shg[];
+}
+
+function matchesScope(
+  tx: FinancialTransaction,
+  filter?: StatementScopeFilter
+): boolean {
+  if (!filter) return true;
+  if (filter.shgId && tx.shgId !== filter.shgId) return false;
+  if (filter.memberId && tx.memberId !== filter.memberId) return false;
+  if (filter.clusterId) {
+    if (tx.clusterId === filter.clusterId) return true;
+    if (tx.shgId && filter.shgs) {
+      const shg = filter.shgs.find((s) => s.id === tx.shgId);
+      if (shg?.clusterId === filter.clusterId) return true;
+    }
+    return false;
+  }
+  return true;
+}
+
 export interface TrialBalanceRow {
   accountHead: AccountHead;
   totalDebitPaise: number;
@@ -160,21 +359,31 @@ export interface TrialBalanceRow {
 export function computeTrialBalance(
   accountHeads: AccountHead[],
   transactions: FinancialTransaction[],
-  filterShgId?: string
+  filterOrShgId?: string | StatementScopeFilter
 ): {
   rows: TrialBalanceRow[];
   totalDebitPaise: number;
   totalCreditPaise: number;
   isBalanced: boolean;
 } {
+  const filter: StatementScopeFilter | undefined =
+    typeof filterOrShgId === 'string'
+      ? filterOrShgId
+        ? { shgId: filterOrShgId }
+        : undefined
+      : filterOrShgId;
+
   const posted = transactions.filter((t) => t.status === 'posted' || t.status === 'reversed');
   const debitMap = new Map<string, number>();
   const creditMap = new Map<string, number>();
 
   for (const tx of posted) {
-    if (filterShgId && tx.shgId && tx.shgId !== filterShgId) continue;
+    if (!matchesScope(tx, filter)) continue;
+    if (filter?.financialYear && tx.financialYear !== filter.financialYear) continue;
+    if (filter?.fromDate && tx.transactionDate < filter.fromDate) continue;
+    if (filter?.toDate && tx.transactionDate > filter.toDate) continue;
+
     for (const entry of tx.entries) {
-      if (filterShgId && entry.shgId && entry.shgId !== filterShgId) continue;
       debitMap.set(entry.accountHeadId, (debitMap.get(entry.accountHeadId) || 0) + entry.debitPaise);
       creditMap.set(entry.accountHeadId, (creditMap.get(entry.accountHeadId) || 0) + entry.creditPaise);
     }
@@ -203,25 +412,47 @@ export function computeTrialBalance(
   };
 }
 
+export interface StatementLineItem {
+  code: string;
+  nameEn: string;
+  nameMr: string;
+  amountPaise: number;
+  category?: string;
+}
+
 export interface FinancialStatements {
+  reportingPeriod: {
+    fromDate?: string;
+    toDate?: string;
+    financialYear?: string;
+  };
   receiptsAndPayments: {
-    receipts: { code: string; nameEn: string; nameMr: string; amountPaise: number }[];
-    payments: { code: string; nameEn: string; nameMr: string; amountPaise: number }[];
+    openingCashPaise: number;
+    openingBankPaise: number;
+    receipts: StatementLineItem[];
+    payments: StatementLineItem[];
     totalReceiptsPaise: number;
     totalPaymentsPaise: number;
+    closingCashPaise: number;
+    closingBankPaise: number;
     closingCashAndBankPaise: number;
+    reconciles: boolean;
   };
   incomeAndExpenditure: {
-    income: { code: string; nameEn: string; nameMr: string; amountPaise: number }[];
-    expenditure: { code: string; nameEn: string; nameMr: string; amountPaise: number }[];
+    income: StatementLineItem[];
+    expenditure: StatementLineItem[];
     totalIncomePaise: number;
     totalExpenditurePaise: number;
-    surplusPaise: number; // positive = surplus, negative = deficit
+    surplusPaise: number; // positive = net profit, negative = net loss
   };
   balanceSheet: {
-    assets: { code: string; nameEn: string; nameMr: string; amountPaise: number }[];
-    liabilitiesAndEquity: { code: string; nameEn: string; nameMr: string; amountPaise: number }[];
+    assets: StatementLineItem[];
+    liabilities: StatementLineItem[];
+    equity: StatementLineItem[];
+    liabilitiesAndEquity: StatementLineItem[];
     totalAssetsPaise: number;
+    totalLiabilitiesPaise: number;
+    totalEquityPaise: number;
     totalLiabilitiesAndEquityPaise: number;
     isBalanced: boolean;
   };
@@ -230,13 +461,31 @@ export interface FinancialStatements {
 export function deriveFinancialStatements(
   accountHeads: AccountHead[],
   transactions: FinancialTransaction[],
-  filterShgId?: string
+  filterOrShgId?: string | StatementScopeFilter
 ): FinancialStatements {
-  const tb = computeTrialBalance(accountHeads, transactions, filterShgId);
+  const filter: StatementScopeFilter | undefined =
+    typeof filterOrShgId === 'string'
+      ? filterOrShgId
+        ? { shgId: filterOrShgId }
+        : undefined
+      : filterOrShgId;
+
+  const bsFilter: StatementScopeFilter | undefined = filter
+    ? {
+        clusterId: filter.clusterId,
+        shgId: filter.shgId,
+        memberId: filter.memberId,
+        shgs: filter.shgs,
+        toDate: filter.toDate,
+      }
+    : undefined;
+
+  const bsTb = computeTrialBalance(accountHeads, transactions, bsFilter);
+  const plTb = computeTrialBalance(accountHeads, transactions, filter);
   const posted = transactions.filter((t) => t.status === 'posted' || t.status === 'reversed');
 
-  // 1. Income & Expenditure
-  const income = tb.rows
+  // 1. Profit & Loss (Income & Expenditure) for the selected period
+  const income = plTb.rows
     .filter((r) => r.accountHead.category === 'income')
     .map((r) => ({
       code: r.accountHead.code,
@@ -244,7 +493,7 @@ export function deriveFinancialStatements(
       nameMr: r.accountHead.nameMr,
       amountPaise: r.netBalancePaise,
     }));
-  const expenditure = tb.rows
+  const expenditure = plTb.rows
     .filter((r) => r.accountHead.category === 'expense')
     .map((r) => ({
       code: r.accountHead.code,
@@ -256,8 +505,16 @@ export function deriveFinancialStatements(
   const totalExpenditurePaise = addPaise(...expenditure.map((e) => e.amountPaise));
   const surplusPaise = totalIncomePaise - totalExpenditurePaise;
 
-  // 2. Balance Sheet (includes current period surplus in Reserve/Equity)
-  const assets = tb.rows
+  const bsIncomeTotal = addPaise(
+    ...bsTb.rows.filter((r) => r.accountHead.category === 'income').map((r) => r.netBalancePaise)
+  );
+  const bsExpenseTotal = addPaise(
+    ...bsTb.rows.filter((r) => r.accountHead.category === 'expense').map((r) => r.netBalancePaise)
+  );
+  const bsSurplusPaise = bsIncomeTotal - bsExpenseTotal;
+
+  // 2. Balance Sheet (Assets = Liabilities + Equity)
+  const assets = bsTb.rows
     .filter((r) => r.accountHead.category === 'asset')
     .map((r) => ({
       code: r.accountHead.code,
@@ -266,8 +523,8 @@ export function deriveFinancialStatements(
       amountPaise: r.netBalancePaise,
     }));
 
-  const liabilitiesAndEquity = tb.rows
-    .filter((r) => r.accountHead.category === 'liability' || r.accountHead.category === 'equity')
+  const liabilities = bsTb.rows
+    .filter((r) => r.accountHead.category === 'liability')
     .map((r) => ({
       code: r.accountHead.code,
       nameEn: r.accountHead.nameEn,
@@ -275,86 +532,170 @@ export function deriveFinancialStatements(
       amountPaise: r.netBalancePaise,
     }));
 
-  if (surplusPaise !== 0) {
-    liabilitiesAndEquity.push({
+  const equity = bsTb.rows
+    .filter((r) => r.accountHead.category === 'equity')
+    .map((r) => ({
+      code: r.accountHead.code,
+      nameEn: r.accountHead.nameEn,
+      nameMr: r.accountHead.nameMr,
+      amountPaise: r.netBalancePaise,
+    }));
+
+  if (bsSurplusPaise !== 0) {
+    equity.push({
       code: '3999',
-      nameEn: 'Current Period Surplus / (Deficit)',
-      nameMr: 'चालू कालावधीतील अतिरिक्त / (तूट)',
-      amountPaise: surplusPaise,
+      nameEn: bsSurplusPaise >= 0 ? 'Current Year Net Profit / Surplus' : 'Current Year Net Loss / Deficit',
+      nameMr: bsSurplusPaise >= 0 ? 'चालू वर्ष निव्वळ नफा / अतिरिक्त' : 'चालू वर्ष निव्वळ तोटा / तूट',
+      amountPaise: bsSurplusPaise,
     });
   }
 
+  const liabilitiesAndEquity = [...liabilities, ...equity];
   const totalAssetsPaise = addPaise(...assets.map((a) => a.amountPaise));
-  const totalLiabilitiesAndEquityPaise = addPaise(
-    ...liabilitiesAndEquity.map((l) => l.amountPaise)
-  );
+  const totalLiabilitiesPaise = addPaise(...liabilities.map((l) => l.amountPaise));
+  const totalEquityPaise = addPaise(...equity.map((e) => e.amountPaise));
+  const totalLiabilitiesAndEquityPaise = totalLiabilitiesPaise + totalEquityPaise;
 
-  // 3. Receipts & Payments (derived from cash & bank flows)
-  const cashBankIds = new Set(
+  // 3. Receipts & Payments (derived strictly from Cash '1001' & Bank '1002' flows)
+  const cashHeadIds = new Set(
     accountHeads
-      .filter((a) => a.code === '1001' || a.code === '1002')
+      .filter((a) => a.code === '1001' || a.microBankCategory === 'cash_in_hand')
       .map((a) => a.id)
   );
+  const bankHeadIds = new Set(
+    accountHeads
+      .filter((a) => a.code === '1002' || a.microBankCategory === 'bank_saving')
+      .map((a) => a.id)
+  );
+  const cashBankIds = new Set([...cashHeadIds, ...bankHeadIds]);
+
+  const txById = new Map(posted.map((t) => [t.id, t]));
+  const scopedTxs = posted.filter((tx) => {
+    if (!matchesScope(tx, filter)) return false;
+    if (filter?.financialYear && tx.financialYear !== filter.financialYear && !filter.fromDate && !filter.toDate) {
+      return false;
+    }
+    return true;
+  });
+
+  const periodStart = filter?.fromDate;
+  const periodEnd = filter?.toDate;
+
+  let openingCashPaise = 0;
+  let openingBankPaise = 0;
+  let closingCashPaise = 0;
+  let closingBankPaise = 0;
+
   const receiptTotals = new Map<string, number>();
   const paymentTotals = new Map<string, number>();
 
-  for (const tx of posted) {
-    if (filterShgId && tx.shgId && tx.shgId !== filterShgId) continue;
-    if (tx.type === 'reversal') continue; // net effect reflected via reversing pair
-    const cashDebit = addPaise(
-      ...tx.entries.filter((e) => cashBankIds.has(e.accountHeadId)).map((e) => e.debitPaise)
-    );
-    const cashCredit = addPaise(
-      ...tx.entries.filter((e) => cashBankIds.has(e.accountHeadId)).map((e) => e.creditPaise)
-    );
-    if (cashDebit > cashCredit) {
-      receiptTotals.set(tx.type, (receiptTotals.get(tx.type) || 0) + (cashDebit - cashCredit));
-    } else if (cashCredit > cashDebit) {
-      paymentTotals.set(tx.type, (paymentTotals.get(tx.type) || 0) + (cashCredit - cashDebit));
+  for (const tx of scopedTxs) {
+    if (periodEnd && tx.transactionDate > periodEnd) continue;
+
+    const cashDr = addPaise(...tx.entries.filter((e) => cashHeadIds.has(e.accountHeadId)).map((e) => e.debitPaise));
+    const cashCr = addPaise(...tx.entries.filter((e) => cashHeadIds.has(e.accountHeadId)).map((e) => e.creditPaise));
+    const bankDr = addPaise(...tx.entries.filter((e) => bankHeadIds.has(e.accountHeadId)).map((e) => e.debitPaise));
+    const bankCr = addPaise(...tx.entries.filter((e) => bankHeadIds.has(e.accountHeadId)).map((e) => e.creditPaise));
+
+    const netCash = cashDr - cashCr;
+    const netBank = bankDr - bankCr;
+
+    closingCashPaise += netCash;
+    closingBankPaise += netBank;
+
+    const isBeforePeriod = Boolean(periodStart && tx.transactionDate < periodStart);
+    const isOpeningInPeriod = tx.type === 'opening_balance';
+
+    if (isBeforePeriod || isOpeningInPeriod) {
+      openingCashPaise += netCash;
+      openingBankPaise += netBank;
+      continue;
+    }
+
+    const netLiquidFlow = netCash + netBank;
+    if (netLiquidFlow === 0) continue;
+
+    let bucketKey = tx.type as string;
+    if (tx.type === 'reversal' && tx.reversesTransactionId) {
+      const orig = txById.get(tx.reversesTransactionId);
+      if (orig) bucketKey = orig.type;
+    }
+
+    const nonCashEntries = tx.entries.filter((e) => !cashBankIds.has(e.accountHeadId));
+    const has4003 = nonCashEntries.some((e) => {
+      const ah = accountHeads.find((a) => a.id === e.accountHeadId);
+      return ah?.code === '4003' || ah?.microBankCategory === 'bank_interest_income';
+    });
+    const has5002 = nonCashEntries.some((e) => {
+      const ah = accountHeads.find((a) => a.id === e.accountHeadId);
+      return ah?.code === '5002' || ah?.microBankCategory === 'bank_loan_interest';
+    });
+    if (has4003) bucketKey = 'bank_interest_received';
+    if (has5002) bucketKey = 'bank_loan_interest_paid';
+
+    if (tx.type === 'reversal') {
+      if (netLiquidFlow < 0) {
+        receiptTotals.set(bucketKey, (receiptTotals.get(bucketKey) || 0) + netLiquidFlow);
+      } else {
+        paymentTotals.set(bucketKey, (paymentTotals.get(bucketKey) || 0) - netLiquidFlow);
+      }
+    } else if (netLiquidFlow > 0) {
+      receiptTotals.set(bucketKey, (receiptTotals.get(bucketKey) || 0) + netLiquidFlow);
+    } else {
+      paymentTotals.set(bucketKey, (paymentTotals.get(bucketKey) || 0) + Math.abs(netLiquidFlow));
     }
   }
 
   const txTypeLabel = (t: string): { code: string; nameEn: string; nameMr: string } => {
     const map: Record<string, { code: string; nameEn: string; nameMr: string }> = {
-      opening_balance: { code: 'RP-01', nameEn: 'Opening Cash & Bank Balance', nameMr: 'प्रारंभिक रोख व बँक शिल्लक' },
-      savings_deposit: { code: 'RP-02', nameEn: 'Member Savings Collected', nameMr: 'सदस्य बचत जमा' },
-      loan_repayment: { code: 'RP-03', nameEn: 'Loan Principal & Interest Recovered', nameMr: 'कर्ज मुद्दल व व्याज वसुली' },
-      interest_income: { code: 'RP-04', nameEn: 'Interest Received', nameMr: 'व्याज प्राप्ती' },
-      other_receipt: { code: 'RP-05', nameEn: 'Fees, Fines & Other Receipts', nameMr: 'शुल्क, दंड व इतर जमा' },
-      external_loan_receipt: { code: 'RP-06', nameEn: 'External / Bank Loan Received', nameMr: 'बँक कर्ज प्राप्त' },
+      savings_deposit: { code: 'RP-01', nameEn: 'Member Savings Collected', nameMr: 'सदस्य बचत जमा' },
+      loan_repayment: { code: 'RP-02', nameEn: 'Member Loan Principal & Interest Recovered', nameMr: 'सदस्य कर्ज मुद्दल व व्याज वसुली' },
+      interest_income: { code: 'RP-03', nameEn: 'Member Interest Received', nameMr: 'सदस्य कर्ज व्याज प्राप्ती' },
+      bank_interest_received: { code: 'RP-04', nameEn: 'Bank Interest Received', nameMr: 'बँक व्याज प्राप्ती' },
+      other_receipt: { code: 'RP-05', nameEn: 'Other Receipts (Fees, Fines, Grants)', nameMr: 'इतर जमा (शुल्क, दंड, अनुदान)' },
+      external_loan_receipt: { code: 'RP-06', nameEn: 'Bank Loan Received', nameMr: 'बँक कर्ज प्राप्त' },
       fd_mature: { code: 'RP-07', nameEn: 'Fixed Deposit Matured', nameMr: 'मुदत ठेव पूर्तता' },
-      loan_disbursement: { code: 'PM-01', nameEn: 'Loans Disbursed to Members', nameMr: 'सदस्यांना कर्ज वाटप' },
-      savings_withdrawal: { code: 'PM-02', nameEn: 'Member Savings Withdrawn', nameMr: 'सदस्य बचत काढली' },
+      loan_disbursement: { code: 'PM-01', nameEn: 'Member Loans Disbursed', nameMr: 'सदस्यांना कर्ज वाटप' },
+      savings_withdrawal: { code: 'PM-02', nameEn: 'Member Savings Withdrawn', nameMr: 'सदस्य बचत परतफेड' },
       expense: { code: 'PM-03', nameEn: 'Administrative & Operating Expenses', nameMr: 'प्रशासकीय व संचालन खर्च' },
-      fd_open: { code: 'PM-04', nameEn: 'Fixed Deposit Invested', nameMr: 'मुदत ठेव गुंतवणूक' },
-      dividend_payout: { code: 'PM-05', nameEn: 'Dividends Distributed', nameMr: 'लाभांश वाटप' },
-      external_loan_repayment: { code: 'PM-06', nameEn: 'External Loan Repaid', nameMr: 'बाह्य कर्ज परतफेड' },
+      external_loan_repayment: { code: 'PM-04', nameEn: 'Bank Loan Principal Repayment', nameMr: 'बँक कर्ज मुद्दल परतफेड' },
+      bank_loan_interest_paid: { code: 'PM-05', nameEn: 'Bank Loan Interest Paid', nameMr: 'बँक कर्ज व्याज भरणा' },
+      fd_open: { code: 'PM-06', nameEn: 'Fixed Deposit Invested', nameMr: 'मुदत ठेव गुंतवणूक' },
+      dividend_payout: { code: 'PM-07', nameEn: 'Member Dividends Paid', nameMr: 'सदस्य लाभांश वाटप' },
     };
     return map[t] || { code: 'RP-99', nameEn: t.replace(/_/g, ' '), nameMr: t };
   };
 
-  const receipts = Array.from(receiptTotals.entries()).map(([k, amt]) => ({
-    ...txTypeLabel(k),
-    amountPaise: amt,
-  }));
-  const payments = Array.from(paymentTotals.entries()).map(([k, amt]) => ({
-    ...txTypeLabel(k),
-    amountPaise: amt,
-  }));
+  const receipts = Array.from(receiptTotals.entries())
+    .filter(([, amt]) => amt !== 0)
+    .map(([k, amt]) => ({ ...txTypeLabel(k), amountPaise: amt }));
+  const payments = Array.from(paymentTotals.entries())
+    .filter(([, amt]) => amt !== 0)
+    .map(([k, amt]) => ({ ...txTypeLabel(k), amountPaise: amt }));
 
   const totalReceiptsPaise = addPaise(...receipts.map((r) => r.amountPaise));
   const totalPaymentsPaise = addPaise(...payments.map((p) => p.amountPaise));
-  const closingCashAndBankPaise = addPaise(
-    ...assets.filter((a) => a.code === '1001' || a.code === '1002').map((a) => a.amountPaise)
-  );
+  const closingCashAndBankPaise = closingCashPaise + closingBankPaise;
+  const reconciles =
+    openingCashPaise + openingBankPaise + totalReceiptsPaise - totalPaymentsPaise === closingCashAndBankPaise;
 
   return {
+    reportingPeriod: {
+      fromDate: filter?.fromDate,
+      toDate: filter?.toDate,
+      financialYear: filter?.financialYear,
+    },
     receiptsAndPayments: {
+      openingCashPaise,
+      openingBankPaise,
       receipts,
       payments,
       totalReceiptsPaise,
       totalPaymentsPaise,
+      closingCashPaise,
+      closingBankPaise,
       closingCashAndBankPaise,
+      reconciles,
     },
     incomeAndExpenditure: {
       income,
@@ -365,12 +706,160 @@ export function deriveFinancialStatements(
     },
     balanceSheet: {
       assets,
+      liabilities,
+      equity,
       liabilitiesAndEquity,
       totalAssetsPaise,
+      totalLiabilitiesPaise,
+      totalEquityPaise,
       totalLiabilitiesAndEquityPaise,
       isBalanced: totalAssetsPaise === totalLiabilitiesAndEquityPaise,
     },
   };
+}
+
+// ============================================================
+// Micro-Bank Account Ledger History Computation
+// ============================================================
+export interface AccountLedgerRow {
+  entryId: string;
+  transactionId: string;
+  date: string;
+  voucherNumber: string;
+  referenceNumber?: string;
+  description: string;
+  debitPaise: number;
+  creditPaise: number;
+  runningBalancePaise: number;
+  reconciled?: boolean;
+  status: FinancialTransaction['status'];
+}
+
+export function computeAccountLedgerHistory(
+  accountHead: AccountHead,
+  allAccountHeads: AccountHead[],
+  transactions: FinancialTransaction[],
+  options?: {
+    includeSubAccounts?: boolean;
+    shgId?: string;
+    memberId?: string;
+    fromDate?: string;
+    toDate?: string;
+  }
+): {
+  openingBalancePaise: number;
+  rows: AccountLedgerRow[];
+  totalDebitPaise: number;
+  totalCreditPaise: number;
+  closingBalancePaise: number;
+} {
+  const targetIds = new Set<string>([accountHead.id]);
+  if (options?.includeSubAccounts) {
+    allAccountHeads
+      .filter((a) => a.parentAccountId === accountHead.id)
+      .forEach((a) => targetIds.add(a.id));
+  }
+
+  const posted = transactions
+    .filter((t) => t.status === 'posted' || t.status === 'reversed')
+    .filter((t) => (!options?.shgId || t.shgId === options.shgId))
+    .filter((t) => (!options?.memberId || t.memberId === options.memberId))
+    .sort((a, b) => a.transactionDate.localeCompare(b.transactionDate) || a.createdAt.localeCompare(b.createdAt));
+
+  let openingBalancePaise = 0;
+  let running = 0;
+  const rows: AccountLedgerRow[] = [];
+  let totalDebitPaise = 0;
+  let totalCreditPaise = 0;
+
+  for (const tx of posted) {
+    if (options?.toDate && tx.transactionDate > options.toDate) continue;
+
+    for (const entry of tx.entries) {
+      if (!targetIds.has(entry.accountHeadId)) continue;
+      const delta =
+        accountHead.normalBalance === 'debit'
+          ? entry.debitPaise - entry.creditPaise
+          : entry.creditPaise - entry.debitPaise;
+
+      if (options?.fromDate && tx.transactionDate < options.fromDate) {
+        openingBalancePaise += delta;
+        running += delta;
+        continue;
+      }
+
+      if (tx.type === 'opening_balance' && options?.fromDate && tx.transactionDate === options.fromDate) {
+        openingBalancePaise += delta;
+        running += delta;
+        continue;
+      }
+
+      running += delta;
+      totalDebitPaise += entry.debitPaise;
+      totalCreditPaise += entry.creditPaise;
+      rows.push({
+        entryId: entry.id,
+        transactionId: tx.id,
+        date: tx.transactionDate,
+        voucherNumber: tx.voucherNumber,
+        referenceNumber: tx.referenceNumber,
+        description: entry.description || tx.narration,
+        debitPaise: entry.debitPaise,
+        creditPaise: entry.creditPaise,
+        runningBalancePaise: running,
+        reconciled: tx.reconciled,
+        status: tx.status,
+      });
+    }
+  }
+
+  return {
+    openingBalancePaise,
+    rows,
+    totalDebitPaise,
+    totalCreditPaise,
+    closingBalancePaise: running,
+  };
+}
+
+// ============================================================
+// Validation Helpers (Financial Period & Duplicate Detection)
+// ============================================================
+export function isDateInClosedPeriod(
+  date: string,
+  periods: FinancialPeriod[]
+): FinancialPeriod | undefined {
+  return periods.find((p) => p.status === 'closed' && date >= p.startDate && date <= p.endDate);
+}
+
+export function detectDuplicateTransaction(
+  existing: FinancialTransaction[],
+  candidate: {
+    shgId?: string;
+    memberId?: string;
+    transactionDate: string;
+    amountPaise: number;
+    type: FinancialTransaction['type'];
+    referenceNumber?: string;
+  }
+): FinancialTransaction | undefined {
+  const ref = candidate.referenceNumber?.trim().toLowerCase();
+  if (ref) {
+    const refMatch = existing.find(
+      (t) => t.status !== 'rejected' && t.referenceNumber && t.referenceNumber.trim().toLowerCase() === ref
+    );
+    if (refMatch) return refMatch;
+  }
+  return existing.find(
+    (t) =>
+      t.status !== 'rejected' &&
+      t.status !== 'reversed' &&
+      t.transactionDate === candidate.transactionDate &&
+      t.amountPaise === candidate.amountPaise &&
+      t.type === candidate.type &&
+      (t.shgId || '') === (candidate.shgId || '') &&
+      (t.memberId || '') === (candidate.memberId || '')
+  );
 }
 
 // ============================================================
@@ -380,21 +869,50 @@ export function calculateLoanEmiPaise(
   principalPaise: number,
   annualRatePercent: number,
   tenureMonths: number,
-  method: 'reducing_balance' | 'flat_rate'
+  method: 'reducing_balance' | 'flat_rate',
+  ratePeriod: 'annual' | 'monthly' = 'annual',
+  frequency: 'monthly' | 'weekly' | 'fortnightly' | 'quarterly' = 'monthly'
 ): number {
   if (tenureMonths <= 0 || principalPaise <= 0) return 0;
-  if (annualRatePercent <= 0) return Math.round(principalPaise / tenureMonths);
+  const effectiveAnnualRate = ratePeriod === 'monthly' ? annualRatePercent * 12 : annualRatePercent;
+
+  const periodsPerYear =
+    frequency === 'weekly'
+      ? 52
+      : frequency === 'fortnightly'
+        ? 26
+        : frequency === 'quarterly'
+          ? 4
+          : 12;
+  const totalInstallments = Math.max(1, Math.round((tenureMonths / 12) * periodsPerYear));
+
+  if (effectiveAnnualRate <= 0) return Math.round(principalPaise / totalInstallments);
 
   if (method === 'flat_rate') {
     const years = tenureMonths / 12;
-    const totalInterest = mulPercentPaise(principalPaise, annualRatePercent * years);
-    return Math.round((principalPaise + totalInterest) / tenureMonths);
+    const totalInterest = mulPercentPaise(principalPaise, effectiveAnnualRate * years);
+    return Math.round((principalPaise + totalInterest) / totalInstallments);
   }
 
-  // Standard reducing balance monthly EMI formula
-  const r = annualRatePercent / 12 / 100;
-  const factor = Math.pow(1 + r, tenureMonths);
+  const r = effectiveAnnualRate / periodsPerYear / 100;
+  const factor = Math.pow(1 + r, totalInstallments);
   return Math.round((principalPaise * r * factor) / (factor - 1));
+}
+
+export function calculateTotalExpectedInterestPaise(
+  principalPaise: number,
+  annualRatePercent: number,
+  tenureMonths: number,
+  method: 'reducing_balance' | 'flat_rate',
+  ratePeriod: 'annual' | 'monthly' = 'annual'
+): number {
+  if (tenureMonths <= 0 || principalPaise <= 0 || annualRatePercent <= 0) return 0;
+  const effectiveAnnualRate = ratePeriod === 'monthly' ? annualRatePercent * 12 : annualRatePercent;
+  if (method === 'flat_rate') {
+    return mulPercentPaise(principalPaise, effectiveAnnualRate * (tenureMonths / 12));
+  }
+  const emi = calculateLoanEmiPaise(principalPaise, effectiveAnnualRate, tenureMonths, 'reducing_balance');
+  return Math.max(0, emi * tenureMonths - principalPaise);
 }
 
 export function calculateMonthlyInterestPaise(
@@ -414,7 +932,6 @@ export function calculateFdMaturityPaise(
   const end = new Date(maturityDate).getTime();
   if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) return principalPaise;
   const years = (end - start) / (365.25 * 24 * 60 * 60 * 1000);
-  // Quarterly compounding
   const r = annualRatePercent / 100;
   return Math.round(principalPaise * Math.pow(1 + r / 4, 4 * years));
 }

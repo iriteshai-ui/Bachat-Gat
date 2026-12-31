@@ -11,6 +11,7 @@ import type {
   DatabaseState,
   DividendDistribution,
   ExpenseRecord,
+  FinancialPeriod,
   FinancialTransaction,
   FixedDeposit,
   LoanRecord,
@@ -83,6 +84,10 @@ export class MockRepository implements IDataRepository {
 
   getAccountHeads(organizationId: string): AccountHead[] {
     return readMockDatabase().accountHeads.filter((a) => a.organizationId === organizationId);
+  }
+
+  getFinancialPeriods(organizationId: string): FinancialPeriod[] {
+    return (readMockDatabase().financialPeriods || []).filter((p) => p.organizationId === organizationId);
   }
 
   getTransactions(organizationId: string): FinancialTransaction[] {

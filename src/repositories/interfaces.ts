@@ -17,6 +17,7 @@ import type {
   DatabaseState,
   DividendDistribution,
   ExpenseRecord,
+  FinancialPeriod,
   FinancialTransaction,
   FixedDeposit,
   LoanRecord,
@@ -55,6 +56,7 @@ export interface IDataRepository {
   getShgs(organizationId: string): Shg[];
   getMembers(organizationId: string): Member[];
   getAccountHeads(organizationId: string): AccountHead[];
+  getFinancialPeriods(organizationId: string): FinancialPeriod[];
   getTransactions(organizationId: string): FinancialTransaction[];
   getSavingsEntries(organizationId: string): SavingsEntry[];
   getLoans(organizationId: string): LoanRecord[];

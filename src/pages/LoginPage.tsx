@@ -75,7 +75,10 @@ export const LoginPage: React.FC = () => {
                 <KeyRound className="w-4 h-4" /> {t('app.login')}
               </Button>
             </form>
-            <div className="mt-4 pt-4 border-t border-surface-border text-xs text-slate-500 flex justify-between">
+            <div className="mt-4 pt-4 border-t border-surface-border text-xs text-slate-500 flex flex-wrap justify-between gap-2">
+              <button onClick={() => navigate('/bazar/login')} className="text-amber-700 hover:underline font-semibold">
+                {t('bazar.brandName')} Login →
+              </button>
               <button onClick={() => navigate('/register')} className="text-navy-700 hover:underline font-medium">
                 {t('app.portalPublic')} →
               </button>

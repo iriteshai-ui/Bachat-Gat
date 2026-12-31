@@ -8,7 +8,15 @@
 // ============================================================
 
 import { STANDARD_TEN_ACCOUNT_HEADS, calculateFdMaturityPaise, calculateLoanEmiPaise } from '../domain/accounting';
+import {
+  BAZAR_ACCOUNT_HEADS,
+  buildBazarPaymentVoucher,
+  buildBazarPurchaseVoucher,
+  buildBazarSalesVoucher,
+  getBazarSettingsForOrg,
+} from '../domain/bazarEngine';
 import { toPaise } from '../domain/money';
+import { createBazarSeedSlice } from './bazarSeedData';
 import type {
   AccountHead,
   AppUser,
@@ -22,7 +30,7 @@ import type {
 } from '../domain/types';
 
 function makeAccountHeads(orgId: string): AccountHead[] {
-  return STANDARD_TEN_ACCOUNT_HEADS.map((h) => ({
+  return [...STANDARD_TEN_ACCOUNT_HEADS, ...BAZAR_ACCOUNT_HEADS].map((h) => ({
     ...h,
     id: `ah_${orgId}_${h.code}`,
     organizationId: orgId,
@@ -143,6 +151,8 @@ export function createDefaultRoles(): RoleDefinition[] {
         { resource: 'clusters', actions: ['view'], scope: 'platform' },
         { resource: 'shgs', actions: ['view'], scope: 'platform' },
         { resource: 'reports', actions: ['view'], scope: 'platform' },
+        { resource: 'bazar_admin', actions: ['view', 'configure', 'edit'], scope: 'platform' },
+        { resource: 'bazar_reports', actions: ['view'], scope: 'platform' },
       ],
     },
     {
@@ -187,6 +197,14 @@ export function createDefaultRoles(): RoleDefinition[] {
         { resource: 'customization', actions: ['view', 'create', 'edit', 'delete', 'configure'], scope: 'organization' },
         { resource: 'audit_logs', actions: ['view', 'export'], scope: 'organization', canExport: true },
         { resource: 'settings', actions: ['view', 'edit', 'configure'], scope: 'organization' },
+        { resource: 'bazar_admin', actions: ['view', 'create', 'edit', 'approve', 'reject', 'configure', 'export'], scope: 'organization', canExport: true },
+        { resource: 'bazar_storefront', actions: ['view', 'create', 'edit'], scope: 'organization' },
+        { resource: 'bazar_seller', actions: ['view', 'create', 'edit', 'approve', 'reject'], scope: 'organization' },
+        { resource: 'bazar_purchase', actions: ['view', 'create', 'edit', 'approve', 'reject', 'export', 'print'], scope: 'organization', canExport: true },
+        { resource: 'bazar_inventory', actions: ['view', 'create', 'edit', 'approve', 'export', 'print'], scope: 'organization', canExport: true },
+        { resource: 'bazar_sales', actions: ['view', 'create', 'edit', 'approve', 'reject', 'export', 'print'], scope: 'organization', canExport: true },
+        { resource: 'bazar_demands', actions: ['view', 'create', 'edit', 'approve', 'reject', 'print'], scope: 'organization' },
+        { resource: 'bazar_reports', actions: ['view', 'export', 'print'], scope: 'organization', canExport: true },
       ],
     },
     {
@@ -209,6 +227,10 @@ export function createDefaultRoles(): RoleDefinition[] {
         { resource: 'reports', actions: ['view', 'export', 'print'], scope: 'cluster', canExport: true },
         { resource: 'approvals', actions: ['view', 'approve', 'reject'], scope: 'cluster', maxApprovalAmountPaise: toPaise(100000) },
         { resource: 'expenses', actions: ['view', 'create'], scope: 'cluster' },
+        { resource: 'bazar_storefront', actions: ['view', 'create'], scope: 'cluster' },
+        { resource: 'bazar_demands', actions: ['view', 'create', 'approve', 'print'], scope: 'cluster' },
+        { resource: 'bazar_sales', actions: ['view', 'print'], scope: 'cluster' },
+        { resource: 'bazar_reports', actions: ['view', 'export', 'print'], scope: 'cluster', canExport: true },
       ],
     },
     {
@@ -229,6 +251,12 @@ export function createDefaultRoles(): RoleDefinition[] {
         { resource: 'expenses', actions: ['view', 'create'], scope: 'shg' },
         { resource: 'reports', actions: ['view', 'print'], scope: 'shg' },
         { resource: 'approvals', actions: ['view', 'approve', 'reject'], scope: 'shg', maxApprovalAmountPaise: toPaise(50000) },
+        { resource: 'bazar_storefront', actions: ['view', 'create'], scope: 'shg' },
+        { resource: 'bazar_seller', actions: ['view', 'create', 'edit'], scope: 'shg' },
+        { resource: 'bazar_demands', actions: ['view', 'create', 'print'], scope: 'shg' },
+        { resource: 'bazar_inventory', actions: ['view'], scope: 'shg' },
+        { resource: 'bazar_sales', actions: ['view', 'create', 'print'], scope: 'shg' },
+        { resource: 'bazar_reports', actions: ['view', 'print'], scope: 'shg' },
       ],
     },
     {
@@ -253,6 +281,10 @@ export function createDefaultRoles(): RoleDefinition[] {
         { resource: 'dividends', actions: ['view', 'create'], scope: 'organization' },
         { resource: 'reports', actions: ['view', 'create', 'export', 'print'], scope: 'organization', canExport: true },
         { resource: 'approvals', actions: ['view'], scope: 'organization' },
+        { resource: 'bazar_purchase', actions: ['view', 'create', 'edit', 'export', 'print'], scope: 'organization', canExport: true },
+        { resource: 'bazar_inventory', actions: ['view', 'export', 'print'], scope: 'organization', canExport: true },
+        { resource: 'bazar_sales', actions: ['view', 'create', 'export', 'print'], scope: 'organization', canExport: true },
+        { resource: 'bazar_reports', actions: ['view', 'export', 'print'], scope: 'organization', canExport: true },
       ],
     },
     {
@@ -277,6 +309,10 @@ export function createDefaultRoles(): RoleDefinition[] {
         { resource: 'dividends', actions: ['view', 'approve'], scope: 'organization' },
         { resource: 'reports', actions: ['view', 'export', 'print'], scope: 'organization', canExport: true },
         { resource: 'approvals', actions: ['view', 'approve', 'reject'], scope: 'organization', maxApprovalAmountPaise: toPaise(200000) },
+        { resource: 'bazar_admin', actions: ['view', 'approve', 'reject'], scope: 'organization' },
+        { resource: 'bazar_purchase', actions: ['view', 'approve', 'reject', 'export', 'print'], scope: 'organization', canExport: true },
+        { resource: 'bazar_sales', actions: ['view', 'approve', 'export', 'print'], scope: 'organization', canExport: true },
+        { resource: 'bazar_reports', actions: ['view', 'export', 'print'], scope: 'organization', canExport: true },
       ],
     },
     {
@@ -321,6 +357,10 @@ export function createDefaultRoles(): RoleDefinition[] {
         { resource: 'dividends', actions: ['view', 'export'], scope: 'organization', canExport: true },
         { resource: 'reports', actions: ['view', 'export', 'print'], scope: 'organization', canExport: true },
         { resource: 'audit_logs', actions: ['view', 'export'], scope: 'organization', canExport: true },
+        { resource: 'bazar_reports', actions: ['view', 'export', 'print'], scope: 'organization', canExport: true },
+        { resource: 'bazar_purchase', actions: ['view', 'export'], scope: 'organization', canExport: true },
+        { resource: 'bazar_inventory', actions: ['view', 'export'], scope: 'organization', canExport: true },
+        { resource: 'bazar_sales', actions: ['view', 'export'], scope: 'organization', canExport: true },
       ],
     },
     {
@@ -336,6 +376,143 @@ export function createDefaultRoles(): RoleDefinition[] {
         { resource: 'member_portal', actions: ['view', 'create', 'print', 'export'], scope: 'self', canExport: true },
         { resource: 'savings', actions: ['view', 'print'], scope: 'self' },
         { resource: 'loans', actions: ['view', 'create', 'print'], scope: 'self' },
+        { resource: 'bazar_storefront', actions: ['view', 'create'], scope: 'self' },
+        { resource: 'bazar_seller', actions: ['view', 'create', 'edit'], scope: 'self' },
+        { resource: 'bazar_sales', actions: ['view', 'print'], scope: 'self' },
+      ],
+    },
+    {
+      id: 'role_bazar_admin',
+      organizationId: null,
+      code: 'bazar_admin',
+      nameEn: 'Bazar Administrator',
+      nameMr: 'बाजार प्रशासक',
+      description: 'Configures categories, pricing, approves sellers/products, oversees purchase/inventory/sales.',
+      level: 'organization',
+      isSystem: true,
+      permissions: [
+        { resource: 'bazar_admin', actions: ['view', 'create', 'edit', 'approve', 'reject', 'configure', 'export'], scope: 'organization', canExport: true },
+        { resource: 'bazar_storefront', actions: ['view', 'create', 'edit'], scope: 'organization' },
+        { resource: 'bazar_seller', actions: ['view', 'create', 'edit', 'approve', 'reject'], scope: 'organization' },
+        { resource: 'bazar_purchase', actions: ['view', 'create', 'edit', 'approve', 'reject', 'export', 'print'], scope: 'organization', canExport: true },
+        { resource: 'bazar_inventory', actions: ['view', 'create', 'edit', 'approve', 'export', 'print'], scope: 'organization', canExport: true },
+        { resource: 'bazar_sales', actions: ['view', 'create', 'edit', 'approve', 'reject', 'export', 'print'], scope: 'organization', canExport: true },
+        { resource: 'bazar_demands', actions: ['view', 'create', 'edit', 'approve', 'reject', 'print'], scope: 'organization' },
+        { resource: 'bazar_reports', actions: ['view', 'export', 'print'], scope: 'organization', canExport: true },
+      ],
+    },
+    {
+      id: 'role_bazar_manager',
+      organizationId: null,
+      code: 'bazar_manager',
+      nameEn: 'Bazar Manager',
+      nameMr: 'बाजार व्यवस्थापक',
+      description: 'Manages daily marketplace operations, orders, demands, and reporting.',
+      level: 'organization',
+      isSystem: true,
+      permissions: [
+        { resource: 'bazar_admin', actions: ['view', 'approve'], scope: 'organization' },
+        { resource: 'bazar_storefront', actions: ['view', 'create'], scope: 'organization' },
+        { resource: 'bazar_seller', actions: ['view', 'approve'], scope: 'organization' },
+        { resource: 'bazar_purchase', actions: ['view', 'create', 'print'], scope: 'organization' },
+        { resource: 'bazar_inventory', actions: ['view', 'create', 'edit', 'print'], scope: 'organization' },
+        { resource: 'bazar_sales', actions: ['view', 'create', 'edit', 'export', 'print'], scope: 'organization', canExport: true },
+        { resource: 'bazar_demands', actions: ['view', 'create', 'approve', 'print'], scope: 'organization' },
+        { resource: 'bazar_reports', actions: ['view', 'export', 'print'], scope: 'organization', canExport: true },
+      ],
+    },
+    {
+      id: 'role_bazar_purchase',
+      organizationId: null,
+      code: 'bazar_purchase_dept',
+      nameEn: 'Purchase Department',
+      nameMr: 'खरेदी विभाग',
+      description: 'Creates purchase bills, manages suppliers, goods inward, purchase returns & creditor ledger.',
+      level: 'organization',
+      isSystem: true,
+      permissions: [
+        { resource: 'bazar_purchase', actions: ['view', 'create', 'edit', 'export', 'print'], scope: 'organization', canExport: true },
+        { resource: 'bazar_inventory', actions: ['view', 'print'], scope: 'organization' },
+        { resource: 'bazar_reports', actions: ['view', 'export', 'print'], scope: 'organization', canExport: true },
+      ],
+    },
+    {
+      id: 'role_bazar_inventory',
+      organizationId: null,
+      code: 'bazar_inventory_mgr',
+      nameEn: 'Inventory Manager',
+      nameMr: 'साठा व्यवस्थापक',
+      description: 'Manages stock registers, adjustments, damaged/scrap stock, transfers & deliveries.',
+      level: 'organization',
+      isSystem: true,
+      permissions: [
+        { resource: 'bazar_inventory', actions: ['view', 'create', 'edit', 'approve', 'export', 'print'], scope: 'organization', canExport: true },
+        { resource: 'bazar_demands', actions: ['view', 'edit', 'print'], scope: 'organization' },
+        { resource: 'bazar_sales', actions: ['view', 'edit'], scope: 'organization' },
+        { resource: 'bazar_reports', actions: ['view', 'export', 'print'], scope: 'organization', canExport: true },
+      ],
+    },
+    {
+      id: 'role_bazar_seller',
+      organizationId: null,
+      code: 'bazar_seller',
+      nameEn: 'Registered Member Seller',
+      nameMr: 'नोंदणीकृत सदस्य विक्रेता',
+      description: 'Manages own product listings, wholesale/retail rates, stock, and fulfills buyer orders.',
+      level: 'organization',
+      isSystem: true,
+      permissions: [
+        { resource: 'bazar_storefront', actions: ['view', 'create'], scope: 'organization' },
+        { resource: 'bazar_seller', actions: ['view', 'create', 'edit'], scope: 'self' },
+        { resource: 'bazar_inventory', actions: ['view', 'edit'], scope: 'self' },
+        { resource: 'bazar_sales', actions: ['view', 'create', 'edit', 'print'], scope: 'self' },
+        { resource: 'bazar_reports', actions: ['view', 'print'], scope: 'self' },
+      ],
+    },
+    {
+      id: 'role_bazar_shg_rep',
+      organizationId: null,
+      code: 'bazar_shg_rep',
+      nameEn: 'SHG Representative',
+      nameMr: 'बचत गट प्रतिनिधी',
+      description: 'Places SHG orders, submits bulk demands, tracks deliveries and downloads SHG invoices.',
+      level: 'organization',
+      isSystem: true,
+      permissions: [
+        { resource: 'bazar_storefront', actions: ['view', 'create'], scope: 'shg' },
+        { resource: 'bazar_demands', actions: ['view', 'create', 'print'], scope: 'shg' },
+        { resource: 'bazar_sales', actions: ['view', 'print'], scope: 'shg' },
+        { resource: 'bazar_reports', actions: ['view', 'print'], scope: 'shg' },
+      ],
+    },
+    {
+      id: 'role_bazar_cluster_rep',
+      organizationId: null,
+      code: 'bazar_cluster_rep',
+      nameEn: 'Cluster Representative',
+      nameMr: 'समूह प्रतिनिधी',
+      description: 'Places consolidated cluster bulk orders and downloads cluster purchase summaries.',
+      level: 'organization',
+      isSystem: true,
+      permissions: [
+        { resource: 'bazar_storefront', actions: ['view', 'create'], scope: 'cluster' },
+        { resource: 'bazar_demands', actions: ['view', 'create', 'approve', 'print'], scope: 'cluster' },
+        { resource: 'bazar_sales', actions: ['view', 'print'], scope: 'cluster' },
+        { resource: 'bazar_reports', actions: ['view', 'export', 'print'], scope: 'cluster', canExport: true },
+      ],
+    },
+    {
+      id: 'role_bazar_buyer',
+      organizationId: null,
+      code: 'bazar_buyer',
+      nameEn: 'Registered Member Buyer',
+      nameMr: 'नोंदणीकृत सदस्य ग्राहक',
+      description: 'Browses marketplace, adds to cart, places personal orders, and downloads invoices.',
+      level: 'organization',
+      isSystem: true,
+      permissions: [
+        { resource: 'bazar_storefront', actions: ['view', 'create'], scope: 'self' },
+        { resource: 'bazar_sales', actions: ['view', 'print'], scope: 'self' },
       ],
     },
   ];
@@ -450,6 +627,16 @@ export function createSeedDatabase(): DatabaseState {
       defaultInterestRateAnnual: 12,
       interestCalculationMethod: 'reducing_balance' as const,
       monthlySavingsTargetPaise: toPaise(500),
+      idConfig: {
+        clusterPrefix: 'MH27',
+        clusterStartSeq: 1,
+        shgFormat: 'CLUSTER_ALPHA' as const,
+        shgAlphaLength: 4,
+        memberPrefix: 'M',
+        memberPadding: 3,
+        separator: '-',
+        allowManualOverrideRoles: ['org_admin'],
+      },
       createdAt: '2024-04-01T09:00:00.000Z',
       updatedAt: '2026-12-20T11:30:00.000Z',
     },
@@ -480,8 +667,60 @@ export function createSeedDatabase(): DatabaseState {
       defaultInterestRateAnnual: 10,
       interestCalculationMethod: 'flat_rate' as const,
       monthlySavingsTargetPaise: toPaise(300),
+      idConfig: {
+        clusterPrefix: 'MH31',
+        clusterStartSeq: 1,
+        shgFormat: 'CLUSTER_ALPHA' as const,
+        shgAlphaLength: 4,
+        memberPrefix: 'M',
+        memberPadding: 3,
+        separator: '-',
+        allowManualOverrideRoles: ['org_admin'],
+      },
       createdAt: '2024-08-15T09:00:00.000Z',
       updatedAt: '2026-12-18T14:00:00.000Z',
+      bazarEnabled: true,
+    },
+    {
+      id: 'org_konkan',
+      code: 'ORG-KON-03',
+      nameEn: 'Konkan Sahyadri Mahila Bachat Sangh',
+      nameMr: 'कोकण सह्याद्री महिला बचत संघ',
+      type: 'cooperative' as const,
+      registrationNumber: 'MH/RTG/2023/C-3019',
+      address: '21 Tilak Ali, Near Market Yard',
+      district: 'Ratnagiri',
+      state: 'Maharashtra',
+      pinCode: '415612',
+      contactPerson: 'Pallavi Sawant',
+      mobile: '9422059911',
+      email: 'admin@konkanshg.demo',
+      logoText: 'KS',
+      logoColor: '#0f766e',
+      defaultLanguage: 'mr' as const,
+      status: 'active' as const,
+      subscriptionPlanId: 'standard' as const,
+      expectedClusters: 2,
+      expectedShgs: 10,
+      financialYearStartMonth: 4,
+      memberPortalEnabled: true,
+      makerCheckerEnabled: true,
+      bazarEnabled: true,
+      defaultInterestRateAnnual: 12,
+      interestCalculationMethod: 'reducing_balance' as const,
+      monthlySavingsTargetPaise: toPaise(500),
+      idConfig: {
+        clusterPrefix: 'MH08',
+        clusterStartSeq: 1,
+        shgFormat: 'CLUSTER_ALPHA' as const,
+        shgAlphaLength: 4,
+        memberPrefix: 'M',
+        memberPadding: 3,
+        separator: '-',
+        allowManualOverrideRoles: ['org_admin'],
+      },
+      createdAt: '2025-01-10T09:00:00.000Z',
+      updatedAt: '2026-12-15T10:00:00.000Z',
     },
   ];
 
@@ -598,19 +837,55 @@ export function createSeedDatabase(): DatabaseState {
       preferredLanguage: 'mr',
       active: true,
     },
+    {
+      id: 'usr_bazar_admin',
+      email: 'bazar@sahyadribachat.demo',
+      name: 'Nandini Deshmukh',
+      nameMr: 'नंदिनी देशमुख',
+      mobile: '9822104590',
+      passwordDemo: 'demo123',
+      isPlatformUser: false,
+      preferredLanguage: 'en',
+      active: true,
+    },
+    {
+      id: 'usr_bazar_purchase',
+      email: 'purchase@sahyadribachat.demo',
+      name: 'Manjusha Kulkarni',
+      nameMr: 'मंजुषा कुलकर्णी',
+      mobile: '9822104591',
+      passwordDemo: 'demo123',
+      isPlatformUser: false,
+      preferredLanguage: 'en',
+      active: true,
+    },
+    {
+      id: 'usr_bazar_inventory',
+      email: 'inventory@sahyadribachat.demo',
+      name: 'Priya Tambe',
+      nameMr: 'प्रिया तांबे',
+      mobile: '9822104592',
+      passwordDemo: 'demo123',
+      isPlatformUser: false,
+      preferredLanguage: 'mr',
+      active: true,
+    },
   ];
 
   // Memberships (strict org boundary + scope assignments)
   const memberships = [
     { id: 'mem_u1', userId: 'usr_orgadmin_a', organizationId: 'org_sahyadri', roleCodes: ['org_admin'], assignedClusterIds: [], assignedShgIds: [], active: true, createdAt: '2024-04-01' },
-    { id: 'mem_u2', userId: 'usr_cluster_a', organizationId: 'org_sahyadri', roleCodes: ['cluster_admin'], assignedClusterIds: ['clu_sah_1'], assignedShgIds: [], active: true, createdAt: '2024-04-05' },
-    { id: 'mem_u3', userId: 'usr_shg_a', organizationId: 'org_sahyadri', roleCodes: ['shg_admin'], assignedClusterIds: ['clu_sah_1'], assignedShgIds: ['shg_sah_1'], active: true, createdAt: '2024-04-06' },
+    { id: 'mem_u2', userId: 'usr_cluster_a', organizationId: 'org_sahyadri', roleCodes: ['cluster_admin', 'bazar_cluster_rep'], assignedClusterIds: ['clu_sah_1'], assignedShgIds: [], active: true, createdAt: '2024-04-05' },
+    { id: 'mem_u3', userId: 'usr_shg_a', organizationId: 'org_sahyadri', roleCodes: ['shg_admin', 'bazar_shg_rep'], assignedClusterIds: ['clu_sah_1'], assignedShgIds: ['shg_sah_1'], linkedMemberId: 'mbr_sah_2', active: true, createdAt: '2024-04-06' },
     { id: 'mem_u4', userId: 'usr_acct_a', organizationId: 'org_sahyadri', roleCodes: ['accountant'], assignedClusterIds: [], assignedShgIds: [], active: true, createdAt: '2024-04-07' },
     { id: 'mem_u5', userId: 'usr_treas_a', organizationId: 'org_sahyadri', roleCodes: ['treasurer'], assignedClusterIds: [], assignedShgIds: [], active: true, createdAt: '2024-04-08' },
     { id: 'mem_u6', userId: 'usr_sec_a', organizationId: 'org_sahyadri', roleCodes: ['secretary'], assignedClusterIds: [], assignedShgIds: [], active: true, createdAt: '2024-04-09' },
     { id: 'mem_u7', userId: 'usr_audit_a', organizationId: 'org_sahyadri', roleCodes: ['auditor'], assignedClusterIds: [], assignedShgIds: [], active: true, createdAt: '2024-04-10' },
-    { id: 'mem_u8', userId: 'usr_member_a', organizationId: 'org_sahyadri', roleCodes: ['member'], assignedClusterIds: ['clu_sah_1'], assignedShgIds: ['shg_sah_1'], linkedMemberId: 'mbr_sah_1', active: true, createdAt: '2024-04-12' },
+    { id: 'mem_u8', userId: 'usr_member_a', organizationId: 'org_sahyadri', roleCodes: ['member', 'bazar_seller', 'bazar_buyer'], assignedClusterIds: ['clu_sah_1'], assignedShgIds: ['shg_sah_1'], linkedMemberId: 'mbr_sah_1', active: true, createdAt: '2024-04-12' },
     { id: 'mem_u9', userId: 'usr_orgadmin_b', organizationId: 'org_vidarbha', roleCodes: ['org_admin'], assignedClusterIds: [], assignedShgIds: [], active: true, createdAt: '2024-08-15' },
+    { id: 'mem_u10', userId: 'usr_bazar_admin', organizationId: 'org_sahyadri', roleCodes: ['bazar_admin', 'bazar_manager'], assignedClusterIds: [], assignedShgIds: [], active: true, createdAt: '2026-04-01' },
+    { id: 'mem_u11', userId: 'usr_bazar_purchase', organizationId: 'org_sahyadri', roleCodes: ['bazar_purchase_dept'], assignedClusterIds: [], assignedShgIds: [], active: true, createdAt: '2026-04-01' },
+    { id: 'mem_u12', userId: 'usr_bazar_inventory', organizationId: 'org_sahyadri', roleCodes: ['bazar_inventory_mgr'], assignedClusterIds: [], assignedShgIds: [], active: true, createdAt: '2026-04-01' },
   ];
 
   // Clusters
@@ -618,60 +893,84 @@ export function createSeedDatabase(): DatabaseState {
     { id: 'clu_sah_1', organizationId: 'org_sahyadri', code: 'CL-HAV-01', nameEn: 'Haveli Women Cluster', nameMr: 'हवेली महिला समूह', block: 'Haveli', district: 'Pune', coordinatorName: 'Meera Pawar', coordinatorMobile: '9822104520', status: 'active' as const, createdAt: '2024-04-02', updatedAt: '2026-10-01' },
     { id: 'clu_sah_2', organizationId: 'org_sahyadri', code: 'CL-MUL-02', nameEn: 'Mulshi Rural Cluster', nameMr: 'मुळशी ग्रामीण समूह', block: 'Mulshi', district: 'Pune', coordinatorName: 'Savita More', coordinatorMobile: '9822104599', status: 'active' as const, createdAt: '2024-05-10', updatedAt: '2026-10-01' },
     { id: 'clu_vid_1', organizationId: 'org_vidarbha', code: 'CL-HIN-01', nameEn: 'Hingna Gramin Cluster', nameMr: 'हिंगणा ग्रामीण समूह', block: 'Hingna', district: 'Nagpur', coordinatorName: 'Rekha Thakare', coordinatorMobile: '9423108812', status: 'active' as const, createdAt: '2024-08-20', updatedAt: '2026-10-01' },
+    { id: 'clu_kon_1', organizationId: 'org_konkan', code: 'MH0801', nameEn: 'Ratnagiri Coastal Cluster', nameMr: 'रत्नागिरी किनारपट्टी समूह', block: 'Ratnagiri', district: 'Ratnagiri', coordinatorName: 'Pallavi Sawant', coordinatorMobile: '9422059911', status: 'active' as const, createdAt: '2025-01-15', updatedAt: '2026-10-01' },
   ];
 
   // SHGs
   const shgs = [
     {
       id: 'shg_sah_1', organizationId: 'org_sahyadri', clusterId: 'clu_sah_1', code: 'SHG-101',
-      nameEn: 'Pragati Mahila Bachat Gat', nameMr: 'प्रगती महिला बचत गट', village: 'Kharadi',
+      nameEn: 'Pragati Mahila Bachat Gat', nameMr: 'प्रगती महिला बचत गट', address: 'Samaj Mandir Road, Ward 4, Kharadi', village: 'Kharadi',
       formationDate: '2024-04-15', meetingDay: '5th of every month', monthlySavingsAmountPaise: toPaise(500),
-      defaultLoanInterestRate: 12, bankName: 'Bank of Maharashtra', bankAccountNumber: '60321458901',
+      defaultLoanInterestRate: 12, bankName: 'Bank of Maharashtra', bankBranch: 'Kharadi, Pune', bankAccountNumber: '60321458901',
       ifscCode: 'MAHB0000412', status: 'active' as const, createdAt: '2024-04-15', updatedAt: '2026-11-01',
     },
     {
       id: 'shg_sah_2', organizationId: 'org_sahyadri', clusterId: 'clu_sah_1', code: 'SHG-102',
-      nameEn: 'Jijamata Swayamsahayata Gat', nameMr: 'जिजामाता स्वयंसाहाय्यता गट', village: 'Wagholi',
+      nameEn: 'Jijamata Swayamsahayata Gat', nameMr: 'जिजामाता स्वयंसाहाय्यता गट', address: 'Kesnand Phata, Wagholi', village: 'Wagholi',
       formationDate: '2024-05-01', meetingDay: '10th of every month', monthlySavingsAmountPaise: toPaise(500),
-      defaultLoanInterestRate: 12, bankName: 'State Bank of India', bankAccountNumber: '39452100845',
+      defaultLoanInterestRate: 12, bankName: 'State Bank of India', bankBranch: 'Wagholi, Pune', bankAccountNumber: '39452100845',
       ifscCode: 'SBIN0001420', status: 'active' as const, createdAt: '2024-05-01', updatedAt: '2026-11-01',
     },
     {
       id: 'shg_sah_3', organizationId: 'org_sahyadri', clusterId: 'clu_sah_2', code: 'SHG-201',
-      nameEn: 'Savitribai Krishi Bachat Gat', nameMr: 'सावित्रीबाई कृषी बचत गट', village: 'Paud',
+      nameEn: 'Savitribai Krishi Bachat Gat', nameMr: 'सावित्रीबाई कृषी बचत गट', address: 'Near Grampanchayat, Paud', village: 'Paud',
       formationDate: '2024-06-12', meetingDay: '15th of every month', monthlySavingsAmountPaise: toPaise(600),
-      defaultLoanInterestRate: 11, bankName: 'Pune District Central Co-op Bank', bankAccountNumber: '002410089451',
+      defaultLoanInterestRate: 11, bankName: 'Pune District Central Co-op Bank', bankBranch: 'Paud, Mulshi', bankAccountNumber: '002410089451',
       ifscCode: 'PDCC0000024', status: 'active' as const, createdAt: '2024-06-12', updatedAt: '2026-11-01',
     },
     {
       id: 'shg_sah_4', organizationId: 'org_sahyadri', clusterId: 'clu_sah_2', code: 'SHG-202',
-      nameEn: 'Unnati Mahila Udyog Gat', nameMr: 'उन्नती महिला उद्योग गट', village: 'Pirangut',
+      nameEn: 'Unnati Mahila Udyog Gat', nameMr: 'उन्नती महिला उद्योग गट', address: 'MIDC Cross Road, Pirangut', village: 'Pirangut',
       formationDate: '2024-07-05', meetingDay: '20th of every month', monthlySavingsAmountPaise: toPaise(500),
-      defaultLoanInterestRate: 12, bankName: 'Bank of Baroda', bankAccountNumber: '124501000945',
+      defaultLoanInterestRate: 12, bankName: 'Bank of Baroda', bankBranch: 'Pirangut, Pune', bankAccountNumber: '124501000945',
       ifscCode: 'BARB0PIRANG', status: 'active' as const, createdAt: '2024-07-05', updatedAt: '2026-11-01',
     },
     {
       id: 'shg_vid_1', organizationId: 'org_vidarbha', clusterId: 'clu_vid_1', code: 'VID-01',
-      nameEn: 'Krantijyoti Mahila Gat', nameMr: 'क्रांतीज्योती महिला गट', village: 'Butibori',
+      nameEn: 'Krantijyoti Mahila Gat', nameMr: 'क्रांतीज्योती महिला गट', address: 'Main Bazaar Road, Butibori', village: 'Butibori',
       formationDate: '2024-09-01', meetingDay: '7th of every month', monthlySavingsAmountPaise: toPaise(300),
-      defaultLoanInterestRate: 10, bankName: 'Vidarbha Konkan Gramin Bank', bankAccountNumber: '77410098412',
+      defaultLoanInterestRate: 10, bankName: 'Vidarbha Konkan Gramin Bank', bankBranch: 'Butibori', bankAccountNumber: '77410098412',
       ifscCode: 'VKGB0000771', status: 'active' as const, createdAt: '2024-09-01', updatedAt: '2026-11-01',
     },
     {
       id: 'shg_vid_2', organizationId: 'org_vidarbha', clusterId: 'clu_vid_1', code: 'VID-02',
-      nameEn: 'Navjeevan Bachat Gat', nameMr: 'नवजीवन बचत गट', village: 'Wanadongri',
+      nameEn: 'Navjeevan Bachat Gat', nameMr: 'नवजीवन बचत गट', address: 'Ward 2, Wanadongri', village: 'Wanadongri',
       formationDate: '2024-10-10', meetingDay: '12th of every month', monthlySavingsAmountPaise: toPaise(300),
-      defaultLoanInterestRate: 10, bankName: 'State Bank of India', bankAccountNumber: '40129874512',
+      defaultLoanInterestRate: 10, bankName: 'State Bank of India', bankBranch: 'Hingna, Nagpur', bankAccountNumber: '40129874512',
       ifscCode: 'SBIN0006312', status: 'active' as const, createdAt: '2024-10-10', updatedAt: '2026-11-01',
+    },
+    {
+      id: 'shg_kon_1', organizationId: 'org_konkan', clusterId: 'clu_kon_1', code: 'KON-01',
+      nameEn: 'Sindhudurg Sagar Bachat Gat', nameMr: 'सिंधुदुर्ग सागर बचत गट', address: 'Kudal Market Road', village: 'Kudal',
+      formationDate: '2025-02-01', meetingDay: '15th of every month', monthlySavingsAmountPaise: toPaise(400),
+      defaultLoanInterestRate: 12, bankName: 'Bank of India', bankBranch: 'Kudal', bankAccountNumber: '123400998877',
+      ifscCode: 'BKID0001401', status: 'active' as const, createdAt: '2025-02-01', updatedAt: '2026-11-01',
     },
   ];
 
-  // Members (16 in Org A + 6 in Org B)
+  // Members (32 in Org A with 20 members in shg_sah_1 + 6 in Org B)
   const sahMemberSpecs: [string, string, string, string, string, string, Member['roleInShg'], string][] = [
     ['mbr_sah_1', 'clu_sah_1', 'shg_sah_1', 'M-101-01', 'Pooja Bhosale', 'पूजा भोसले', 'member', 'Kharadi, Pune'],
     ['mbr_sah_2', 'clu_sah_1', 'shg_sah_1', 'M-101-02', 'Sunita Jadhav', 'सुनिता जाधव', 'president', 'Kharadi, Pune'],
     ['mbr_sah_3', 'clu_sah_1', 'shg_sah_1', 'M-101-03', 'Archana Kadam', 'अर्चना कदम', 'secretary', 'Kharadi, Pune'],
     ['mbr_sah_4', 'clu_sah_1', 'shg_sah_1', 'M-101-04', 'Rekha Chavan', 'रेखा चव्हाण', 'treasurer', 'Kharadi, Pune'],
+    ['mbr_sah_17', 'clu_sah_1', 'shg_sah_1', 'M-101-05', 'Kavita More', 'कविता मोरे', 'member', 'Kharadi, Pune'],
+    ['mbr_sah_18', 'clu_sah_1', 'shg_sah_1', 'M-101-06', 'Meena Shirke', 'मीना शिर्के', 'member', 'Kharadi, Pune'],
+    ['mbr_sah_19', 'clu_sah_1', 'shg_sah_1', 'M-101-07', 'Savita Patil', 'सविता पाटील', 'member', 'Kharadi, Pune'],
+    ['mbr_sah_20', 'clu_sah_1', 'shg_sah_1', 'M-101-08', 'Vandana Deshpande', 'वंदना देशपांडे', 'member', 'Kharadi, Pune'],
+    ['mbr_sah_21', 'clu_sah_1', 'shg_sah_1', 'M-101-09', 'Surekha Kulkarni', 'सुरेखा कुलकर्णी', 'member', 'Kharadi, Pune'],
+    ['mbr_sah_22', 'clu_sah_1', 'shg_sah_1', 'M-101-10', 'Manisha Gokhale', 'मनीषा गोखले', 'member', 'Kharadi, Pune'],
+    ['mbr_sah_23', 'clu_sah_1', 'shg_sah_1', 'M-101-11', 'Anita Pawar', 'अनिता पवार', 'member', 'Kharadi, Pune'],
+    ['mbr_sah_24', 'clu_sah_1', 'shg_sah_1', 'M-101-12', 'Sangita Shinde', 'संगीता शिंदे', 'member', 'Kharadi, Pune'],
+    ['mbr_sah_25', 'clu_sah_1', 'shg_sah_1', 'M-101-13', 'Pratibha Sathe', 'प्रतिभा साठे', 'member', 'Kharadi, Pune'],
+    ['mbr_sah_26', 'clu_sah_1', 'shg_sah_1', 'M-101-14', 'Swati Joshi', 'स्वाती जोशी', 'member', 'Kharadi, Pune'],
+    ['mbr_sah_27', 'clu_sah_1', 'shg_sah_1', 'M-101-15', 'Rupali Phadke', 'रुपाली फडके', 'member', 'Kharadi, Pune'],
+    ['mbr_sah_28', 'clu_sah_1', 'shg_sah_1', 'M-101-16', 'Nirmala Lonkar', 'निर्मला लोणकर', 'member', 'Kharadi, Pune'],
+    ['mbr_sah_29', 'clu_sah_1', 'shg_sah_1', 'M-101-17', 'Shobha Tambe', 'शोभा तांबे', 'member', 'Kharadi, Pune'],
+    ['mbr_sah_30', 'clu_sah_1', 'shg_sah_1', 'M-101-18', 'Komal Waghmare', 'कोमल वाघमारे', 'member', 'Kharadi, Pune'],
+    ['mbr_sah_31', 'clu_sah_1', 'shg_sah_1', 'M-101-19', 'Jayashri Shelke', 'जयश्री शेळके', 'member', 'Kharadi, Pune'],
+    ['mbr_sah_32', 'clu_sah_1', 'shg_sah_1', 'M-101-20', 'Varsha Tupe', 'वर्षा तुपे', 'member', 'Kharadi, Pune'],
     ['mbr_sah_5', 'clu_sah_1', 'shg_sah_2', 'M-102-01', 'MangalaGaikwad', 'मंगला गायकवाड', 'president', 'Wagholi, Pune'],
     ['mbr_sah_6', 'clu_sah_1', 'shg_sah_2', 'M-102-02', 'Sujata Sawant', 'सुजाता सावंत', 'secretary', 'Wagholi, Pune'],
     ['mbr_sah_7', 'clu_sah_1', 'shg_sah_2', 'M-102-03', 'Nanda Jagtap', 'नंदा जगताप', 'treasurer', 'Wagholi, Pune'],
@@ -707,6 +1006,9 @@ export function createSeedDatabase(): DatabaseState {
       joinDate: '2024-04-15',
       portalAccessEnabled: idx < 4,
       openingSavingsPaise: toPaise(4500),
+      validated: true,
+      validatedAt: '2024-04-20',
+      validatedByName: 'Anjali Deshmukh',
       status: 'active' as const,
       createdAt: '2024-04-15',
       updatedAt: '2026-11-01',
@@ -743,14 +1045,48 @@ export function createSeedDatabase(): DatabaseState {
         updatedAt: '2026-11-01',
       })
     ),
+    {
+      id: 'mbr_kon_1', organizationId: 'org_konkan', clusterId: 'clu_kon_1', shgId: 'shg_kon_1', memberCode: 'KON-01-M01',
+      fullNameEn: 'Shraddha Sawant', fullNameMr: 'श्रद्धा सावंत', guardianName: 'Ramesh Sawant', gender: 'female' as const, dateOfBirth: '1986-04-12', mobile: '9422051122', address: 'Kudal, Sindhudurg',
+      aadhaarMasked: 'XXXX-XXXX-8812', roleInShg: 'president' as const, joinDate: '2025-02-01', portalAccessEnabled: true, openingSavingsPaise: toPaise(3000),
+      status: 'active' as const, createdAt: '2025-02-01', updatedAt: '2026-11-01',
+    },
+    {
+      id: 'mbr_kon_2', organizationId: 'org_konkan', clusterId: 'clu_kon_1', shgId: 'shg_kon_1', memberCode: 'KON-01-M02',
+      fullNameEn: 'Vaishali Rane', fullNameMr: 'वैशाली राणे', guardianName: 'Prakash Rane', gender: 'female' as const, dateOfBirth: '1989-08-20', mobile: '9422051123', address: 'Malvan, Sindhudurg',
+      aadhaarMasked: 'XXXX-XXXX-8819', roleInShg: 'member' as const, joinDate: '2025-02-10', portalAccessEnabled: true, openingSavingsPaise: toPaise(2500),
+      status: 'active' as const, createdAt: '2025-02-10', updatedAt: '2026-11-01',
+    },
   ];
 
-  // Generate April–December monthly savings entries for Org A (and Sep–Dec for Org B)
+  // Generate FY 2025-26 previous year savings + April–December FY 2026-27 monthly savings
   const savingsEntries: SavingsEntry[] = [];
+  const fyMonthsPrev = [4, 5, 6, 7, 8, 9, 10, 11, 12, 1, 2, 3];
+  for (const m of members.filter((x) => x.organizationId === 'org_sahyadri' && x.shgId === 'shg_sah_1')) {
+    for (const mo of fyMonthsPrev) {
+      const yr = mo >= 4 ? '2025' : '2026';
+      savingsEntries.push({
+        id: `sav25_${m.id}_${mo}`,
+        organizationId: m.organizationId,
+        clusterId: m.clusterId,
+        shgId: m.shgId,
+        memberId: m.id,
+        financialYear: '2025-26',
+        month: mo,
+        entryType: 'monthly_deposit',
+        amountPaise: toPaise(500),
+        paymentMode: 'cash',
+        entryDate: `${yr}-${String(mo).padStart(2, '0')}-05`,
+        status: 'posted',
+        notes: 'FY 2025-26 Monthly Savings',
+      });
+    }
+  }
   const fyMonths2026 = [4, 5, 6, 7, 8, 9, 10, 11, 12];
   for (const m of members.filter((x) => x.organizationId === 'org_sahyadri')) {
     const amt = m.shgId === 'shg_sah_3' ? toPaise(600) : toPaise(500);
     for (const mo of fyMonths2026) {
+      if (mo === 12 && (m.id === 'mbr_sah_29' || m.id === 'mbr_sah_32')) continue;
       savingsEntries.push({
         id: `sav_${m.id}_${mo}`,
         organizationId: m.organizationId,
@@ -763,7 +1099,7 @@ export function createSeedDatabase(): DatabaseState {
         amountPaise: amt,
         paymentMode: mo % 3 === 0 ? 'upi' : 'cash',
         entryDate: `2026-${String(mo).padStart(2, '0')}-05`,
-        status: 'posted',
+        status: mo === 12 && m.id === 'mbr_sah_30' ? 'pending_approval' : 'posted',
         notes: `FY 2026-27 Monthly Savings`,
       });
     }
@@ -945,12 +1281,17 @@ export function createSeedDatabase(): DatabaseState {
     makeBalancedTx({ id: 'tx_sah_06', orgId: 'org_sahyadri', clusterId: 'clu_sah_2', shgId: 'shg_sah_3', memberId: 'mbr_sah_9', voucherNumber: 'VCH-2607-028', date: '2026-07-08', type: 'loan_disbursement', mode: 'bank', amountPaise: toPaise(35000), debitCode: '1004', creditCode: '1002', narration: 'Loan LN-2026-003 disbursed to Asha Kale (Agri Inputs)' }),
     // Loan Principal Repayments & Interest Income
     makeBalancedTx({ id: 'tx_sah_07', orgId: 'org_sahyadri', clusterId: 'clu_sah_1', shgId: 'shg_sah_1', memberId: 'mbr_sah_1', voucherNumber: 'VCH-2610-031', date: '2026-10-10', type: 'loan_repayment', mode: 'upi', amountPaise: toPaise(32300), debitCode: '1002', creditCode: '1004', narration: 'Member Loan Principal Recoveries (Apr–Nov)' }),
-    makeBalancedTx({ id: 'tx_sah_08', orgId: 'org_sahyadri', clusterId: 'clu_sah_1', voucherNumber: 'VCH-2611-048', date: '2026-11-25', type: 'interest_income', mode: 'bank', amountPaise: toPaise(14200), debitCode: '1002', creditCode: '4001', narration: 'Loan & FD Interest Income Credited' }),
+    makeBalancedTx({ id: 'tx_sah_08', orgId: 'org_sahyadri', clusterId: 'clu_sah_1', shgId: 'shg_sah_1', voucherNumber: 'VCH-2611-048', date: '2026-11-25', type: 'interest_income', mode: 'bank', amountPaise: toPaise(14200), debitCode: '1002', creditCode: '4001', narration: 'Loan & FD Interest Income Credited' }),
     // Other Receipts & Grants
     makeBalancedTx({ id: 'tx_sah_09', orgId: 'org_sahyadri', voucherNumber: 'VCH-2608-033', date: '2026-08-12', type: 'other_receipt', mode: 'bank', amountPaise: toPaise(28000), debitCode: '1002', creditCode: '4002', narration: 'DRLM Grant, Admission Fees & Late Fines' }),
     // Expenses
-    makeBalancedTx({ id: 'tx_sah_10', orgId: 'org_sahyadri', clusterId: 'clu_sah_1', voucherNumber: 'VCH-2606-024', date: '2026-06-18', type: 'expense', mode: 'cash', amountPaise: toPaise(3200), debitCode: '5001', creditCode: '1001', narration: 'Bilingual passbooks and meeting registers' }),
+    makeBalancedTx({ id: 'tx_sah_10', orgId: 'org_sahyadri', clusterId: 'clu_sah_1', shgId: 'shg_sah_1', voucherNumber: 'VCH-2606-024', date: '2026-06-18', type: 'expense', mode: 'cash', amountPaise: toPaise(3200), debitCode: '5001', creditCode: '1001', narration: 'Bilingual passbooks and meeting registers' }),
     makeBalancedTx({ id: 'tx_sah_11', orgId: 'org_sahyadri', voucherNumber: 'VCH-2609-037', date: '2026-09-22', type: 'expense', mode: 'bank', amountPaise: toPaise(8500), debitCode: '5001', creditCode: '1002', narration: 'Statutory audit fee FY 2025-26' }),
+    // Bank Savings Interest Received + Bank Loan Interest Paid + Bank Loan Principal Repayment + Dividend
+    makeBalancedTx({ id: 'tx_sah_12', orgId: 'org_sahyadri', clusterId: 'clu_sah_1', shgId: 'shg_sah_1', voucherNumber: 'VCH-2609-040', date: '2026-09-30', type: 'interest_income', mode: 'bank', amountPaise: toPaise(3600), debitCode: '1002', creditCode: '4003', narration: 'Bank savings account quarterly interest credited' }),
+    makeBalancedTx({ id: 'tx_sah_13', orgId: 'org_sahyadri', clusterId: 'clu_sah_1', shgId: 'shg_sah_1', voucherNumber: 'VCH-2610-042', date: '2026-10-25', type: 'expense', mode: 'bank', amountPaise: toPaise(4800), debitCode: '5002', creditCode: '1002', narration: 'Bank linkage loan interest paid to Bank of Maharashtra' }),
+    makeBalancedTx({ id: 'tx_sah_14', orgId: 'org_sahyadri', clusterId: 'clu_sah_1', shgId: 'shg_sah_1', voucherNumber: 'VCH-2610-043', date: '2026-10-25', type: 'external_loan_repayment', mode: 'bank', amountPaise: toPaise(15000), debitCode: '2002', creditCode: '1002', narration: 'Bank linkage loan principal installment repaid' }),
+    makeBalancedTx({ id: 'tx_sah_15', orgId: 'org_sahyadri', clusterId: 'clu_sah_1', shgId: 'shg_sah_1', voucherNumber: 'VCH-2604-008', date: '2026-04-25', type: 'dividend_payout', mode: 'bank', amountPaise: toPaise(10800), debitCode: '3001', creditCode: '1002', narration: 'FY 2025-26 Member Dividend payout (Pragati Bachat Gat)' }),
     // Pending Maker-Checker Voucher (created by Accountant Sneha Kulkarni — she CANNOT self-approve!)
     makeBalancedTx({ id: 'tx_sah_pending_1', orgId: 'org_sahyadri', clusterId: 'clu_sah_2', voucherNumber: 'VCH-2612-052', date: '2026-12-22', type: 'expense', mode: 'bank', amountPaise: toPaise(6000), debitCode: '5001', creditCode: '1002', narration: 'Training workshop payment — awaiting checker approval', status: 'pending_approval', createdByUserId: 'usr_acct_a', createdByName: 'Sneha Kulkarni' }),
 
@@ -961,6 +1302,11 @@ export function createSeedDatabase(): DatabaseState {
     makeBalancedTx({ id: 'tx_vid_02', orgId: 'org_vidarbha', clusterId: 'clu_vid_1', shgId: 'shg_vid_1', voucherNumber: 'VV-2611-009', date: '2026-11-05', type: 'loan_repayment', mode: 'cash', amountPaise: toPaise(6000), debitCode: '1001', creditCode: '1004', narration: 'Loan principal recovery', createdByUserId: 'usr_orgadmin_b', createdByName: 'Rajeshwari Patil', approvedByUserId: 'usr_orgadmin_b', approvedByName: 'Rajeshwari Patil' }),
     makeBalancedTx({ id: 'tx_vid_03', orgId: 'org_vidarbha', clusterId: 'clu_vid_1', voucherNumber: 'VV-2611-010', date: '2026-11-05', type: 'interest_income', mode: 'cash', amountPaise: toPaise(1850), debitCode: '1001', creditCode: '4001', narration: 'Interest income received', createdByUserId: 'usr_orgadmin_b', createdByName: 'Rajeshwari Patil', approvedByUserId: 'usr_orgadmin_b', approvedByName: 'Rajeshwari Patil' }),
     makeBalancedTx({ id: 'tx_vid_04', orgId: 'org_vidarbha', clusterId: 'clu_vid_1', voucherNumber: 'VV-2610-008', date: '2026-10-14', type: 'expense', mode: 'cash', amountPaise: toPaise(1800), debitCode: '5001', creditCode: '1001', narration: 'Quarterly meeting expenses', createdByUserId: 'usr_orgadmin_b', createdByName: 'Rajeshwari Patil', approvedByUserId: 'usr_orgadmin_b', approvedByName: 'Rajeshwari Patil' }),
+    // Navjeevan Bachat Gat (shg_vid_2) Net Loss demo: Bank Loan Interest + Operating Expenses > Income
+    makeBalancedTx({ id: 'tx_vid_05', orgId: 'org_vidarbha', clusterId: 'clu_vid_1', shgId: 'shg_vid_2', voucherNumber: 'VV-2609-011', date: '2026-09-12', type: 'savings_deposit', mode: 'bank', amountPaise: toPaise(10800), debitCode: '1002', creditCode: '2001', narration: 'Navjeevan Gat member savings deposited', createdByUserId: 'usr_orgadmin_b', createdByName: 'Rajeshwari Patil', approvedByUserId: 'usr_orgadmin_b', approvedByName: 'Rajeshwari Patil' }),
+    makeBalancedTx({ id: 'tx_vid_06', orgId: 'org_vidarbha', clusterId: 'clu_vid_1', shgId: 'shg_vid_2', voucherNumber: 'VV-2610-012', date: '2026-10-20', type: 'interest_income', mode: 'bank', amountPaise: toPaise(1100), debitCode: '1002', creditCode: '4003', narration: 'Bank savings interest credited to Navjeevan Gat', createdByUserId: 'usr_orgadmin_b', createdByName: 'Rajeshwari Patil', approvedByUserId: 'usr_orgadmin_b', approvedByName: 'Rajeshwari Patil' }),
+    makeBalancedTx({ id: 'tx_vid_07', orgId: 'org_vidarbha', clusterId: 'clu_vid_1', shgId: 'shg_vid_2', voucherNumber: 'VV-2611-013', date: '2026-11-18', type: 'expense', mode: 'bank', amountPaise: toPaise(3200), debitCode: '5002', creditCode: '1002', narration: 'Bank loan interest paid by Navjeevan Gat', createdByUserId: 'usr_orgadmin_b', createdByName: 'Rajeshwari Patil', approvedByUserId: 'usr_orgadmin_b', approvedByName: 'Rajeshwari Patil' }),
+    makeBalancedTx({ id: 'tx_vid_08', orgId: 'org_vidarbha', clusterId: 'clu_vid_1', shgId: 'shg_vid_2', voucherNumber: 'VV-2611-014', date: '2026-11-22', type: 'expense', mode: 'cash', amountPaise: toPaise(2400), debitCode: '5001', creditCode: '1001', narration: 'Training & stationery expenses for Navjeevan Gat', createdByUserId: 'usr_orgadmin_b', createdByName: 'Rajeshwari Patil', approvedByUserId: 'usr_orgadmin_b', approvedByName: 'Rajeshwari Patil' }),
   ];
 
   // Workflows
@@ -1064,6 +1410,60 @@ export function createSeedDatabase(): DatabaseState {
     },
   ];
 
+  const bazar = createBazarSeedSlice();
+  const bazarTransactions: FinancialTransaction[] = [];
+  for (const pb of bazar.purchaseBills) {
+    if (pb.approvalStatus === 'approved' && pb.accountingPosted) {
+      const settings = getBazarSettingsForOrg(bazar, pb.organizationId);
+      const v = buildBazarPurchaseVoucher({
+        organizationId: pb.organizationId,
+        clusterId: pb.clusterId,
+        shgId: pb.shgId,
+        bill: pb,
+        settings,
+        existingTransactions: [...transactions, ...bazarTransactions],
+        actorUserId: pb.createdByUserId,
+        actorName: pb.approvedByName || pb.createdByName,
+      });
+      if (v) bazarTransactions.push(v);
+    }
+  }
+  for (const inv of bazar.salesInvoices) {
+    if (inv.finalized) {
+      const settings = getBazarSettingsForOrg(bazar, inv.organizationId);
+      const v = buildBazarSalesVoucher({
+        organizationId: inv.organizationId,
+        invoice: inv,
+        settings,
+        existingTransactions: [...transactions, ...bazarTransactions],
+        actorUserId: inv.createdByUserId,
+        actorName: inv.sellerName,
+      });
+      if (v) bazarTransactions.push(v);
+    }
+  }
+  for (const pay of bazar.payments) {
+    const linkedInvoice = pay.salesInvoiceId ? bazar.salesInvoices.find((i) => i.id === pay.salesInvoiceId) : undefined;
+    const shouldPostPayment =
+      pay.approvalStatus === 'approved' &&
+      (pay.direction === 'supplier_payment' ||
+        pay.direction === 'customer_refund' ||
+        (pay.direction === 'customer_receipt' && linkedInvoice?.paymentMode === 'credit'));
+    if (shouldPostPayment) {
+      const settings = getBazarSettingsForOrg(bazar, pay.organizationId);
+      const v = buildBazarPaymentVoucher({
+        organizationId: pay.organizationId,
+        payment: pay,
+        settings,
+        existingTransactions: [...transactions, ...bazarTransactions],
+        actorUserId: pay.createdByUserId,
+        actorName: pay.createdByName,
+      });
+      if (v) bazarTransactions.push(v);
+    }
+  }
+  transactions.push(...bazarTransactions);
+
   return {
     schemaVersion: 2,
     platformSettings: {
@@ -1080,12 +1480,14 @@ export function createSeedDatabase(): DatabaseState {
         workflows: true,
         dividends: true,
         fixedDeposits: true,
+        bazar: true,
       },
     },
     subscriptionPlans: plans,
     organizationSubscriptions: [
       { id: 'sub_1', organizationId: 'org_sahyadri', planId: 'standard', status: 'active', startedAt: '2026-04-01', renewsAt: '2027-03-31', demoMode: true },
       { id: 'sub_2', organizationId: 'org_vidarbha', planId: 'basic', status: 'active', startedAt: '2026-04-01', renewsAt: '2027-03-31', demoMode: true },
+      { id: 'sub_3', organizationId: 'org_konkan', planId: 'standard', status: 'active', startedAt: '2025-01-10', renewsAt: '2027-03-31', demoMode: true },
     ],
     organizations,
     organizationApplications,
@@ -1095,7 +1497,14 @@ export function createSeedDatabase(): DatabaseState {
     roles: createDefaultRoles(),
     users,
     memberships,
-    accountHeads: [...makeAccountHeads('org_sahyadri'), ...makeAccountHeads('org_vidarbha')],
+    accountHeads: [...makeAccountHeads('org_sahyadri'), ...makeAccountHeads('org_vidarbha'), ...makeAccountHeads('org_konkan')],
+    financialPeriods: [
+      { id: 'fp_sah_2526', organizationId: 'org_sahyadri', code: '2025-26', nameEn: 'FY 2025-26 (Apr 2025 – Mar 2026)', nameMr: 'आर्थिक वर्ष २०२५-२६', startDate: '2025-04-01', endDate: '2026-03-31', status: 'closed', closedAt: '2026-04-05T10:00:00.000Z', closedByName: 'Anjali Deshmukh' },
+      { id: 'fp_sah_2627', organizationId: 'org_sahyadri', code: '2026-27', nameEn: 'FY 2026-27 (Apr 2026 – Mar 2027)', nameMr: 'आर्थिक वर्ष २०२६-२७', startDate: '2026-04-01', endDate: '2027-03-31', status: 'open' },
+      { id: 'fp_vid_2526', organizationId: 'org_vidarbha', code: '2025-26', nameEn: 'FY 2025-26 (Apr 2025 – Mar 2026)', nameMr: 'आर्थिक वर्ष २०२५-२६', startDate: '2025-04-01', endDate: '2026-03-31', status: 'closed', closedAt: '2026-04-05T10:00:00.000Z', closedByName: 'Rajeshwari Patil' },
+      { id: 'fp_vid_2627', organizationId: 'org_vidarbha', code: '2026-27', nameEn: 'FY 2026-27 (Apr 2026 – Mar 2027)', nameMr: 'आर्थिक वर्ष २०२६-२७', startDate: '2026-04-01', endDate: '2027-03-31', status: 'open' },
+      { id: 'fp_kon_2627', organizationId: 'org_konkan', code: '2026-27', nameEn: 'FY 2026-27 (Apr 2026 – Mar 2027)', nameMr: 'आर्थिक वर्ष २०२६-२७', startDate: '2026-04-01', endDate: '2027-03-31', status: 'open' },
+    ],
     transactions,
     savingsEntries,
     loans,
@@ -1127,5 +1536,6 @@ export function createSeedDatabase(): DatabaseState {
       { id: 'ntf_2', organizationId: 'org_sahyadri', targetMemberId: 'mbr_sah_1', titleEn: 'Loan EMI Reminder', titleMr: 'कर्ज हप्ता स्मरणपत्र', messageEn: 'Next EMI for LN-2026-001 is due on 10 Jan 2027.', messageMr: 'LN-2026-001 चा पुढील हप्ता १० जानेवारी २०२७ रोजी देय आहे.', read: false, createdAt: '2026-12-24T08:00:00.000Z' },
       { id: 'ntf_3', organizationId: null, titleEn: 'New Organization Application', titleMr: 'नवीन संस्था नोंदणी अर्ज', messageEn: 'Konkan Krishi Mahila Federation (ORG-APP-2026-1042) is waiting for review.', messageMr: 'कोकण कृषी महिला महासंघ (ORG-APP-2026-1042) तपासणीसाठी प्रलंबित आहे.', read: false, createdAt: '2026-12-24T09:15:00.000Z' },
     ],
+    bazar,
   };
 }
