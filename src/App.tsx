@@ -1,4 +1,4 @@
-import React from 'react';
+import Reactfrom 'react';
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { AppProvider, useApp } from './services/appContext';
 import { ToastContainer } from './components/ui';
@@ -126,7 +126,7 @@ const AppRoutes: React.FC = () => (
 export function App() {
   return (
     <AppProvider>
-      <BrowserRouter>
+      <BrowserRouter basename={import.meta.env.BASE_URL}>
         <AppRoutes />
         <ToastContainer />
       </BrowserRouter>
