@@ -31,7 +31,7 @@ export const BazarLoginPage: React.FC = () => {
   const navigate = useNavigate();
   const { db, loginWithCredentials, loginAsUser, language } = useApp();
 
-  const [email, setEmail] = useState('anjali@sahyadri.demo');
+  const [email, setEmail] = useState('bazar@sahyadribachat.demo');
   const [password, setPassword] = useState('demo123');
   const [error, setError] = useState('');
 
