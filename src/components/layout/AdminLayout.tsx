@@ -123,6 +123,7 @@ export const AdminLayout: React.FC = () => {
         {
           titleKey: 'nav.groupReports',
           items: [
+            { to: '/app/reports/formats', labelKey: 'nav.reportsFormats', icon: <FileSpreadsheet className="w-4 h-4" /> },
             { to: '/app/reports', labelKey: 'nav.reports', icon: <FileSpreadsheet className="w-4 h-4" />, end: true },
             { to: '/app/reports/directory', labelKey: 'nav.reportsDirectory', icon: <FileSpreadsheet className="w-4 h-4" /> },
             { to: '/app/approvals', labelKey: 'nav.approvals', icon: <CheckSquare className="w-4 h-4" />, badgeCount: pendingApprovalsCount },

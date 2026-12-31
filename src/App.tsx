@@ -129,6 +129,7 @@ const AppRoutes: React.FC = () => (
       <Route path="expenses" element={<ExpensesReceiptsPage />} />
       <Route path="dividends" element={<DividendsPage />} />
       <Route path="reports" element={<ReportsPage />} />
+      <Route path="reports/formats" element={<ReportsPage defaultTab="formats" />} />
       <Route path="reports/directory" element={<ReportsPage defaultTab="directory" />} />
       <Route path="approvals" element={<ApprovalsPage />} />
       <Route path="users-roles" element={<UsersRolesPage />} />

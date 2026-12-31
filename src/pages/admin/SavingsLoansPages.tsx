@@ -889,7 +889,17 @@ export const LoansPage: React.FC<{ defaultTab?: string }> = ({ defaultTab = 'cha
     );
     const interestPaidPaise = mLoans.reduce((a, l) => a + l.totalInterestPaidPaise, 0);
     const interestBalancePaise = Math.max(0, interestPayablePaise - interestPaidPaise);
-    const totalPaidPaise = principalPaidPaise + interestPaidPaise;
+    const loanIds = new Set(mLoans.map((l) => l.id));
+    const mRepays = repayments.filter((rp) => loanIds.has(rp.loanId));
+    const penaltyPaise = mRepays.reduce((a, rp) => a + (rp.penaltyPaise || 0), 0);
+    const totalPaidPaise = principalPaidPaise + interestPaidPaise + penaltyPaise;
+    const payMode = Array.from(new Set(mRepays.map((rp) => rp.paymentMode.toUpperCase()))).join('/') || '-';
+    const latestLoan = mLoans[mLoans.length - 1];
+    const rateOfInterestLabel = latestLoan
+      ? latestLoan.interestRatePeriod === 'monthly'
+        ? `${latestLoan.interestRateAnnual}% / Month`
+        : `${Number((latestLoan.interestRateAnnual / 12).toFixed(2))}% / Mo`
+      : '-';
 
     return {
       srNo: idx + 1,
@@ -903,7 +913,10 @@ export const LoansPage: React.FC<{ defaultTab?: string }> = ({ defaultTab = 'cha
       interestPayablePaise,
       interestPaidPaise,
       interestBalancePaise,
+      penaltyPaise,
       totalPaidPaise,
+      payMode,
+      rateOfInterestLabel,
     };
   });
 
@@ -915,6 +928,7 @@ export const LoansPage: React.FC<{ defaultTab?: string }> = ({ defaultTab = 'cha
     intPayable: chartRows.reduce((a, r) => a + r.interestPayablePaise, 0),
     intPaid: chartRows.reduce((a, r) => a + r.interestPaidPaise, 0),
     intBal: chartRows.reduce((a, r) => a + r.interestBalancePaise, 0),
+    penalty: chartRows.reduce((a, r) => a + r.penaltyPaise, 0),
     totalPaid: chartRows.reduce((a, r) => a + r.totalPaidPaise, 0),
   };
 
@@ -1230,6 +1244,7 @@ export const LoansPage: React.FC<{ defaultTab?: string }> = ({ defaultTab = 'cha
   const chartHeaders = [
     'Sr. No.',
     'Member Name',
+    'Member ID',
     'Current Saving Amount',
     'Loan Amount',
     'Principal Paid Amount',
@@ -1237,11 +1252,15 @@ export const LoansPage: React.FC<{ defaultTab?: string }> = ({ defaultTab = 'cha
     'Interest Payable Amount',
     'Interest Paid Amount',
     'Interest Balance Amount',
+    'Penalty Amt.',
     'Total Paid Amount',
+    'Pay Mode Cash / UPI',
+    'Rate of Int.',
   ];
   const chartExportRows = chartRows.map((r) => [
     r.srNo,
     language === 'mr' ? r.member.fullNameMr : r.member.fullNameEn,
+    r.member.memberCode,
     r.currentSavingPaise / 100,
     r.loanAmountPaise / 100,
     r.principalPaidPaise / 100,
@@ -1249,11 +1268,15 @@ export const LoansPage: React.FC<{ defaultTab?: string }> = ({ defaultTab = 'cha
     r.interestPayablePaise / 100,
     r.interestPaidPaise / 100,
     r.interestBalancePaise / 100,
+    r.penaltyPaise / 100,
     r.totalPaidPaise / 100,
+    r.payMode,
+    r.rateOfInterestLabel,
   ]);
   const chartFooter = [
     '',
     'TOTAL',
+    '',
     totals.saving / 100,
     totals.loan / 100,
     totals.principalPaid / 100,
@@ -1261,7 +1284,10 @@ export const LoansPage: React.FC<{ defaultTab?: string }> = ({ defaultTab = 'cha
     totals.intPayable / 100,
     totals.intPaid / 100,
     totals.intBal / 100,
+    totals.penalty / 100,
     totals.totalPaid / 100,
+    '',
+    '',
   ];
 
   const stmtMember = members.find((m) => m.id === (stmtMemberId || loanChartMembers[0]?.id || members[0]?.id));
@@ -1345,7 +1371,10 @@ export const LoansPage: React.FC<{ defaultTab?: string }> = ({ defaultTab = 'cha
                     <th className="px-2.5 py-2.5 border-r border-navy-700 text-right">Interest Payable</th>
                     <th className="px-2.5 py-2.5 border-r border-navy-700 text-right">Interest Paid</th>
                     <th className="px-2.5 py-2.5 border-r border-navy-700 text-right">Interest Balance</th>
-                    <th className="px-2.5 py-2.5 text-right">Total Paid</th>
+                    <th className="px-2.5 py-2.5 border-r border-navy-700 text-right">Penalty Amt.</th>
+                    <th className="px-2.5 py-2.5 border-r border-navy-700 text-right">Total Paid</th>
+                    <th className="px-2.5 py-2.5 border-r border-navy-700 text-center">Pay Mode</th>
+                    <th className="px-2.5 py-2.5 text-center">Rate of Int.</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-surface-border">
@@ -1368,7 +1397,10 @@ export const LoansPage: React.FC<{ defaultTab?: string }> = ({ defaultTab = 'cha
                         <td className="px-2.5 py-2 border-r border-surface-border text-right tabular-nums">{formatCurrency(r.interestPayablePaise, language)}</td>
                         <td className="px-2.5 py-2 border-r border-surface-border text-right tabular-nums text-emerald-700">{formatCurrency(r.interestPaidPaise, language)}</td>
                         <td className="px-2.5 py-2 border-r border-surface-border text-right tabular-nums text-rose-700">{formatCurrency(r.interestBalancePaise, language)}</td>
-                        <td className="px-2.5 py-2 text-right tabular-nums font-bold text-navy-900">{formatCurrency(r.totalPaidPaise, language)}</td>
+                        <td className="px-2.5 py-2 border-r border-surface-border text-right tabular-nums">{formatCurrency(r.penaltyPaise, language)}</td>
+                        <td className="px-2.5 py-2 border-r border-surface-border text-right tabular-nums font-bold text-navy-900">{formatCurrency(r.totalPaidPaise, language)}</td>
+                        <td className="px-2.5 py-2 border-r border-surface-border text-center">{r.payMode}</td>
+                        <td className="px-2.5 py-2 text-center whitespace-nowrap">{r.rateOfInterestLabel}</td>
                       </tr>
                     ))}
                   <tr className="bg-navy-100 font-bold text-navy-950 border-t-2 border-navy-800">
@@ -1380,7 +1412,9 @@ export const LoansPage: React.FC<{ defaultTab?: string }> = ({ defaultTab = 'cha
                     <td className="px-2.5 py-2.5 border-r border-navy-200 text-right tabular-nums">{formatCurrency(totals.intPayable, language)}</td>
                     <td className="px-2.5 py-2.5 border-r border-navy-200 text-right tabular-nums">{formatCurrency(totals.intPaid, language)}</td>
                     <td className="px-2.5 py-2.5 border-r border-navy-200 text-right tabular-nums">{formatCurrency(totals.intBal, language)}</td>
-                    <td className="px-2.5 py-2.5 text-right tabular-nums">{formatCurrency(totals.totalPaid, language)}</td>
+                    <td className="px-2.5 py-2.5 border-r border-navy-200 text-right tabular-nums">{formatCurrency(totals.penalty, language)}</td>
+                    <td className="px-2.5 py-2.5 border-r border-navy-200 text-right tabular-nums">{formatCurrency(totals.totalPaid, language)}</td>
+                    <td colSpan={2} className="px-2.5 py-2.5" />
                   </tr>
                 </tbody>
               </table>

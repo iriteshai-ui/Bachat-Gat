@@ -22,6 +22,7 @@ import {
   inputCls,
 } from '../../components/ui';
 import { DataTable } from '../../components/ui/DataTable';
+import { OfficialShgFormatsView } from '../../components/reports/OfficialShgFormatsView';
 import {
   computeAccountLedgerHistory,
   computeTrialBalance,
@@ -809,12 +810,41 @@ export const ReportsPage: React.FC<{ defaultTab?: string; defaultReport?: Report
         activeId={tab}
         onChange={setTab}
         tabs={[
+          { id: 'formats', label: language === 'mr' ? 'अधिकृत नमुने (Format 1–7)' : 'Official SHG Formats (1–7)' },
           { id: 'statements', label: language === 'mr' ? '३ प्रमुख आर्थिक पत्रके (Statements)' : 'SHG Financial Statements (R&P, P&L, Balance Sheet)' },
           { id: 'directory', label: language === 'mr' ? 'सर्व १६ अहवाल (A–P)' : 'All 16 Reports Hub (A–P)' },
           { id: 'trial', label: t('finance.trialBalance') },
           { id: 'builder', label: t('finance.customReportBuilder') },
         ]}
       />
+
+      {tab === 'formats' && (
+        <OfficialShgFormatsView
+          orgNameEn={currentOrg.nameEn}
+          orgNameMr={currentOrg.nameMr}
+          clusters={data.clusters}
+          shgs={data.shgs}
+          members={data.members}
+          savingsEntries={data.savings}
+          loans={data.loans}
+          repayments={data.repayments}
+          accounts={data.accounts}
+          transactions={data.txs}
+          selectedClusterId={filterClusterId}
+          selectedShgId={filterShgId}
+          selectedMemberId={filterMemberId}
+          onSelectShg={(id) => {
+            setFilterShgId(id);
+            setFilterMemberId('');
+          }}
+          onSelectMember={setFilterMemberId}
+          financialYear={financialYear}
+          fromDate={effectiveRange.fromDate}
+          toDate={effectiveRange.toDate}
+          language={language}
+          bilingual={bilingual}
+        />
+      )}
 
       {tab === 'statements' && (
         <div className="space-y-5">

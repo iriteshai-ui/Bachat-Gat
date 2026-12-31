@@ -96,6 +96,7 @@ const en = {
     expenses: 'Expenses & Receipts',
     dividends: 'Dividend Management',
     reports: 'Financial Statements',
+    reportsFormats: 'Official Formats (1–7)',
     reportsDirectory: 'Reports Hub (A–P)',
     approvals: 'Approval Workflows',
     usersRoles: 'Users & RBAC',

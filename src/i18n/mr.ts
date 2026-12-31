@@ -98,6 +98,7 @@ const mr: TranslationSchema = {
     expenses: 'खर्च व इतर जमा',
     dividends: 'लाभांश व्यवस्थापन',
     reports: 'आर्थिक पत्रके (R&P / P&L / BS)',
+    reportsFormats: 'अधिकृत नमुने (Format 1–7)',
     reportsDirectory: 'सर्व १६ अहवाल (A–P)',
     approvals: 'मंजुरी कार्यप्रवाह',
     usersRoles: 'वापरकर्ते व अधिकार (RBAC)',
