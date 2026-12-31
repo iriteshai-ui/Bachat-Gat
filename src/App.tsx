@@ -1,4 +1,4 @@
-import Reactfrom 'react';
+import React from 'react';
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { AppProvider, useApp } from './services/appContext';
 import { ToastContainer } from './components/ui';
