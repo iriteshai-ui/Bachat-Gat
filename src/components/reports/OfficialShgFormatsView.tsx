@@ -44,6 +44,10 @@ interface OfficialShgFormatsViewProps {
   toDate: string;
   language: 'en' | 'mr';
   bilingual: boolean;
+  /** Export permission for the viewer's role; defaults to allowed for
+   *  standalone use, ReportsPage always passes the real check. */
+  canExport?: boolean;
+  onExportDenied?: () => void;
 }
 
 const FORMAT_CATALOG: { id: OfficialFormatNumber; titleEn: string; titleMr: string; subtitle: string }[] = [
@@ -77,6 +81,8 @@ export const OfficialShgFormatsView: React.FC<OfficialShgFormatsViewProps> = ({
   toDate,
   language,
   bilingual,
+  canExport = true,
+  onExportDenied,
 }) => {
   const [activeFormat, setActiveFormat] = useState<OfficialFormatNumber>(1);
   const [printAll, setPrintAll] = useState(false);
@@ -249,6 +255,10 @@ export const OfficialShgFormatsView: React.FC<OfficialShgFormatsViewProps> = ({
   );
 
   const exportFormat = (fmt: OfficialFormatNumber, asExcel: boolean) => {
+    if (!canExport) {
+      onExportDenied?.();
+      return;
+    }
     const save = (fileBase: string, title: string, headers: string[], rows: (string | number)[][], footer?: (string | number)[]) => {
       if (asExcel) exportToExcel(`${fileBase}.xls`, title, headers, rows, footer);
       else exportToCsv(`${fileBase}.csv`, headers, rows);

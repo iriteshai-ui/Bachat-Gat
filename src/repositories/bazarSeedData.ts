@@ -318,7 +318,10 @@ export function createBazarSeedSlice(): BazarDatabaseSlice {
     },
   ];
 
-  // 20 Products (19 in Org Sahyadri + 1 in Org Vidarbha, plus 1 pending approval)
+  // 21 Products (20 in Org Sahyadri incl. 1 pending approval + 1 in Org Vidarbha)
+  // Reconciliation: openingStockQty is set so availableQty = opening + net stock
+  // movements (purchase/sale/scrap below) for every product. Storefront quantities
+  // and low-stock levels are unchanged from the original demo story.
   const productSpecs: [
     string, // id
     string, // orgId
@@ -345,25 +348,25 @@ export function createBazarSeedSlice(): BazarDatabaseSlice {
   ][] = [
     ['bp_1', 'org_sahyadri', 'bsel_2', 'ITM-101', 'SPC', 'bcat_1', 'Spices & Masala', 'Blended Masala', 'Kanda Lasun Masala', 'कांदा लसूण मसाला', 'Packet', '500g', 140, 10, 180, 210, 230, 5, 40, 75, 15, 'approved'],
     ['bp_2', 'org_sahyadri', 'bsel_2', 'ITM-102', 'SPC', 'bcat_1', 'Spices & Masala', 'Blended Masala', 'Traditional Goda Masala', 'पारंपारिक गोडा मसाला', 'Packet', '250g', 95, 5, 125, 145, 160, 5, 30, 58, 12, 'approved'],
-    ['bp_3', 'org_sahyadri', 'bsel_2', 'ITM-103', 'SPC', 'bcat_1', 'Spices & Masala', 'Turmeric & Chilli', 'Salem Haldi Powder', 'सालेम हळद पावडर', 'Kg', '1 Kg', 180, 12, 225, 260, 280, 5, 25, 42, 10, 'approved'],
-    ['bp_4', 'org_sahyadri', 'bsel_2', 'ITM-104', 'SPC', 'bcat_1', 'Spices & Masala', 'Turmeric & Chilli', 'Byadgi Mirchi Powder', 'ब्याडगी मिरची पावडर', 'Packet', '500g', 165, 10, 205, 240, 260, 5, 20, 8, 10, 'approved'],
-    ['bp_5', 'org_sahyadri', 'bsel_5', 'ITM-201', 'FOD', 'bcat_2', 'Papad, Pickles & Snacks', 'Papad & Kurdai', 'Udad Papad (Handmade)', 'हातवणी उडीद पापड', 'Packet', '500g', 110, 8, 145, 170, 190, 5, 50, 88, 20, 'approved'],
-    ['bp_6', 'org_sahyadri', 'bsel_5', 'ITM-202', 'FOD', 'bcat_2', 'Papad, Pickles & Snacks', 'Papad & Kurdai', 'Wheat Kurdai', 'गव्हाची कुरडई', 'Packet', '500g', 120, 10, 155, 185, 200, 5, 30, 44, 15, 'approved'],
-    ['bp_7', 'org_sahyadri', 'bsel_5', 'ITM-203', 'FOD', 'bcat_2', 'Papad, Pickles & Snacks', 'Papad & Kurdai', 'Nachni Papad', 'नाचणी पापड', 'Packet', '250g', 75, 5, 98, 115, 130, 5, 25, 36, 10, 'approved'],
-    ['bp_8', 'org_sahyadri', 'bsel_5', 'ITM-204', 'FOD', 'bcat_2', 'Papad, Pickles & Snacks', 'Pickles & Chutney', 'Homemade Mango Pickle', 'घरगुती आंब्याचे लोणचे', 'Box', '500g', 130, 12, 175, 210, 225, 12, 20, 28, 8, 'approved'],
-    ['bp_9', 'org_sahyadri', 'bsel_5', 'ITM-205', 'FOD', 'bcat_2', 'Papad, Pickles & Snacks', 'Pickles & Chutney', 'Jawsi (Flaxseed) Chutney', 'जवस चटणी', 'Packet', '200g', 55, 5, 75, 90, 100, 5, 35, 52, 15, 'approved'],
+    ['bp_3', 'org_sahyadri', 'bsel_2', 'ITM-103', 'SPC', 'bcat_1', 'Spices & Masala', 'Turmeric & Chilli', 'Salem Haldi Powder', 'सालेम हळद पावडर', 'Kg', '1 Kg', 180, 12, 225, 260, 280, 5, 42, 42, 10, 'approved'],
+    ['bp_4', 'org_sahyadri', 'bsel_2', 'ITM-104', 'SPC', 'bcat_1', 'Spices & Masala', 'Turmeric & Chilli', 'Byadgi Mirchi Powder', 'ब्याडगी मिरची पावडर', 'Packet', '500g', 165, 10, 205, 240, 260, 5, 8, 8, 10, 'approved'],
+    ['bp_5', 'org_sahyadri', 'bsel_5', 'ITM-201', 'FOD', 'bcat_2', 'Papad, Pickles & Snacks', 'Papad & Kurdai', 'Udad Papad (Handmade)', 'हातवणी उडीद पापड', 'Packet', '500g', 110, 8, 145, 170, 190, 5, 88, 88, 20, 'approved'],
+    ['bp_6', 'org_sahyadri', 'bsel_5', 'ITM-202', 'FOD', 'bcat_2', 'Papad, Pickles & Snacks', 'Papad & Kurdai', 'Wheat Kurdai', 'गव्हाची कुरडई', 'Packet', '500g', 120, 10, 155, 185, 200, 5, 44, 44, 15, 'approved'],
+    ['bp_7', 'org_sahyadri', 'bsel_5', 'ITM-203', 'FOD', 'bcat_2', 'Papad, Pickles & Snacks', 'Papad & Kurdai', 'Nachni Papad', 'नाचणी पापड', 'Packet', '250g', 75, 5, 98, 115, 130, 5, 36, 36, 10, 'approved'],
+    ['bp_8', 'org_sahyadri', 'bsel_5', 'ITM-204', 'FOD', 'bcat_2', 'Papad, Pickles & Snacks', 'Pickles & Chutney', 'Homemade Mango Pickle', 'घरगुती आंब्याचे लोणचे', 'Box', '500g', 130, 12, 175, 210, 225, 12, 28, 28, 8, 'approved'],
+    ['bp_9', 'org_sahyadri', 'bsel_5', 'ITM-205', 'FOD', 'bcat_2', 'Papad, Pickles & Snacks', 'Pickles & Chutney', 'Jawsi (Flaxseed) Chutney', 'जवस चटणी', 'Packet', '200g', 55, 5, 75, 90, 100, 5, 52, 52, 15, 'approved'],
     ['bp_10', 'org_sahyadri', 'bsel_4', 'ITM-301', 'GRN', 'bcat_3', 'Grains, Pulses & Millets', 'Organic Millets', 'Mulshi Indrayani Rice', 'मुळशी इंद्रायणी तांदूळ', 'Kg', '5 Kg', 340, 20, 410, 460, 490, 0, 40, 62, 15, 'approved'],
     ['bp_11', 'org_sahyadri', 'bsel_4', 'ITM-302', 'GRN', 'bcat_3', 'Grains, Pulses & Millets', 'Organic Millets', 'Organic Nachni (Ragi)', 'सेंद्रिय नाचणी', 'Kg', '1 Kg', 62, 4, 78, 92, 100, 0, 60, 95, 20, 'approved'],
-    ['bp_12', 'org_sahyadri', 'bsel_4', 'ITM-303', 'GRN', 'bcat_3', 'Grains, Pulses & Millets', 'Organic Millets', 'Jowar (Maldandi)', 'मालदांडी ज्वारी', 'Kg', '1 Kg', 48, 4, 62, 74, 80, 0, 50, 72, 20, 'approved'],
-    ['bp_13', 'org_sahyadri', 'bsel_4', 'ITM-304', 'GRN', 'bcat_3', 'Grains, Pulses & Millets', 'Unpolished Pulses', 'Unpolished Tur Dal', 'सेंद्रिय तूर डाळ', 'Kg', '1 Kg', 125, 8, 152, 175, 190, 0, 35, 9, 12, 'approved'],
-    ['bp_14', 'org_sahyadri', 'bsel_4', 'ITM-305', 'GRN', 'bcat_3', 'Grains, Pulses & Millets', 'Unpolished Pulses', 'Moog Dal (Desi)', 'देशी मूग डाळ', 'Kg', '1 Kg', 110, 7, 136, 158, 170, 0, 30, 45, 10, 'approved'],
+    ['bp_12', 'org_sahyadri', 'bsel_4', 'ITM-303', 'GRN', 'bcat_3', 'Grains, Pulses & Millets', 'Organic Millets', 'Jowar (Maldandi)', 'मालदांडी ज्वारी', 'Kg', '1 Kg', 48, 4, 62, 74, 80, 0, 72, 72, 20, 'approved'],
+    ['bp_13', 'org_sahyadri', 'bsel_4', 'ITM-304', 'GRN', 'bcat_3', 'Grains, Pulses & Millets', 'Unpolished Pulses', 'Unpolished Tur Dal', 'सेंद्रिय तूर डाळ', 'Kg', '1 Kg', 125, 8, 152, 175, 190, 0, 9, 9, 12, 'approved'],
+    ['bp_14', 'org_sahyadri', 'bsel_4', 'ITM-305', 'GRN', 'bcat_3', 'Grains, Pulses & Millets', 'Unpolished Pulses', 'Moog Dal (Desi)', 'देशी मूग डाळ', 'Kg', '1 Kg', 110, 7, 136, 158, 170, 0, 45, 45, 10, 'approved'],
     ['bp_15', 'org_sahyadri', 'bsel_1', 'ITM-401', 'TEX', 'bcat_4', 'Handloom & Tailoring', 'Eco Cloth Bags', 'Cotton Grocery Tote Bag', 'सुती कापडी पिशवी', 'Piece', '1 Pc', 55, 5, 78, 95, 110, 5, 60, 110, 20, 'approved'],
-    ['bp_16', 'org_sahyadri', 'bsel_1', 'ITM-402', 'TEX', 'bcat_4', 'Handloom & Tailoring', 'Eco Cloth Bags', 'SHG Gift Pouch Set (12 Pcs)', 'गिफ्ट पाऊच संच (१२ नग)', 'Dozen', '12 Pcs', 260, 15, 340, 395, 420, 12, 20, 34, 8, 'approved'],
-    ['bp_17', 'org_sahyadri', 'bsel_1', 'ITM-403', 'TEX', 'bcat_4', 'Handloom & Tailoring', 'Apparel & Linens', 'Cotton Kitchen Apron', 'सुती किचन अ‍ॅप्रन', 'Piece', '1 Pc', 90, 8, 125, 150, 170, 5, 25, 38, 10, 'approved'],
-    ['bp_18', 'org_sahyadri', 'bsel_3', 'ITM-501', 'DAI', 'bcat_5', 'Dairy, Honey & Wellness', 'Desi Ghee & Honey', 'A2 Bilona Cow Ghee', 'शुद्ध देशी गाईचे तूप', 'Litre', '500 ml', 520, 25, 640, 720, 760, 12, 15, 22, 6, 'approved'],
-    ['bp_19', 'org_sahyadri', 'bsel_3', 'ITM-502', 'DAI', 'bcat_5', 'Dairy, Honey & Wellness', 'Desi Ghee & Honey', 'Sahyadri Forest Honey', 'सह्याद्री जंगली मध', 'Millilitre', '500 ml', 220, 15, 290, 340, 375, 5, 20, 6, 8, 'approved'],
+    ['bp_16', 'org_sahyadri', 'bsel_1', 'ITM-402', 'TEX', 'bcat_4', 'Handloom & Tailoring', 'Eco Cloth Bags', 'SHG Gift Pouch Set (12 Pcs)', 'गिफ्ट पाऊच संच (१२ नग)', 'Dozen', '12 Pcs', 260, 15, 340, 395, 420, 12, 34, 34, 8, 'approved'],
+    ['bp_17', 'org_sahyadri', 'bsel_1', 'ITM-403', 'TEX', 'bcat_4', 'Handloom & Tailoring', 'Apparel & Linens', 'Cotton Kitchen Apron', 'सुती किचन अ‍ॅप्रन', 'Piece', '1 Pc', 90, 8, 125, 150, 170, 5, 38, 38, 10, 'approved'],
+    ['bp_18', 'org_sahyadri', 'bsel_3', 'ITM-501', 'DAI', 'bcat_5', 'Dairy, Honey & Wellness', 'Desi Ghee & Honey', 'A2 Bilona Cow Ghee', 'शुद्ध देशी गाईचे तूप', 'Litre', '500 ml', 520, 25, 640, 720, 760, 12, 22, 22, 6, 'approved'],
+    ['bp_19', 'org_sahyadri', 'bsel_3', 'ITM-502', 'DAI', 'bcat_5', 'Dairy, Honey & Wellness', 'Desi Ghee & Honey', 'Sahyadri Forest Honey', 'सह्याद्री जंगली मध', 'Millilitre', '500 ml', 220, 15, 290, 340, 375, 5, 6, 6, 8, 'approved'],
     ['bp_20', 'org_sahyadri', 'bsel_3', 'ITM-503', 'DAI', 'bcat_5', 'Dairy, Honey & Wellness', 'Herbal Soaps', 'Neem & Tulsi Handmade Soap', 'निम-तुळस हर्बल साबण', 'Piece', '100g', 32, 3, 45, 58, 65, 18, 40, 40, 15, 'submitted'],
-    ['bp_21', 'org_vidarbha', 'bsel_vid_1', 'VIT-101', 'VGR', 'bcat_vid_1', 'Vidarbha Organic Produce', 'Tur Dal & Grains', 'Hingna Organic Tur Dal', 'हिंगणा सेंद्रिय तूर डाळ', 'Kg', '1 Kg', 118, 7, 145, 165, 180, 0, 50, 78, 15, 'approved'],
+    ['bp_21', 'org_vidarbha', 'bsel_vid_1', 'VIT-101', 'VGR', 'bcat_vid_1', 'Vidarbha Organic Produce', 'Tur Dal & Grains', 'Hingna Organic Tur Dal', 'हिंगणा सेंद्रिय तूर डाळ', 'Kg', '1 Kg', 118, 7, 145, 165, 180, 0, 78, 78, 15, 'approved'],
   ];
 
   const sellerMap = new Map(sellers.map((s) => [s.id, s]));
@@ -475,6 +478,8 @@ export function createBazarSeedSlice(): BazarDatabaseSlice {
   const item3 = computePurchaseItemMetrics({ quantity: 30, purchaseRatePaise: toPaise(340), discountOrSchemePaise: toPaise(300), gstPercent: 0, directExpensePaise: toPaise(600), wholesaleRatePaise: toPaise(410) });
   const item4 = computePurchaseItemMetrics({ quantity: 40, purchaseRatePaise: toPaise(62), discountOrSchemePaise: 0, gstPercent: 0, directExpensePaise: toPaise(160), wholesaleRatePaise: toPaise(78) });
   const item5 = computePurchaseItemMetrics({ quantity: 55, purchaseRatePaise: toPaise(55), discountOrSchemePaise: 0, gstPercent: 5, directExpensePaise: toPaise(275), wholesaleRatePaise: toPaise(78) });
+
+  const item6 = computePurchaseItemMetrics({ quantity: 10, purchaseRatePaise: toPaise(180), discountOrSchemePaise: 0, gstPercent: 5, directExpensePaise: toPaise(120), wholesaleRatePaise: toPaise(225) });
 
   const purchaseBills: BazarPurchaseBill[] = [
     {
@@ -666,10 +671,62 @@ export function createBazarSeedSlice(): BazarDatabaseSlice {
       createdAt: '2026-08-20',
       updatedAt: '2026-08-20',
     },
+    {
+      // Maker-checker demo: submitted by Purchase Department, awaiting approval by the
+      // Bazar Manager / Checker (bazar.checker@sahyadribachat.demo). Stock, creditor
+      // ledger and GL post only on approval, so seed totals exclude this bill.
+      id: 'bpb_4',
+      organizationId: 'org_sahyadri',
+      clusterId: 'clu_sah_1',
+      shgId: 'shg_sah_1',
+      sellerId: 'bsel_2',
+      serialNumber: 'PB-004',
+      supplierId: 'bsup_2',
+      partyName: 'Sahyadri Packaging & Spices Supply',
+      invoiceNumber: 'INV-SP-2026-412',
+      invoiceDate: '2026-12-18',
+      gstNumber: '27AAECS8841D1Z2',
+      purchaseType: 'credit',
+      items: [
+        {
+          id: 'bpi_6',
+          productId: 'bp_3',
+          itemCode: 'ITM-103',
+          groupCode: 'SPC',
+          itemName: 'Salem Haldi Powder',
+          categoryName: 'Spices & Masala',
+          weightOrNos: '1 Kg',
+          quantity: 10,
+          purchaseRatePaise: toPaise(180),
+          discountOrSchemePaise: 0,
+          gstPercent: 5,
+          gstAmountPaise: item6.gstAmountPaise,
+          netAmountPaise: item6.netAmountPaise,
+          totalAmountPaise: item6.totalAmountPaise,
+          directExpensePaise: toPaise(120),
+          landedCostPerUnitPaise: item6.landedCostPerUnitPaise,
+          wholesaleRatePaise: toPaise(225),
+          retailRatePaise: toPaise(260),
+          mrpPaise: toPaise(280),
+        },
+      ],
+      netAmountPaise: item6.netAmountPaise,
+      gstAmountPaise: item6.gstAmountPaise,
+      grossAmountPaise: item6.totalAmountPaise,
+      approvalStatus: 'submitted',
+      stockPosted: false,
+      accountingPosted: false,
+      createdByUserId: 'usr_bazar_purchase',
+      createdByName: 'Manjusha Kulkarni',
+      createdAt: '2026-12-18',
+      updatedAt: '2026-12-18',
+    },
   ];
 
   // Format 1: Goods Inward Register (auto-populated from approved bills)
-  const goodsInward: BazarGoodsInward[] = purchaseBills.flatMap((pb) =>
+  const goodsInward: BazarGoodsInward[] = purchaseBills
+    .filter((pb) => pb.approvalStatus === 'approved' && pb.stockPosted)
+    .flatMap((pb) =>
     pb.items.map((it, idx) => ({
       id: `bgi_${pb.id}_${idx + 1}`,
       organizationId: pb.organizationId,
@@ -704,7 +761,9 @@ export function createBazarSeedSlice(): BazarDatabaseSlice {
   );
 
   // Format 2: Goods Purchase Register
-  const purchaseRegister: BazarPurchaseRegisterRow[] = purchaseBills.flatMap((pb) =>
+  const purchaseRegister: BazarPurchaseRegisterRow[] = purchaseBills
+    .filter((pb) => pb.approvalStatus === 'approved' && pb.accountingPosted)
+    .flatMap((pb) =>
     pb.items.map((it, idx) => ({
       id: `bpr_${pb.id}_${idx + 1}`,
       organizationId: pb.organizationId,
@@ -1156,6 +1215,55 @@ export function createBazarSeedSlice(): BazarDatabaseSlice {
       createdByName: 'Sneha Kulkarni',
       createdAt: '2026-08-10',
     },
+    {
+      // Receipt for BZ-INV-2026-003 (invoice paidAmount ₹3,280 had no payment record,
+      // so receivables could not reconcile). Full UPI settlement.
+      id: 'bpy_5',
+      organizationId: 'org_sahyadri',
+      clusterId: 'clu_sah_1',
+      shgId: 'shg_sah_1',
+      transactionId: 'PAY-BZ-2026-005',
+      transactionDate: '2026-11-02',
+      direction: 'customer_receipt',
+      invoiceNumber: 'BZ-INV-2026-003',
+      salesInvoiceId: 'bsi_3',
+      orderId: 'bo_3',
+      payer: 'Pragati Mahila Bachat Gat',
+      payee: 'Mulshi Organic Agro Hub',
+      amountPaise: toPaise(3280),
+      paymentMode: 'upi',
+      referenceNumber: 'UPI-772310',
+      paymentStatus: 'paid',
+      approvalStatus: 'approved',
+      remarks: 'Full settlement against rice order',
+      createdByUserId: 'usr_shg_a',
+      createdByName: 'Sunita Jadhav',
+      createdAt: '2026-11-02',
+    },
+    {
+      // Receipt for BZ-INV-2026-004 (invoice paidAmount ₹498.75 had no payment record).
+      id: 'bpy_6',
+      organizationId: 'org_sahyadri',
+      clusterId: 'clu_sah_2',
+      shgId: 'shg_sah_3',
+      transactionId: 'PAY-BZ-2026-006',
+      transactionDate: '2026-11-20',
+      direction: 'customer_receipt',
+      invoiceNumber: 'BZ-INV-2026-004',
+      salesInvoiceId: 'bsi_4',
+      orderId: 'bo_4',
+      payer: 'Rohini Nikam',
+      payee: 'Pooja Mahila Gruha Udyog',
+      amountPaise: toPaise(498.75),
+      paymentMode: 'cash',
+      referenceNumber: 'CASH-1120',
+      paymentStatus: 'paid',
+      approvalStatus: 'approved',
+      remarks: 'Full cash settlement against tote bag order',
+      createdByUserId: 'usr_member_a',
+      createdByName: 'Pooja Bhosale',
+      createdAt: '2026-11-20',
+    },
   ];
 
   const approvals: BazarApproval[] = [
@@ -1198,6 +1306,20 @@ export function createBazarSeedSlice(): BazarDatabaseSlice {
       status: 'pending',
       createdAt: '2026-11-26',
       updatedAt: '2026-11-26',
+    },
+    {
+      id: 'bap_4',
+      organizationId: 'org_sahyadri',
+      entityType: 'purchase_bill',
+      entityId: 'bpb_4',
+      title: 'Purchase Bill Approval: INV-SP-2026-412',
+      summary: 'Salem Haldi Powder × 10 Kg • Sahyadri Packaging & Spices Supply • Awaiting Bazar checker',
+      amountPaise: item6.totalAmountPaise,
+      requestedByUserId: 'usr_bazar_purchase',
+      requestedByName: 'Manjusha Kulkarni',
+      status: 'pending',
+      createdAt: '2026-12-18',
+      updatedAt: '2026-12-18',
     },
   ];
 

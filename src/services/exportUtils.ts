@@ -1,17 +1,47 @@
 // Shared Export & CSV / Excel-Compatible Utility (UTF-8 BOM for Marathi Unicode)
-export function exportToCsv(
-  filename: string,
-  headers: string[],
-  rows: (string | number | boolean | null | undefined)[][]
-) {
-  const escape = (v: string | number | boolean | null | undefined) => {
-    const str = v === null || v === undefined ? '' : String(v);
+import { maskAccountNumber } from '../domain/money';
+
+export { maskAccountNumber };
+
+type ExportCell = string | number | boolean | null | undefined;
+
+/**
+ * Safety net for every export: any column whose header looks like a bank
+ * account number is masked to the last 4 digits, even if a caller passed
+ * the full number. Only long digit strings are masked, so account-head
+ * names/codes in an "Account" column are left untouched.
+ */
+function maskAccountColumns(headers: string[], rows: ExportCell[][]): ExportCell[][] {
+  const accountCols = new Set(
+    headers
+      .map((h, i) => (/account\s*(no|number|#)?\b|a\/c/i.test(h) ? i : -1))
+      .filter((i) => i >= 0)
+  );
+  if (accountCols.size === 0) return rows;
+  return rows.map((row) =>
+    row.map((cell, i) => {
+      if (!accountCols.has(i) || cell === null || cell === undefined) return cell;
+      const digits = String(cell).replace(/[\s-]/g, '');
+      return /^\d{9,}$/.test(digits) ? maskAccountNumber(digits) : cell;
+    })
+  );
+}
+
+/** Neutralise spreadsheet formula injection in text cells (=, +, @, -text). */
+function guardFormula(str: string): string {
+  return /^[=+@]/.test(str) || /^-[^\d.]/.test(str) ? `'${str}` : str;
+}
+
+export function exportToCsv(filename: string, headers: string[], rows: ExportCell[][]) {
+  const escape = (v: ExportCell) => {
+    const str = guardFormula(v === null || v === undefined ? '' : String(v));
     if (/[",\n\r]/.test(str)) {
       return `"${str.replace(/"/g, '""')}"`;
     }
     return str;
   };
-  const lines = [headers.map(escape).join(','), ...rows.map((r) => r.map(escape).join(','))];
+  const safeRows = maskAccountColumns(headers, rows);
+  const lines = [headers.map(escape).join(','), ...safeRows.map((r) => r.map(escape).join(','))];
   const bom = '\uFEFF'; // Ensures Excel renders Marathi Devanagari cleanly
   const blob = new Blob([bom + lines.join('\r\n')], { type: 'text/csv;charset=utf-8;' });
   const url = URL.createObjectURL(blob);
@@ -28,11 +58,11 @@ export function exportToExcel(
   filename: string,
   sheetTitle: string,
   headers: string[],
-  rows: (string | number | boolean | null | undefined)[][],
-  footerRow?: (string | number | boolean | null | undefined)[]
+  rows: ExportCell[][],
+  footerRow?: ExportCell[]
 ) {
-  const escHtml = (v: string | number | boolean | null | undefined) =>
-    String(v ?? '')
+  const escHtml = (v: ExportCell) =>
+    guardFormula(String(v ?? ''))
       .replace(/&/g, '&amp;')
       .replace(/</g, '&lt;')
       .replace(/>/g, '&gt;');
@@ -44,7 +74,7 @@ export function exportToExcel(
     )
     .join('')}</tr>`;
 
-  const bodyHtml = rows
+  const bodyHtml = maskAccountColumns(headers, rows)
     .map(
       (r) =>
         `<tr>${r

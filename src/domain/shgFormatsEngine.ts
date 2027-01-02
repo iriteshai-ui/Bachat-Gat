@@ -6,9 +6,10 @@
 // ============================================================
 
 import {
-  calculateTotalExpectedInterestPaise,
   computeTrialBalance,
   deriveFinancialStatements,
+  loanInterestPayablePaise,
+  loanRateLabel,
 } from './accounting';
 import { FY_MONTHS } from './money';
 import type {
@@ -194,10 +195,11 @@ export function computeFormat2LoanChart(params: {
 }): Format2LoanChart {
   const { meta, members, loans, repayments, fromDate, toDate, padTo20 = true } = params;
 
-  const activeLoanMembers = members.filter((m) => loans.some((l) => l.memberId === m.id && l.status !== 'rejected'));
+  const disbursed = loans.filter((l) => l.status === 'active' || l.status === 'overdue' || l.status === 'closed');
+  const activeLoanMembers = members.filter((m) => disbursed.some((l) => l.memberId === m.id));
 
   const rows: Format2LoanRow[] = activeLoanMembers.map((m, idx) => {
-    const mLoans = loans.filter((l) => l.memberId === m.id && l.status !== 'rejected');
+    const mLoans = disbursed.filter((l) => l.memberId === m.id);
     const loanIds = new Set(mLoans.map((l) => l.id));
     const mRepays = repayments.filter(
       (r) =>
@@ -210,20 +212,9 @@ export function computeFormat2LoanChart(params: {
     const outstandingLoanPaise = mLoans.reduce((s, l) => s + l.outstandingPrincipalPaise, 0);
     const principalPaidPaise = Math.max(0, loanAmountPaise - outstandingLoanPaise);
 
-    const interestPayablePaise = mLoans.reduce(
-      (s, l) =>
-        s +
-        (l.totalInterestAccruedPaise > 0
-          ? l.totalInterestAccruedPaise
-          : calculateTotalExpectedInterestPaise(
-              l.principalPaise,
-              l.interestRateAnnual,
-              l.tenureMonths,
-              l.interestMethod,
-              l.interestRatePeriod || 'annual'
-            )),
-      0
-    );
+    // Canonical annual rate: recomputing with the entry period would
+    // multiply a monthly rate by 12 a second time.
+    const interestPayablePaise = mLoans.reduce((s, l) => s + loanInterestPayablePaise(l), 0);
     const interestPaidPaise = mLoans.reduce((s, l) => s + l.totalInterestPaidPaise, 0);
     const interestBalancePaise = Math.max(0, interestPayablePaise - interestPaidPaise);
     const penaltyPaise = mRepays.reduce((s, r) => s + (r.penaltyPaise || 0), 0);
@@ -233,11 +224,7 @@ export function computeFormat2LoanChart(params: {
     const payMode = distinctModes.length > 0 ? distinctModes.join('/') : '-';
 
     const latestLoan = mLoans[mLoans.length - 1];
-    const rateOfInterestLabel = latestLoan
-      ? latestLoan.interestRatePeriod === 'monthly'
-        ? `${latestLoan.interestRateAnnual}% / Month`
-        : `${Number((latestLoan.interestRateAnnual / 12).toFixed(2))}% / Mo (${latestLoan.interestRateAnnual}% p.a.)`
-      : '2% / Month';
+    const rateOfInterestLabel = latestLoan ? loanRateLabel(latestLoan) : '-';
 
     return {
       srNo: idx + 1,
@@ -380,24 +367,14 @@ export function computeFormat3MemberLedger(params: {
     });
   }
 
-  const mLoans = loans.filter((l) => l.memberId === member.id && l.status !== 'rejected');
+  const mLoans = loans.filter(
+    (l) => l.memberId === member.id && (l.status === 'active' || l.status === 'overdue' || l.status === 'closed')
+  );
   const loanRateMap = new Map<string, string>();
   for (const ln of mLoans) {
-    const rateLbl =
-      ln.interestRatePeriod === 'monthly'
-        ? `${ln.interestRateAnnual}% / Mo`
-        : `${Number((ln.interestRateAnnual / 12).toFixed(2))}% / Mo`;
+    const rateLbl = loanRateLabel(ln, false);
     loanRateMap.set(ln.id, rateLbl);
-    const totalInt =
-      ln.totalInterestAccruedPaise > 0
-        ? ln.totalInterestAccruedPaise
-        : calculateTotalExpectedInterestPaise(
-            ln.principalPaise,
-            ln.interestRateAnnual,
-            ln.tenureMonths,
-            ln.interestMethod,
-            ln.interestRatePeriod || 'annual'
-          );
+    const totalInt = loanInterestPayablePaise(ln);
     events.push({
       date: ln.disbursementDate,
       order: 2,

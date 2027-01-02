@@ -309,16 +309,56 @@ export function validateDoubleEntry(entries: Pick<LedgerEntry, 'debitPaise' | 'c
   totalDebitPaise: number;
   totalCreditPaise: number;
   differencePaise: number;
+  error?: string;
 } {
   const totalDebitPaise = addPaise(...entries.map((e) => e.debitPaise));
   const totalCreditPaise = addPaise(...entries.map((e) => e.creditPaise));
   const differencePaise = totalDebitPaise - totalCreditPaise;
+  // Reject negative / NaN lines and lines carrying both Dr and Cr:
+  // a journal like Dr -1000 / Cr -1000 "balances" but is not a real entry.
+  let error: string | undefined;
+  if (entries.length < 2) error = 'A voucher needs at least two journal lines.';
+  else if (entries.some((e) => !Number.isFinite(e.debitPaise) || !Number.isFinite(e.creditPaise))) {
+    error = 'Journal line amounts must be valid numbers.';
+  } else if (entries.some((e) => e.debitPaise < 0 || e.creditPaise < 0)) {
+    error = 'Journal lines cannot be negative. Use the opposite side instead.';
+  } else if (entries.some((e) => e.debitPaise > 0 && e.creditPaise > 0)) {
+    error = 'A journal line cannot have both Debit and Credit.';
+  } else if (entries.some((e) => e.debitPaise === 0 && e.creditPaise === 0)) {
+    error = 'Journal lines cannot be zero.';
+  } else if (totalDebitPaise <= 0) error = 'Voucher amount must be greater than zero.';
+  else if (differencePaise !== 0) error = 'Total Debit must equal Total Credit.';
   return {
-    valid: entries.length >= 2 && totalDebitPaise > 0 && differencePaise === 0,
+    valid: !error,
     totalDebitPaise,
     totalCreditPaise,
     differencePaise,
+    error,
   };
+}
+
+// Account heads backed by a member subledger (savings entries / loan
+// records). Manual vouchers must not post straight to these heads or the
+// GL and the subledger desync; use the Savings / Loans screens instead.
+export const SUBLEDGER_HEAD_CODES = ['2001', '1004', '4001'] as const;
+const SUBLEDGER_CATEGORIES: ReadonlySet<string> = new Set([
+  'member_saving',
+  'member_loan',
+  'member_loan_interest',
+]);
+
+export function isSubledgerAccountHead(
+  head: AccountHead | undefined,
+  allHeads: AccountHead[] = []
+): boolean {
+  if (!head) return false;
+  if ((SUBLEDGER_HEAD_CODES as readonly string[]).includes(head.code)) return true;
+  if (head.microBankCategory && SUBLEDGER_CATEGORIES.has(head.microBankCategory)) return true;
+  if (head.parentAccountId) {
+    const parent = allHeads.find((a) => a.id === head.parentAccountId);
+    if (parent && parent.id !== head.id) return isSubledgerAccountHead(parent, allHeads);
+  }
+  return false;
 }
 
 export interface StatementScopeFilter {
@@ -873,7 +913,18 @@ export function calculateLoanEmiPaise(
   ratePeriod: 'annual' | 'monthly' = 'annual',
   frequency: 'monthly' | 'weekly' | 'fortnightly' | 'quarterly' = 'monthly'
 ): number {
-  if (tenureMonths <= 0 || principalPaise <= 0) return 0;
+  if (
+    !Number.isFinite(principalPaise) ||
+    !Number.isFinite(annualRatePercent) ||
+    !Number.isFinite(tenureMonths) ||
+    tenureMonths <= 0 ||
+    principalPaise <= 0 ||
+    annualRatePercent < 0
+  ) {
+    return 0;
+  }
+  // annualRatePercent is the rate AS ENTERED for ratePeriod: a monthly
+  // rate is converted to annual exactly once, here.
   const effectiveAnnualRate = ratePeriod === 'monthly' ? annualRatePercent * 12 : annualRatePercent;
 
   const periodsPerYear =
@@ -906,12 +957,23 @@ export function calculateTotalExpectedInterestPaise(
   method: 'reducing_balance' | 'flat_rate',
   ratePeriod: 'annual' | 'monthly' = 'annual'
 ): number {
-  if (tenureMonths <= 0 || principalPaise <= 0 || annualRatePercent <= 0) return 0;
+  if (
+    !Number.isFinite(principalPaise) ||
+    !Number.isFinite(annualRatePercent) ||
+    !Number.isFinite(tenureMonths) ||
+    tenureMonths <= 0 ||
+    principalPaise <= 0 ||
+    annualRatePercent <= 0
+  ) {
+    return 0;
+  }
+  // Convert a monthly entered rate to annual exactly once, then hand the
+  // EMI helper an ANNUAL rate (its default period) so it is not scaled again.
   const effectiveAnnualRate = ratePeriod === 'monthly' ? annualRatePercent * 12 : annualRatePercent;
   if (method === 'flat_rate') {
     return mulPercentPaise(principalPaise, effectiveAnnualRate * (tenureMonths / 12));
   }
-  const emi = calculateLoanEmiPaise(principalPaise, effectiveAnnualRate, tenureMonths, 'reducing_balance');
+  const emi = calculateLoanEmiPaise(principalPaise, effectiveAnnualRate, tenureMonths, 'reducing_balance', 'annual');
   return Math.max(0, emi * tenureMonths - principalPaise);
 }
 
@@ -919,7 +981,90 @@ export function calculateMonthlyInterestPaise(
   outstandingPrincipalPaise: number,
   annualRatePercent: number
 ): number {
+  if (!Number.isFinite(outstandingPrincipalPaise) || !Number.isFinite(annualRatePercent)) return 0;
+  if (outstandingPrincipalPaise <= 0 || annualRatePercent <= 0) return 0;
   return Math.round(mulPercentPaise(outstandingPrincipalPaise, annualRatePercent) / 12);
+}
+
+// ============================================================
+// Canonical loan-rate handling
+// LoanRecord.interestRateAnnual ALWAYS stores the annual percent
+// (e.g. 2%/month is stored once as 24, with interestRatePeriod
+// 'annual'). Recompute paths must therefore pass period 'annual';
+// passing the original entry period again would multiply a monthly
+// rate by 12 a second time (₹50,000 @2%/mo showed ₹1,05,789 interest
+// instead of ₹6,736). Legacy rows created before this fix already
+// hold the multiplied annual value, so reading the field as annual
+// is also correct for them.
+// ============================================================
+export interface LoanRateFields {
+  interestRateAnnual: number;
+  interestRatePeriod?: 'annual' | 'monthly';
+}
+
+export function loanAnnualRatePercent(loan: LoanRateFields): number {
+  return Number.isFinite(loan.interestRateAnnual) ? loan.interestRateAnnual : 0;
+}
+
+export function loanMonthlyRatePercent(loan: LoanRateFields): number {
+  return loanAnnualRatePercent(loan) / 12;
+}
+
+function trimRate(value: number): string {
+  return String(Number(value.toFixed(2)));
+}
+
+/** e.g. "2% / Mo (24% p.a.)" for a loan entered at 2% per month. */
+export function loanRateLabel(loan: LoanRateFields, withAnnual = true): string {
+  const annual = loanAnnualRatePercent(loan);
+  const monthly = `${trimRate(annual / 12)}% / Mo`;
+  return withAnnual ? `${monthly} (${trimRate(annual)}% p.a.)` : monthly;
+}
+
+/** Full-tenure expected interest, recomputed from the canonical annual rate. */
+export function loanExpectedInterestPaise(loan: {
+  principalPaise: number;
+  tenureMonths: number;
+  interestMethod: 'reducing_balance' | 'flat_rate';
+} & LoanRateFields): number {
+  return calculateTotalExpectedInterestPaise(
+    loan.principalPaise,
+    loanAnnualRatePercent(loan),
+    loan.tenureMonths,
+    loan.interestMethod,
+    'annual'
+  );
+}
+
+/**
+ * Interest payable for charts/formats: the accrued figure when one has
+ * been booked, otherwise the recomputed full-tenure expectation.
+ */
+export function loanInterestPayablePaise(loan: {
+  principalPaise: number;
+  tenureMonths: number;
+  interestMethod: 'reducing_balance' | 'flat_rate';
+  totalInterestAccruedPaise: number;
+} & LoanRateFields): number {
+  return loan.totalInterestAccruedPaise > 0
+    ? loan.totalInterestAccruedPaise
+    : loanExpectedInterestPaise(loan);
+}
+
+/**
+ * Interest still due, used to cap repayments. Accrued-to-date can lag
+ * the full-tenure expectation (or be 0 on a fresh loan), so the cap is
+ * based on whichever is larger, minus interest already paid.
+ */
+export function loanInterestDuePaise(loan: {
+  principalPaise: number;
+  tenureMonths: number;
+  interestMethod: 'reducing_balance' | 'flat_rate';
+  totalInterestAccruedPaise: number;
+  totalInterestPaidPaise: number;
+} & LoanRateFields): number {
+  const payable = Math.max(loan.totalInterestAccruedPaise || 0, loanExpectedInterestPaise(loan));
+  return Math.max(0, payable - (loan.totalInterestPaidPaise || 0));
 }
 
 export function calculateFdMaturityPaise(
@@ -930,6 +1075,8 @@ export function calculateFdMaturityPaise(
 ): number {
   const start = new Date(startDate).getTime();
   const end = new Date(maturityDate).getTime();
+  if (!Number.isFinite(principalPaise) || principalPaise <= 0) return 0;
+  if (!Number.isFinite(annualRatePercent) || annualRatePercent < 0) return principalPaise;
   if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) return principalPaise;
   const years = (end - start) / (365.25 * 24 * 60 * 60 * 1000);
   const r = annualRatePercent / 100;

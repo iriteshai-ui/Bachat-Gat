@@ -1,7 +1,17 @@
 import React from 'react';
 import { BrowserRouter, Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import { AppProvider, useApp } from './services/appContext';
-import { ToastContainer } from './components/ui';
+import { AccessRestricted, ToastContainer } from './components/ui';
+import {
+  effectivePortalRoleCodes,
+  hasAdminPortalAccess,
+  hasBazarAccess,
+  hasMemberPortalAccess,
+  hasRolePermission,
+  landingRouteForRoles,
+  type PortalAccessContext,
+} from './domain/rbac';
+import type { PermissionResource } from './domain/types';
 import { AdminLayout } from './components/layout/AdminLayout';
 import { BazarLayout } from './components/layout/BazarLayout';
 import { MemberLayout } from './components/layout/MemberLayout';
@@ -70,6 +80,83 @@ const RequireAuth: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   return <>{children}</>;
 };
 
+function usePortalAccess(): PortalAccessContext & { landing: string } {
+  const { db, currentUser, currentMembership, session, demoMode, isPlatformAdmin } = useApp();
+  const ctx: PortalAccessContext = {
+    user: currentUser,
+    membership: currentMembership,
+    activeRoleCode: session.activeRoleCode,
+    roles: db.roles,
+    demoMode,
+  };
+  const landing = landingRouteForRoles(effectivePortalRoleCodes(ctx), db.roles, {
+    isPlatformAdmin,
+    hasLinkedMember: Boolean(currentMembership?.linkedMemberId),
+  });
+  return { ...ctx, landing };
+}
+
+/** /app admin ERP: member-only and bazar-only users are sent to their own portal. */
+const RequireAdminPortal: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const ctx = usePortalAccess();
+  if (!hasAdminPortalAccess(ctx)) {
+    return <Navigate to={ctx.landing.startsWith('/app') ? '/login' : ctx.landing} replace />;
+  }
+  return <>{children}</>;
+};
+
+/** /app/platform/*: real platform admins only, even in Demo Mode. */
+const RequirePlatformAdmin: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const { isPlatformAdmin } = useApp();
+  if (!isPlatformAdmin) {
+    return <AccessRestricted reason="Platform administration is restricted to Platform Admin users." />;
+  }
+  return <>{children}</>;
+};
+
+/** /member: member_portal permission + linked member record required. */
+const RequireMemberPortal: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const ctx = usePortalAccess();
+  const { language } = useApp();
+  if (!hasMemberPortalAccess(ctx)) {
+    return (
+      <AccessRestricted
+        reason={
+          language === 'mr'
+            ? 'सदस्य पोर्टल फक्त जोडलेल्या सदस्य नोंदी असलेल्या सदस्यांसाठी आहे.'
+            : 'The member portal is only available to members with a linked member record.'
+        }
+      />
+    );
+  }
+  return <>{children}</>;
+};
+
+/** /bazar: any bazar permission required; others go to their own portal. */
+const RequireBazarPortal: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const ctx = usePortalAccess();
+  if (!hasBazarAccess(ctx)) {
+    return <Navigate to={ctx.landing} replace />;
+  }
+  return <>{children}</>;
+};
+
+/** Per-page bazar permission check inside the Bazar layout. */
+const RequireBazarPermission: React.FC<{
+  resources: PermissionResource[];
+  children: React.ReactNode;
+}> = ({ resources, children }) => {
+  const ctx = usePortalAccess();
+  const { isPlatformAdmin } = useApp();
+  const allowed =
+    isPlatformAdmin ||
+    hasRolePermission(ctx.roles, effectivePortalRoleCodes(ctx), resources, 'view');
+  if (!allowed) {
+    return <AccessRestricted reason="Your role does not have access to this Bazar section." />;
+  }
+  return <>{children}</>;
+};
+
 const AppRoutes: React.FC = () => (
   <Routes>
     <Route path="/" element={<LandingPage />} />
@@ -81,18 +168,76 @@ const AppRoutes: React.FC = () => (
       path="/bazar"
       element={
         <RequireAuth>
-          <BazarLayout />
+          <RequireBazarPortal>
+            <BazarLayout />
+          </RequireBazarPortal>
         </RequireAuth>
       }
     >
-      <Route index element={<BazarDashboardPage />} />
-      <Route path="storefront" element={<BazarStorefrontPage />} />
-      <Route path="orders" element={<BazarOrdersDemandsPage />} />
-      <Route path="sellers" element={<BazarSellersProductsPage />} />
-      <Route path="purchase" element={<BazarPurchaseInventoryPage />} />
-      <Route path="creditors" element={<BazarCreditorsReportsPage />} />
-      <Route path="sales" element={<BazarSalesPaymentsPage />} />
-      <Route path="reports" element={<BazarReportsAuditPage />} />
+      <Route
+        index
+        element={
+          <RequireBazarPermission resources={['bazar_admin', 'bazar_reports', 'bazar_purchase', 'bazar_inventory', 'bazar_seller']}>
+            <BazarDashboardPage />
+          </RequireBazarPermission>
+        }
+      />
+      <Route
+        path="storefront"
+        element={
+          <RequireBazarPermission resources={['bazar_storefront']}>
+            <BazarStorefrontPage />
+          </RequireBazarPermission>
+        }
+      />
+      <Route
+        path="orders"
+        element={
+          <RequireBazarPermission resources={['bazar_storefront', 'bazar_demands', 'bazar_seller']}>
+            <BazarOrdersDemandsPage />
+          </RequireBazarPermission>
+        }
+      />
+      <Route
+        path="sellers"
+        element={
+          <RequireBazarPermission resources={['bazar_seller', 'bazar_admin']}>
+            <BazarSellersProductsPage />
+          </RequireBazarPermission>
+        }
+      />
+      <Route
+        path="purchase"
+        element={
+          <RequireBazarPermission resources={['bazar_purchase', 'bazar_inventory']}>
+            <BazarPurchaseInventoryPage />
+          </RequireBazarPermission>
+        }
+      />
+      <Route
+        path="creditors"
+        element={
+          <RequireBazarPermission resources={['bazar_purchase', 'bazar_reports']}>
+            <BazarCreditorsReportsPage />
+          </RequireBazarPermission>
+        }
+      />
+      <Route
+        path="sales"
+        element={
+          <RequireBazarPermission resources={['bazar_sales', 'bazar_seller', 'bazar_storefront']}>
+            <BazarSalesPaymentsPage />
+          </RequireBazarPermission>
+        }
+      />
+      <Route
+        path="reports"
+        element={
+          <RequireBazarPermission resources={['bazar_reports', 'bazar_admin']}>
+            <BazarReportsAuditPage />
+          </RequireBazarPermission>
+        }
+      />
     </Route>
 
     {/* Portal 1: Administrative ERP (/app) */}
@@ -100,15 +245,45 @@ const AppRoutes: React.FC = () => (
       path="/app"
       element={
         <RequireAuth>
-          <AdminLayout />
+          <RequireAdminPortal>
+            <AdminLayout />
+          </RequireAdminPortal>
         </RequireAuth>
       }
     >
       <Route index element={<DashboardPage />} />
-      <Route path="platform" element={<PlatformDashboard />} />
-      <Route path="platform/orgs" element={<PlatformOrgsPage />} />
-      <Route path="platform/plans" element={<PlatformPlansPage />} />
-      <Route path="platform/settings" element={<PlatformSettingsPage />} />
+      <Route
+        path="platform"
+        element={
+          <RequirePlatformAdmin>
+            <PlatformDashboard />
+          </RequirePlatformAdmin>
+        }
+      />
+      <Route
+        path="platform/orgs"
+        element={
+          <RequirePlatformAdmin>
+            <PlatformOrgsPage />
+          </RequirePlatformAdmin>
+        }
+      />
+      <Route
+        path="platform/plans"
+        element={
+          <RequirePlatformAdmin>
+            <PlatformPlansPage />
+          </RequirePlatformAdmin>
+        }
+      />
+      <Route
+        path="platform/settings"
+        element={
+          <RequirePlatformAdmin>
+            <PlatformSettingsPage />
+          </RequirePlatformAdmin>
+        }
+      />
       <Route path="organization" element={<OrganizationProfilePage />} />
       <Route path="clusters" element={<ClustersPage />} />
       <Route path="shgs" element={<ShgsPage />} />
@@ -143,7 +318,9 @@ const AppRoutes: React.FC = () => (
       path="/member"
       element={
         <RequireAuth>
-          <MemberLayout />
+          <RequireMemberPortal>
+            <MemberLayout />
+          </RequireMemberPortal>
         </RequireAuth>
       }
     >

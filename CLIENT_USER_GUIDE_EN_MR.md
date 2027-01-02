@@ -88,6 +88,15 @@ Platform (प्लॅटफॉर्म)
 | **Secretary** / सचिव | `secretary@sahyadribachat.demo` | Whole Org A | Manage SHGs, member onboarding & registration approvals | गट/सदस्य नोंदणी आणि अर्ज मंजुरी समन्वय |
 | **Auditor (Read-Only)** / लेखापरीक्षक | `auditor@sahyadribachat.demo` | Whole Org A | Read-only view & export of ledger, statements, reports & audit logs | लेजर, पत्रके, अहवाल व ऑडिट नोंदी केवळ पाहणे व डाउनलोड करणे |
 | **Member Self-Service** / बचत गट सदस्य | `member@sahyadribachat.demo` | Own Record Only (`M-101-01`) | View own savings, loans, dividends; submit requests; download statements | केवळ स्वतःची बचत, कर्ज, लाभांश पाहणे व विनंत्या सादर करणे |
+| **Organization Admin (Org C)** / संस्था प्रशासक (कोकण) | `admin@konkanshg.demo` | Konkan Sangh, Ratnagiri (`ORG-KON-03`) | Full control inside Konkan org (1 cluster, 1 SHG) | कोकण संस्थेमध्ये पूर्ण अधिकार (१ समूह, १ बचत गट) |
+| **Bazar Administrator** / बाजार प्रशासक | `bazar@sahyadribachat.demo` | Sahyadri Bazar (`/bazar`) | Categories, pricing, seller/product approvals, purchase/inventory/sales oversight | वर्ग, दर, विक्रेता/उत्पादन मंजुरी, खरेदी/साठा/विक्री देखरेख |
+| **Bazar Manager / Checker** / बाजार व्यवस्थापक (चेकर) | `bazar.checker@sahyadribachat.demo` | Sahyadri Bazar | Approve/reject purchase bills created by Purchase Department (maker-checker) | खरेदी विभागाने तयार केलेली खरेदी बिले मंजूर/नाकारणे (मेकर-चेकर) |
+| **Purchase Department (Maker)** / खरेदी विभाग (मेकर) | `purchase@sahyadribachat.demo` | Sahyadri Bazar | Create purchase bills, suppliers, goods inward & creditor ledger | खरेदी बिले, पुरवठादार, माल आवक व धनको खाते तयार करणे |
+| **Inventory Manager** / साठा व्यवस्थापक | `inventory@sahyadribachat.demo` | Sahyadri Bazar | Stock registers, adjustments, scrap & transfers | साठा नोंदवही, समायोजन, खराब माल व हस्तांतरण |
+| **Registered Member Seller** / नोंदणीकृत विक्रेता सदस्या | `shg@sahyadribachat.demo` | Pragati Spices & Masala | Sunita Jadhav's own seller products, stock & orders | सुनिता जाधव यांची स्वतःची उत्पादने, साठा व ऑर्डर |
+| **SHG Representative** / बचत गट प्रतिनिधी | `accountant@sahyadribachat.demo` | Pragati SHG | SHG bulk orders & demands on Bazar storefront | बाजारात बचत गटाच्या घाऊक ऑर्डर व मागण्या |
+| **Cluster Representative** / समूह प्रतिनिधी | `cluster@sahyadribachat.demo` | Haveli Cluster | Consolidated cluster bulk orders | समूहाच्या एकत्रित घाऊक ऑर्डर |
+| **Registered Member Buyer** / नोंदणीकृत सदस्य खरेदीदार | `member@sahyadribachat.demo` | Own Record Only (`M-101-01`) | Bazar storefront, cart & personal orders | बाजार दुकान, कार्ट व वैयक्तिक ऑर्डर |
 
 ### Permission Dimensions / अधिकारांचे आयाम
 

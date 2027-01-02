@@ -12,19 +12,8 @@ import {
 } from 'lucide-react';
 import { useApp } from '../../services/appContext';
 import { Badge, Button, Card, FormField, LanguageToggle, inputCls } from '../../components/ui';
-
-function resolveBazarLandingRoute(roleCodes: string[], isPlatformUser?: boolean): string {
-  if (isPlatformUser || roleCodes.includes('org_admin') || roleCodes.includes('bazar_admin') || roleCodes.includes('bazar_manager')) {
-    return '/bazar';
-  }
-  if (roleCodes.includes('bazar_purchase_dept') || roleCodes.includes('bazar_inventory_mgr')) {
-    return '/bazar/purchase';
-  }
-  if (roleCodes.includes('bazar_seller')) {
-    return '/bazar/sellers';
-  }
-  return '/bazar/storefront';
-}
+import { isPlatformAdmin, landingRouteForRoles, preferredRoleForRoute } from '../../domain/rbac';
+import type { AppUser } from '../../domain/types';
 
 export const BazarLoginPage: React.FC = () => {
   const { t } = useTranslation();
@@ -35,20 +24,57 @@ export const BazarLoginPage: React.FC = () => {
   const [password, setPassword] = useState('demo123');
   const [error, setError] = useState('');
 
+  // Landing is decided by assigned roles/membership, never by email pattern.
+  // Member-only users go to /member; bazar roles go to their Bazar section;
+  // users without bazar access fall back to their admin/member portal.
+  const landingForUser = (user: AppUser) => {
+    const membership = db.memberships.find((m) => m.userId === user.id && m.active);
+    const roleCodes = membership?.roleCodes ?? [];
+    const route = landingRouteForRoles(roleCodes, db.roles, {
+      isPlatformAdmin: isPlatformAdmin(user),
+      preferBazar: true,
+      hasLinkedMember: Boolean(membership?.linkedMemberId),
+    });
+    return { route, roleCodes, preferredRole: preferredRoleForRoute(route, roleCodes) };
+  };
+
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    const res = loginWithCredentials(email, password);
-    if (!res.ok) {
+    setError('');
+    const candidate = db.users.find(
+      (u) => u.email.toLowerCase() === email.trim().toLowerCase() && u.active
+    );
+    const landing = candidate ? landingForUser(candidate) : null;
+    const res = loginWithCredentials(
+      email,
+      password,
+      landing?.preferredRole ? [landing.preferredRole] : undefined
+    );
+    if (!res.ok || !res.user) {
       setError(res.error || 'Invalid credentials');
       return;
     }
-    const loggedUser = db.users.find((u) => u.email.toLowerCase() === email.trim().toLowerCase());
-    if (!loggedUser) {
-      navigate('/bazar');
+    navigate(landingForUser(res.user).route);
+  };
+
+  // Quick-login cards name an intended section, but the actual route is
+  // validated against the user's real roles: if their roles grant the
+  // intended section they land there (with that role active), otherwise
+  // they land on the section their roles do grant.
+  const handleQuickLogin = (userId: string, intendedTarget: string) => {
+    const user = db.users.find((u) => u.id === userId && u.active);
+    if (!user) return;
+    const membership = db.memberships.find((m) => m.userId === user.id && m.active);
+    const roleCodes = membership?.roleCodes ?? [];
+    const intendedRole = preferredRoleForRoute(intendedTarget, roleCodes);
+    if (intendedRole || isPlatformAdmin(user)) {
+      loginAsUser(user.id, undefined, intendedRole);
+      navigate(intendedTarget);
       return;
     }
-    const membership = db.memberships.find((m) => m.userId === loggedUser.id);
-    navigate(resolveBazarLandingRoute(membership?.roleCodes || [], loggedUser.isPlatformUser));
+    const landing = landingForUser(user);
+    loginAsUser(user.id, undefined, landing.preferredRole);
+    navigate(landing.route);
   };
 
   const bazarQuickLogins = [
@@ -65,6 +91,13 @@ export const BazarLoginPage: React.FC = () => {
       userId: 'usr_orgadmin_a',
       badge: 'Sahyadri Federation',
       target: '/bazar',
+    },
+    {
+      title: 'Bazar Checker (Approvals)',
+      titleMr: 'बाजार तपासणी अधिकारी',
+      userId: 'usr_bazar_checker',
+      badge: 'Purchase Bill Checker',
+      target: '/bazar/reports',
     },
     {
       title: 'Purchase Department',
@@ -194,11 +227,9 @@ export const BazarLoginPage: React.FC = () => {
                   <button
                     key={q.userId}
                     type="button"
-                    onClick={() => {
-                      loginAsUser(q.userId);
-                      navigate(q.target);
-                    }}
-                    className="p-3 rounded-lg border border-surface-border hover:border-navy-600 hover:bg-navy-50/60 transition-colors text-left flex flex-col justify-between gap-2"
+                    disabled={!usr}
+                    onClick={() => handleQuickLogin(q.userId, q.target)}
+                    className="p-3 rounded-lg border border-surface-border hover:border-navy-600 hover:bg-navy-50/60 transition-colors text-left flex flex-col justify-between gap-2 disabled:opacity-50 disabled:cursor-not-allowed"
                   >
                     <div className="flex items-start justify-between gap-2">
                       <div>
@@ -210,7 +241,7 @@ export const BazarLoginPage: React.FC = () => {
                       </div>
                       <Users className="w-4 h-4 text-navy-700 shrink-0" />
                     </div>
-                    <Badge tone="navy">{q.badge}</Badge>
+                    <Badge tone="navy">{usr ? q.badge : 'Unavailable in this demo data'}</Badge>
                   </button>
                 );
               })}

@@ -7,6 +7,41 @@ import { Badge, Button, Card, FormField, StatusBadge, inputCls } from '../../com
 import { formatDate, uid } from '../../domain/money';
 import type { Organization } from '../../domain/types';
 
+// ---- Public form validation (EN/MR messages, shown inline under each field) ----
+type FormErrors = Record<string, string>;
+
+const validationMessages = {
+  required: { en: 'This field is required.', mr: 'हे क्षेत्र आवश्यक आहे.' },
+  mobile: {
+    en: 'Enter a valid 10-digit mobile number.',
+    mr: 'वैध १० अंकी मोबाईल नंबर टाका.',
+  },
+  pinCode: { en: 'Enter a valid 6-digit PIN code.', mr: 'वैध ६ अंकी पिन कोड टाका.' },
+  email: { en: 'Enter a valid email address.', mr: 'वैध ईमेल पत्ता टाका.' },
+  positiveInteger: {
+    en: 'Enter a whole number greater than 0.',
+    mr: '० पेक्षा मोठा पूर्णांक टाका.',
+  },
+  fixErrors: {
+    en: 'Please correct the highlighted fields and submit again.',
+    mr: 'कृपया ठळक केलेली क्षेत्रे दुरुस्त करून पुन्हा सादर करा.',
+  },
+} as const;
+
+type ValidationKey = keyof typeof validationMessages;
+const vMsg = (language: string, key: ValidationKey) =>
+  language === 'mr' ? validationMessages[key].mr : validationMessages[key].en;
+
+/** Accepts 10 digits, optionally with spaces or a +91 country code. */
+export function normalizeMobile(value: string): string {
+  const digits = value.replace(/[\s-]/g, '').replace(/^\+91/, '');
+  return digits;
+}
+const isValidMobile = (value: string) => /^[6-9]\d{9}$/.test(normalizeMobile(value));
+const isValidPinCode = (value: string) => /^[1-9]\d{5}$/.test(value.trim());
+const isValidEmail = (value: string) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value.trim());
+const isPositiveInteger = (value: string) => /^\d+$/.test(value.trim()) && Number(value) > 0;
+
 export const PublicPortalHome: React.FC = () => {
   const { t } = useTranslation();
   const navigate = useNavigate();
@@ -46,7 +81,8 @@ export const PublicPortalHome: React.FC = () => {
 
 export const OrgRegistrationPage: React.FC = () => {
   const { t } = useTranslation();
-  const { mutateDb, notify } = useApp();
+  const { mutateDb, notify, language } = useApp();
+  const [errors, setErrors] = useState<FormErrors>({});
   const [submittedRef, setSubmittedRef] = useState<string | null>(null);
   const [humanCheck, setHumanCheck] = useState(false);
   const [docName, setDocName] = useState('');
@@ -57,8 +93,38 @@ export const OrgRegistrationPage: React.FC = () => {
     expectedClusters: '2', expectedShgs: '10',
   });
 
+  const updateField = (field: keyof typeof form, value: string) => {
+    setForm((prev) => ({ ...prev, [field]: value }));
+    setErrors((prev) => ({ ...prev, [field]: '' }));
+  };
+
+  const validate = (): FormErrors => {
+    const next: FormErrors = {};
+    if (!form.organizationName.trim()) next.organizationName = vMsg(language, 'required');
+    if (!form.contactPerson.trim()) next.contactPerson = vMsg(language, 'required');
+    if (!form.mobile.trim()) next.mobile = vMsg(language, 'required');
+    else if (!isValidMobile(form.mobile)) next.mobile = vMsg(language, 'mobile');
+    if (!form.email.trim()) next.email = vMsg(language, 'required');
+    else if (!isValidEmail(form.email)) next.email = vMsg(language, 'email');
+    if (!form.district.trim()) next.district = vMsg(language, 'required');
+    if (!form.pinCode.trim()) next.pinCode = vMsg(language, 'required');
+    else if (!isValidPinCode(form.pinCode)) next.pinCode = vMsg(language, 'pinCode');
+    if (!isPositiveInteger(form.expectedClusters))
+      next.expectedClusters = vMsg(language, 'positiveInteger');
+    if (!isPositiveInteger(form.expectedShgs))
+      next.expectedShgs = vMsg(language, 'positiveInteger');
+    if (!form.address.trim()) next.address = vMsg(language, 'required');
+    return next;
+  };
+
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    const validationErrors = validate();
+    setErrors(validationErrors);
+    if (Object.keys(validationErrors).length > 0) {
+      notify('error', vMsg(language, 'fixErrors'));
+      return;
+    }
     if (!humanCheck) {
       notify('error', 'Please complete the anti-abuse verification checkbox.');
       return;
@@ -80,11 +146,11 @@ export const OrgRegistrationPage: React.FC = () => {
             state: form.state,
             pinCode: form.pinCode,
             contactPerson: form.contactPerson,
-            mobile: form.mobile,
-            email: form.email,
+            mobile: normalizeMobile(form.mobile),
+            email: form.email.trim(),
             preferredLanguage: form.preferredLanguage,
-            expectedClusters: Number(form.expectedClusters) || 1,
-            expectedShgs: Number(form.expectedShgs) || 5,
+            expectedClusters: Number(form.expectedClusters),
+            expectedShgs: Number(form.expectedShgs),
             documents: docName ? [{ id: uid('doc'), name: docName, type: 'application/pdf', sizeBytes: 240000, category: 'registration', uploadedAt: new Date().toISOString(), simulatedUrl: '#demo-doc' }] : [],
             status: 'submitted',
             submittedAt: new Date().toISOString(),
@@ -112,22 +178,22 @@ export const OrgRegistrationPage: React.FC = () => {
 
   return (
     <Card title={t('public.orgCardTitle')} subtitle="Creates a pending onboarding application for Platform Admin review." className="max-w-3xl mx-auto">
-      <form onSubmit={handleSubmit} className="space-y-4">
+      <form onSubmit={handleSubmit} className="space-y-4" noValidate>
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-          <FormField label="Organization Name (EN)" required><input className={inputCls} value={form.organizationName} onChange={(e) => setForm({ ...form, organizationName: e.target.value })} required /></FormField>
+          <FormField label="Organization Name (EN)" required error={errors.organizationName}><input className={inputCls} value={form.organizationName} onChange={(e) => updateField('organizationName', e.target.value)} aria-invalid={Boolean(errors.organizationName)} /></FormField>
           <FormField label="Organization Name (मराठी)"><input className={inputCls} value={form.organizationNameMr} onChange={(e) => setForm({ ...form, organizationNameMr: e.target.value })} /></FormField>
           <FormField label="Organization Type"><select className={inputCls} value={form.organizationType} onChange={(e) => setForm({ ...form, organizationType: e.target.value as Organization['type'] })}><option value="federation">Federation</option><option value="ngo">NGO</option><option value="trust">Trust</option><option value="cooperative">Cooperative</option></select></FormField>
           <FormField label="Registration Number (Optional)"><input className={inputCls} value={form.registrationNumber} onChange={(e) => setForm({ ...form, registrationNumber: e.target.value })} /></FormField>
-          <FormField label="Contact Person" required><input className={inputCls} value={form.contactPerson} onChange={(e) => setForm({ ...form, contactPerson: e.target.value })} required /></FormField>
-          <FormField label="Mobile" required><input className={inputCls} value={form.mobile} onChange={(e) => setForm({ ...form, mobile: e.target.value })} required /></FormField>
-          <FormField label="Email" required><input type="email" className={inputCls} value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} required /></FormField>
-          <FormField label="District" required><input className={inputCls} value={form.district} onChange={(e) => setForm({ ...form, district: e.target.value })} required /></FormField>
-          <FormField label="PIN Code" required><input className={inputCls} value={form.pinCode} onChange={(e) => setForm({ ...form, pinCode: e.target.value })} required /></FormField>
+          <FormField label="Contact Person" required error={errors.contactPerson}><input className={inputCls} value={form.contactPerson} onChange={(e) => updateField('contactPerson', e.target.value)} aria-invalid={Boolean(errors.contactPerson)} /></FormField>
+          <FormField label="Mobile" required error={errors.mobile}><input className={inputCls} inputMode="tel" autoComplete="tel" maxLength={13} placeholder="10-digit mobile" value={form.mobile} onChange={(e) => updateField('mobile', e.target.value)} aria-invalid={Boolean(errors.mobile)} /></FormField>
+          <FormField label="Email" required error={errors.email}><input type="email" className={inputCls} autoComplete="email" value={form.email} onChange={(e) => updateField('email', e.target.value)} aria-invalid={Boolean(errors.email)} /></FormField>
+          <FormField label="District" required error={errors.district}><input className={inputCls} value={form.district} onChange={(e) => updateField('district', e.target.value)} aria-invalid={Boolean(errors.district)} /></FormField>
+          <FormField label="PIN Code" required error={errors.pinCode}><input className={inputCls} inputMode="numeric" autoComplete="postal-code" maxLength={6} placeholder="6-digit PIN" value={form.pinCode} onChange={(e) => updateField('pinCode', e.target.value)} aria-invalid={Boolean(errors.pinCode)} /></FormField>
           <FormField label="Preferred Language"><select className={inputCls} value={form.preferredLanguage} onChange={(e) => setForm({ ...form, preferredLanguage: e.target.value as 'en' | 'mr' })}><option value="en">English</option><option value="mr">Marathi (मराठी)</option></select></FormField>
-          <FormField label="Expected Clusters"><input type="number" className={inputCls} value={form.expectedClusters} onChange={(e) => setForm({ ...form, expectedClusters: e.target.value })} /></FormField>
-          <FormField label="Expected SHGs"><input type="number" className={inputCls} value={form.expectedShgs} onChange={(e) => setForm({ ...form, expectedShgs: e.target.value })} /></FormField>
+          <FormField label="Expected Clusters" required error={errors.expectedClusters}><input type="number" min={1} step={1} className={inputCls} value={form.expectedClusters} onChange={(e) => updateField('expectedClusters', e.target.value)} aria-invalid={Boolean(errors.expectedClusters)} /></FormField>
+          <FormField label="Expected SHGs" required error={errors.expectedShgs}><input type="number" min={1} step={1} className={inputCls} value={form.expectedShgs} onChange={(e) => updateField('expectedShgs', e.target.value)} aria-invalid={Boolean(errors.expectedShgs)} /></FormField>
         </div>
-        <FormField label="Address" required><input className={inputCls} value={form.address} onChange={(e) => setForm({ ...form, address: e.target.value })} required /></FormField>
+        <FormField label="Address" required error={errors.address}><input className={inputCls} value={form.address} onChange={(e) => updateField('address', e.target.value)} aria-invalid={Boolean(errors.address)} /></FormField>
 
         <div className="p-3 rounded-lg border border-dashed border-surface-border bg-surface-muted flex items-center justify-between text-xs">
           <span className="flex items-center gap-2 text-slate-600"><Upload className="w-4 h-4" /> {docName || t('public.uploadDoc')}</span>
@@ -150,10 +216,33 @@ export const ShgMemberRegistrationPage: React.FC = () => {
   const { t } = useTranslation();
   const [submittedRef, setSubmittedRef] = useState<string | null>(null);
   const [humanCheck, setHumanCheck] = useState(false);
+  const [errors, setErrors] = useState<FormErrors>({});
   const [form, setForm] = useState({ applicationType: 'member_registration' as 'member_registration' | 'shg_registration', organizationId: db.organizations[0]?.id || '', applicantName: '', mobile: '', email: '', village: '' });
+
+  const updateField = (field: keyof typeof form, value: string) => {
+    setForm((prev) => ({ ...prev, [field]: value }));
+    setErrors((prev) => ({ ...prev, [field]: '' }));
+  };
+
+  const validate = (): FormErrors => {
+    const next: FormErrors = {};
+    if (!form.organizationId) next.organizationId = vMsg(language, 'required');
+    if (!form.applicantName.trim()) next.applicantName = vMsg(language, 'required');
+    if (!form.mobile.trim()) next.mobile = vMsg(language, 'required');
+    else if (!isValidMobile(form.mobile)) next.mobile = vMsg(language, 'mobile');
+    if (form.email.trim() && !isValidEmail(form.email)) next.email = vMsg(language, 'email');
+    if (!form.village.trim()) next.village = vMsg(language, 'required');
+    return next;
+  };
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    const validationErrors = validate();
+    setErrors(validationErrors);
+    if (Object.keys(validationErrors).length > 0) {
+      notify('error', vMsg(language, 'fixErrors'));
+      return;
+    }
     if (!humanCheck) {
       notify('error', 'Please complete verification.');
       return;
@@ -166,8 +255,8 @@ export const ShgMemberRegistrationPage: React.FC = () => {
         applications: [
           {
             id: uid('app'), referenceNumber: ref, applicationType: form.applicationType,
-            organizationId: form.organizationId, applicantName: form.applicantName,
-            mobile: form.mobile, email: form.email, payload: { village: form.village },
+            organizationId: form.organizationId, applicantName: form.applicantName.trim(),
+            mobile: normalizeMobile(form.mobile), email: form.email.trim(), payload: { village: form.village.trim() },
             documents: [], status: 'submitted', submittedAt: new Date().toISOString(),
           },
           ...prev.applications,
@@ -192,23 +281,24 @@ export const ShgMemberRegistrationPage: React.FC = () => {
 
   return (
     <Card title={t('public.shgCardTitle')} subtitle="No instant active records — reviewed by your organization administrator." className="max-w-2xl mx-auto">
-      <form onSubmit={handleSubmit} className="space-y-3">
+      <form onSubmit={handleSubmit} className="space-y-3" noValidate>
         <FormField label="Application Type">
           <select className={inputCls} value={form.applicationType} onChange={(e) => setForm({ ...form, applicationType: e.target.value as 'member_registration' | 'shg_registration' })}>
             <option value="member_registration">Member Registration Request</option>
             <option value="shg_registration">New SHG Registration Request</option>
           </select>
         </FormField>
-        <FormField label="Select Organization" required>
-          <select className={inputCls} value={form.organizationId} onChange={(e) => setForm({ ...form, organizationId: e.target.value })}>
+        <FormField label="Select Organization" required error={errors.organizationId}>
+          <select className={inputCls} value={form.organizationId} onChange={(e) => updateField('organizationId', e.target.value)} aria-invalid={Boolean(errors.organizationId)}>
             {db.organizations.map((o) => <option key={o.id} value={o.id}>{language === 'mr' ? o.nameMr : o.nameEn}</option>)}
           </select>
         </FormField>
-        <FormField label="Full Name / Proposed SHG Name" required><input className={inputCls} value={form.applicantName} onChange={(e) => setForm({ ...form, applicantName: e.target.value })} required /></FormField>
+        <FormField label="Full Name / Proposed SHG Name" required error={errors.applicantName}><input className={inputCls} value={form.applicantName} onChange={(e) => updateField('applicantName', e.target.value)} aria-invalid={Boolean(errors.applicantName)} /></FormField>
         <div className="grid grid-cols-2 gap-3">
-          <FormField label="Mobile" required><input className={inputCls} value={form.mobile} onChange={(e) => setForm({ ...form, mobile: e.target.value })} required /></FormField>
-          <FormField label="Village / Ward" required><input className={inputCls} value={form.village} onChange={(e) => setForm({ ...form, village: e.target.value })} required /></FormField>
+          <FormField label="Mobile" required error={errors.mobile}><input className={inputCls} inputMode="tel" autoComplete="tel" maxLength={13} placeholder="10-digit mobile" value={form.mobile} onChange={(e) => updateField('mobile', e.target.value)} aria-invalid={Boolean(errors.mobile)} /></FormField>
+          <FormField label="Village / Ward" required error={errors.village}><input className={inputCls} value={form.village} onChange={(e) => updateField('village', e.target.value)} aria-invalid={Boolean(errors.village)} /></FormField>
         </div>
+        <FormField label="Email (Optional)" error={errors.email}><input type="email" className={inputCls} autoComplete="email" value={form.email} onChange={(e) => updateField('email', e.target.value)} aria-invalid={Boolean(errors.email)} /></FormField>
         <label className="flex items-center gap-2 p-3 rounded-lg bg-navy-50 border border-navy-200 text-xs text-navy-900">
           <input type="checkbox" checked={humanCheck} onChange={(e) => setHumanCheck(e.target.checked)} />
           <span>{t('public.securityCheckLabel')}</span>

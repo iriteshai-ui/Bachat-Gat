@@ -21,6 +21,13 @@ import {
 } from 'lucide-react';
 import { useApp } from '../../services/appContext';
 import { AccessRestricted, Badge, LanguageToggle } from '../ui';
+import {
+  effectivePortalRoleCodes,
+  hasRolePermission,
+  landingRouteForRoles,
+  type PortalAccessContext,
+} from '../../domain/rbac';
+import type { PermissionResource } from '../../domain/types';
 
 interface BazarNavItem {
   to: string;
@@ -39,13 +46,17 @@ export const BazarLayout: React.FC = () => {
     currentUser,
     currentOrg,
     currentMembership,
+    session,
     switchOrganization,
     switchRole,
     logout,
     resetDemoData,
     language,
-    can,
     isPlatformMode,
+    isPlatformAdmin,
+    demoMode,
+    setDemoMode,
+    canResetDemoData,
   } = useApp();
 
   const [collapsed, setCollapsed] = useState(false);
@@ -53,6 +64,18 @@ export const BazarLayout: React.FC = () => {
 
   const bazarEnabledGlobally = db.platformSettings.globalModules.bazar !== false;
   const bazarEnabledForOrg = isPlatformMode || currentOrg?.bazarEnabled !== false;
+
+  const accessCtx: PortalAccessContext = {
+    user: currentUser,
+    membership: currentMembership,
+    activeRoleCode: session.activeRoleCode,
+    roles: db.roles,
+    demoMode,
+  };
+  // Nav visibility follows assigned roles (Demo Mode: impersonated role only).
+  const hasPerm = (resources: PermissionResource[]) =>
+    isPlatformAdmin ||
+    hasRolePermission(db.roles, effectivePortalRoleCodes(accessCtx), resources, 'view');
 
   const pendingApprovals = (db.bazar?.approvals || []).filter(
     (a) => (!currentOrg || a.organizationId === currentOrg.id) && a.status === 'pending'
@@ -65,60 +88,80 @@ export const BazarLayout: React.FC = () => {
       icon: <LayoutDashboard className="w-4 h-4" />,
       end: true,
       visible:
-        can('bazar_admin', 'view').allowed ||
-        can('bazar_reports', 'view').allowed ||
-        can('bazar_purchase', 'view').allowed ||
-        can('bazar_inventory', 'view').allowed ||
-        can('bazar_seller', 'view').allowed,
+        hasPerm(['bazar_admin']) ||
+        hasPerm(['bazar_reports']) ||
+        hasPerm(['bazar_purchase']) ||
+        hasPerm(['bazar_inventory']) ||
+        hasPerm(['bazar_seller']),
     },
     {
       to: '/bazar/storefront',
       labelKey: 'bazar.storefront',
       icon: <ShoppingBag className="w-4 h-4" />,
-      visible: can('bazar_storefront', 'view').allowed,
+      visible: hasPerm(['bazar_storefront']),
     },
     {
       to: '/bazar/orders',
       labelKey: 'bazar.ordersAndDemands',
       icon: <ClipboardList className="w-4 h-4" />,
-      visible: can('bazar_storefront', 'view').allowed || can('bazar_demands', 'view').allowed || can('bazar_seller', 'view').allowed,
+      visible: hasPerm(['bazar_storefront']) || hasPerm(['bazar_demands']) || hasPerm(['bazar_seller']),
     },
     {
       to: '/bazar/sellers',
       labelKey: 'bazar.sellersAndProducts',
       icon: <PackageCheck className="w-4 h-4" />,
-      visible: can('bazar_seller', 'view').allowed || can('bazar_admin', 'view').allowed,
+      visible: hasPerm(['bazar_seller']) || hasPerm(['bazar_admin']),
     },
     {
       to: '/bazar/purchase',
       labelKey: 'bazar.purchaseAndStock',
       icon: <Boxes className="w-4 h-4" />,
-      visible: can('bazar_purchase', 'view').allowed || can('bazar_inventory', 'view').allowed,
+      visible: hasPerm(['bazar_purchase']) || hasPerm(['bazar_inventory']),
     },
     {
       to: '/bazar/creditors',
       labelKey: 'bazar.creditorsAndFormats',
       icon: <FileSpreadsheet className="w-4 h-4" />,
-      visible: can('bazar_purchase', 'view').allowed || can('bazar_reports', 'view').allowed,
+      visible: hasPerm(['bazar_purchase']) || hasPerm(['bazar_reports']),
     },
     {
       to: '/bazar/sales',
       labelKey: 'bazar.salesAndPayments',
       icon: <CreditCard className="w-4 h-4" />,
-      visible: can('bazar_sales', 'view').allowed || can('bazar_seller', 'view').allowed || can('bazar_storefront', 'view').allowed,
+      visible: hasPerm(['bazar_sales']) || hasPerm(['bazar_seller']) || hasPerm(['bazar_storefront']),
     },
     {
       to: '/bazar/reports',
       labelKey: 'bazar.reportsAndAudit',
       icon: <BarChart3 className="w-4 h-4" />,
       badgeCount: pendingApprovals,
-      visible: can('bazar_reports', 'view').allowed || can('bazar_admin', 'view').allowed,
+      visible: hasPerm(['bazar_reports']) || hasPerm(['bazar_admin']),
     },
   ].filter((item) => item.visible);
 
-  const availableRoles = db.roles.filter((r) =>
-    r.level === 'organization' && (r.organizationId === null || r.organizationId === currentOrg?.id)
+  // Org switcher: own memberships only, unless Demo Mode is explicitly ON.
+  const myOrganizations = db.organizations.filter((o) =>
+    db.memberships.some((m) => m.userId === currentUser?.id && m.organizationId === o.id && m.active)
   );
+  const switchableOrganizations = demoMode ? db.organizations : myOrganizations;
+  const orgSwitcherLocked = !demoMode && switchableOrganizations.length <= 1;
+
+  // Role switcher: assigned roles only, unless Demo Mode is explicitly ON.
+  const availableRoles = demoMode
+    ? db.roles.filter(
+        (r) => r.level === 'organization' && (r.organizationId === null || r.organizationId === currentOrg?.id)
+      )
+    : db.roles.filter(
+        (r) =>
+          (currentMembership?.roleCodes.includes(r.code) ?? false) &&
+          (r.organizationId === null || r.organizationId === currentOrg?.id)
+      );
+  const showRoleSwitcher = demoMode || availableRoles.length > 1;
+
+  const backRoute = landingRouteForRoles(effectivePortalRoleCodes(accessCtx), db.roles, {
+    isPlatformAdmin,
+    hasLinkedMember: Boolean(currentMembership?.linkedMemberId),
+  });
 
   const sidebarContent = (
     <div className="flex flex-col h-full bg-navy-900 text-navy-100 select-none">
@@ -168,7 +211,7 @@ export const BazarLayout: React.FC = () => {
 
         <div className="pt-4 mt-4 border-t border-navy-800">
           <button
-            onClick={() => navigate(currentMembership?.roleCodes.includes('member') ? '/member' : '/app')}
+            onClick={() => navigate(backRoute.startsWith('/bazar') ? '/bazar/storefront' : backRoute)}
             className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-xs font-medium text-amber-300 hover:bg-navy-800"
           >
             <ArrowLeft className="w-4 h-4 shrink-0" />
@@ -205,19 +248,54 @@ export const BazarLayout: React.FC = () => {
       )}
 
       <div className="flex-1 flex flex-col min-w-0 overflow-hidden">
-        <div className="bg-amber-50 border-b border-amber-200 px-4 py-1 flex flex-wrap items-center justify-between gap-2 text-[11px] text-amber-900 no-print">
-          <div className="flex items-center gap-2 font-medium">
+        <div
+          className={`border-b px-4 py-1 flex flex-wrap items-center justify-between gap-2 text-[11px] no-print ${
+            demoMode
+              ? 'bg-rose-100 border-rose-300 text-rose-900'
+              : 'bg-amber-50 border-amber-200 text-amber-900'
+          }`}
+        >
+          <div className="flex flex-wrap items-center gap-2 font-medium">
             <Store className="w-3.5 h-3.5 shrink-0" />
             <span>Bachat Gat Bazar • Internal SHG Ecosystem B2B & B2C Marketplace</span>
+            <label
+              className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full border font-semibold cursor-pointer ${
+                demoMode
+                  ? 'bg-rose-600 border-rose-700 text-white'
+                  : 'bg-white border-amber-300 text-amber-900'
+              }`}
+              title={
+                language === 'mr'
+                  ? 'डेमो मोड चालू केल्यावर संस्था/भूमिका बदलता येईल (फक्त पाहण्यासाठी)'
+                  : 'Demo Mode unlocks organization/role switching for exploration only'
+              }
+            >
+              <input
+                type="checkbox"
+                checked={demoMode}
+                onChange={(e) => setDemoMode(e.target.checked)}
+                className="w-3.5 h-3.5 accent-rose-600"
+              />
+              {language === 'mr' ? 'डेमो मोड' : 'Demo Mode'}: {demoMode ? 'ON' : 'OFF'}
+            </label>
+            {demoMode && (
+              <span className="font-semibold">
+                {language === 'mr'
+                  ? '⚠ डेमो मोड चालू आहे — बदललेल्या संस्था/भूमिका खऱ्या परवानग्या नाहीत'
+                  : '⚠ Demo Mode is ON — switched organization/role is not your real permission'}
+              </span>
+            )}
           </div>
-          <button
-            onClick={() => {
-              if (window.confirm(t('app.resetConfirm'))) resetDemoData();
-            }}
-            className="inline-flex items-center gap-1 text-amber-900 hover:underline font-medium"
-          >
-            <RefreshCcw className="w-3 h-3" /> {t('app.resetDemo')}
-          </button>
+          {canResetDemoData && (
+            <button
+              onClick={() => {
+                if (window.confirm(t('app.resetConfirm'))) resetDemoData();
+              }}
+              className="inline-flex items-center gap-1 hover:underline font-medium"
+            >
+              <RefreshCcw className="w-3 h-3" /> {t('app.resetDemo')}
+            </button>
+          )}
         </div>
 
         <header className="h-14 bg-white border-b border-surface-border px-3 sm:px-5 flex items-center justify-between gap-3 shrink-0 no-print">
@@ -228,25 +306,53 @@ export const BazarLayout: React.FC = () => {
             <select
               value={currentOrg?.id || ''}
               onChange={(e) => switchOrganization(e.target.value)}
-              className="text-xs font-medium bg-navy-50 border border-surface-border rounded-lg px-2.5 py-1.5 text-navy-900 max-w-[240px] truncate"
+              disabled={orgSwitcherLocked}
+              aria-label={`${t('app.switchOrg')}${demoMode ? ' (Demo Mode)' : ''}`}
+              title={
+                demoMode
+                  ? 'Demo Mode: switching organization for exploration only'
+                  : orgSwitcherLocked
+                    ? 'Locked to your own organization'
+                    : undefined
+              }
+              className={`text-xs font-medium border rounded-lg px-2.5 py-1.5 max-w-[240px] truncate disabled:opacity-80 ${
+                demoMode
+                  ? 'bg-rose-50 border-rose-400 text-rose-900'
+                  : 'bg-navy-50 border-surface-border text-navy-900'
+              }`}
             >
-              {db.organizations.map((o) => (
+              {switchableOrganizations.map((o) => (
                 <option key={o.id} value={o.id}>
                   {language === 'mr' ? o.nameMr : o.nameEn}
                 </option>
               ))}
+              {currentOrg && !switchableOrganizations.some((o) => o.id === currentOrg.id) && (
+                <option value={currentOrg.id}>
+                  {language === 'mr' ? currentOrg.nameMr : currentOrg.nameEn}
+                </option>
+              )}
             </select>
-            {currentUser?.isPlatformUser && currentOrg && (
+            {showRoleSwitcher && currentOrg && (
               <select
-                value={currentMembership?.roleCodes[0] || 'bazar_admin'}
+                value={session.activeRoleCode || ''}
                 onChange={(e) => switchRole(e.target.value)}
-                className="hidden md:block text-xs bg-white border border-surface-border rounded-lg px-2.5 py-1.5 text-slate-700"
+                aria-label={`${t('app.switchRole')}${demoMode ? ' (Demo Mode)' : ''}`}
+                title={demoMode ? 'Demo Mode: switching role for exploration only' : undefined}
+                className={`${demoMode ? 'block' : 'hidden md:block'} text-xs border rounded-lg px-2.5 py-1.5 max-w-[150px] md:max-w-none ${
+                  demoMode
+                    ? 'bg-rose-50 border-rose-400 text-rose-900'
+                    : 'bg-white border-surface-border text-slate-700'
+                }`}
               >
                 {availableRoles.map((r) => (
                   <option key={r.id} value={r.code}>
                     Role: {language === 'mr' ? r.nameMr : r.nameEn}
                   </option>
                 ))}
+                {session.activeRoleCode &&
+                  !availableRoles.some((r) => r.code === session.activeRoleCode) && (
+                    <option value={session.activeRoleCode}>Role: {session.activeRoleCode}</option>
+                  )}
               </select>
             )}
           </div>

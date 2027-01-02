@@ -6,9 +6,15 @@
 import {
   buildBazarPaymentVoucher,
   buildBazarPurchaseVoucher,
+  buildBazarReversalVoucher,
+  buildBazarSalesReturnVoucher,
   buildBazarSalesVoucher,
+  computeCreditorIndividualLedger,
   computePurchaseItemMetrics,
+  deriveBazarAvailableQty,
   getBazarSettingsForOrg,
+  isBazarOrgWideRole,
+  isValidGstPercent,
 } from '../domain/bazarEngine';
 import type {
   BazarApproval,
@@ -37,6 +43,8 @@ export interface BazarActionActor {
   userId: string;
   userName: string;
   roleCode: string;
+  /** Active role(s) only; intersected with the stored membership in the service layer. */
+  roleCodes?: string[];
 }
 
 export interface BazarActionResult {
@@ -95,25 +103,142 @@ function syncProductAvailableQty(
 ): BazarProduct[] {
   return products.map((p) => {
     if (p.id !== productId || p.sellerId !== sellerId) return p;
-    const moves = movements.filter(
-      (m) => m.productId === p.id && m.sellerId === sellerId && m.approvalStatus === 'approved'
-    );
-    let qty = p.openingStockQty;
-    for (const m of moves) {
-      if (
-        m.movementType === 'opening' ||
-        m.movementType === 'purchase' ||
-        m.movementType === 'sale_return' ||
-        m.movementType === 'adjustment_in' ||
-        m.movementType === 'transfer_in'
-      ) {
-        qty += m.quantity;
-      } else {
-        qty -= m.quantity;
-      }
-    }
-    return { ...p, availableQty: Math.max(0, qty), updatedAt: new Date().toISOString().slice(0, 10) };
+    // Single canonical derivation, never clamped (oversell stays visible).
+    return {
+      ...p,
+      availableQty: deriveBazarAvailableQty(p, movements),
+      updatedAt: new Date().toISOString().slice(0, 10),
+    };
   });
+}
+
+// ---------- Validation helpers (visible errors, no silent clamping) ----------
+const fail = (db: DatabaseState, message: string): BazarActionResult => ({ ok: false, message, db });
+const isPosQty = (v: number) => Number.isFinite(v) && v > 0;
+const isNonNeg = (v: number) => Number.isFinite(v) && v >= 0;
+const isPosPaise = (v: number) => Number.isFinite(v) && Number.isInteger(v) && v > 0;
+const isNonNegPaise = (v: number) => Number.isFinite(v) && Number.isInteger(v) && v >= 0;
+const rupees = (paise: number) => `₹${(paise / 100).toFixed(2)}`;
+
+// ---------- Actor scope / authorization ----------
+interface ActorScope {
+  roles: string[];
+  orgWide: boolean;
+  platform: boolean;
+  linkedMemberId?: string;
+  assignedShgIds: string[];
+  assignedClusterIds: string[];
+  known: boolean;
+}
+
+function resolveActor(db: DatabaseState, actor: BazarActionActor, organizationId: string): ActorScope {
+  const user = db.users.find((u) => u.id === actor.userId);
+  const membership = db.memberships.find(
+    (m) => m.userId === actor.userId && m.organizationId === organizationId && m.active
+  );
+  const claimed = actor.roleCodes?.length ? actor.roleCodes : [actor.roleCode];
+  let roles: string[];
+  if (user?.isPlatformUser) {
+    roles = claimed.filter((r) => r.startsWith('platform_') || r === user.platformRoleCode);
+    if (roles.length === 0 && user.platformRoleCode) roles = [user.platformRoleCode];
+  } else if (membership) {
+    // A caller cannot claim a role the stored membership does not hold.
+    roles = claimed.filter((r) => membership.roleCodes.includes(r));
+  } else {
+    roles = [];
+  }
+  return {
+    roles,
+    orgWide: isBazarOrgWideRole(roles),
+    platform: Boolean(user?.isPlatformUser),
+    linkedMemberId: membership?.linkedMemberId,
+    assignedShgIds: membership?.assignedShgIds || [],
+    assignedClusterIds: membership?.assignedClusterIds || [],
+    known: Boolean(membership || user?.isPlatformUser),
+  };
+}
+
+const hasAnyRole = (scope: ActorScope, roles: string[]) => scope.roles.some((r) => roles.includes(r));
+
+/** Seller-side of an order/invoice/return: the seller, their SHG/cluster reps, or org-wide. */
+function isSellerSide(
+  scope: ActorScope,
+  rec: { sellerMemberId?: string; sellerShgId?: string; sellerClusterId?: string }
+): boolean {
+  if (scope.orgWide) return true;
+  if (scope.linkedMemberId && rec.sellerMemberId === scope.linkedMemberId) return true;
+  if (
+    rec.sellerShgId &&
+    scope.assignedShgIds.includes(rec.sellerShgId) &&
+    hasAnyRole(scope, ['bazar_seller', 'shg_admin', 'secretary', 'accountant'])
+  )
+    return true;
+  if (
+    rec.sellerClusterId &&
+    scope.assignedClusterIds.includes(rec.sellerClusterId) &&
+    hasAnyRole(scope, ['cluster_admin', 'bazar_cluster_rep'])
+  )
+    return true;
+  return false;
+}
+
+function isBuyerSide(
+  scope: ActorScope,
+  actor: BazarActionActor,
+  rec: { buyerMemberId?: string; buyerShgId?: string; buyerClusterId?: string; createdByUserId?: string }
+): boolean {
+  if (scope.orgWide) return true;
+  if (rec.createdByUserId && rec.createdByUserId === actor.userId) return true;
+  if (scope.linkedMemberId && rec.buyerMemberId === scope.linkedMemberId) return true;
+  if (
+    rec.buyerShgId &&
+    scope.assignedShgIds.includes(rec.buyerShgId) &&
+    hasAnyRole(scope, ['bazar_shg_rep', 'shg_admin', 'secretary', 'accountant', 'bazar_buyer', 'member'])
+  )
+    return true;
+  if (
+    rec.buyerClusterId &&
+    scope.assignedClusterIds.includes(rec.buyerClusterId) &&
+    hasAnyRole(scope, ['cluster_admin', 'bazar_cluster_rep'])
+  )
+    return true;
+  return false;
+}
+
+const FINANCE_ROLES = ['accountant', 'treasurer'];
+const isFinance = (scope: ActorScope) => scope.orgWide || hasAnyRole(scope, FINANCE_ROLES);
+
+function approvedReturnPaise(bazar: BazarDatabaseSlice, salesInvoiceId: string): number {
+  return bazar.salesReturns
+    .filter((r) => r.salesInvoiceId === salesInvoiceId && r.approvalStatus === 'approved')
+    .reduce((sum, r) => sum + r.refundAmountPaise, 0);
+}
+
+function refundPaidPaise(bazar: BazarDatabaseSlice, salesInvoiceId: string): number {
+  return bazar.payments
+    .filter((pay) => pay.direction === 'customer_refund' && pay.salesInvoiceId === salesInvoiceId)
+    .reduce((sum, pay) => sum + pay.amountPaise, 0);
+}
+
+/** Amount still collectible on an invoice after approved returns and refunds paid. */
+function invoiceDuePaise(bazar: BazarDatabaseSlice, inv: BazarSalesInvoice): number {
+  return (
+    inv.grossAmountPaise -
+    approvedReturnPaise(bazar, inv.id) -
+    inv.paidAmountPaise +
+    refundPaidPaise(bazar, inv.id)
+  );
+}
+
+function invoicePaymentStatus(
+  bazar: BazarDatabaseSlice,
+  inv: BazarSalesInvoice,
+  paidAmountPaise: number
+): BazarSalesInvoice['paymentStatus'] {
+  const due =
+    inv.grossAmountPaise - approvedReturnPaise(bazar, inv.id) - paidAmountPaise + refundPaidPaise(bazar, inv.id);
+  if (due <= 0) return paidAmountPaise > 0 || approvedReturnPaise(bazar, inv.id) > 0 ? 'paid' : 'pending';
+  return paidAmountPaise > 0 ? 'partial' : 'pending';
 }
 
 // ---------- SELLER ONBOARDING & APPROVAL ----------
@@ -130,8 +255,19 @@ export function registerBazarSeller(
   actor: BazarActionActor
 ): BazarActionResult {
   const bazar = getBazar(db);
+  const scope = resolveActor(db, actor, input.organizationId);
+  if (!scope.known) return fail(db, 'Not authorized: no active membership in this organization.');
+  if (!input.shopNameEn.trim()) return fail(db, 'Shop name is required.');
   const member = db.members.find((m) => m.id === input.memberId && m.organizationId === input.organizationId);
   if (!member) return { ok: false, message: 'Member not found in active organization.', db };
+  if (
+    !scope.orgWide &&
+    scope.linkedMemberId !== member.id &&
+    !scope.assignedShgIds.includes(member.shgId) &&
+    !scope.assignedClusterIds.includes(member.clusterId)
+  ) {
+    return fail(db, 'Not authorized: you can only register sellers within your own SHG/cluster scope.');
+  }
   const shg = db.shgs.find((s) => s.id === member.shgId && s.organizationId === input.organizationId);
   const cluster = db.clusters.find((c) => c.id === member.clusterId && c.organizationId === input.organizationId);
   if (!shg || !cluster) return { ok: false, message: 'Member SHG or Cluster record is invalid.', db };
@@ -216,6 +352,19 @@ export function transitionBazarSellerStatus(
   const bazar = getBazar(db);
   const seller = bazar.sellers.find((s) => s.id === sellerId);
   if (!seller) return { ok: false, message: 'Seller not found.', db };
+  const scope = resolveActor(db, actor, seller.organizationId);
+  if (!scope.known) return fail(db, 'Not authorized: no active membership in this organization.');
+  if ((nextStatus === 'approved' || nextStatus === 'rejected' || nextStatus === 'under_review') && !scope.orgWide) {
+    return fail(db, 'Not authorized: only Bazar Admin/Manager can review or approve seller registrations.');
+  }
+  if (
+    nextStatus === 'submitted' &&
+    !scope.orgWide &&
+    scope.linkedMemberId !== seller.memberId &&
+    !scope.assignedShgIds.includes(seller.shgId)
+  ) {
+    return fail(db, 'Not authorized: you can only submit your own seller registration.');
+  }
 
   const now = new Date().toISOString().slice(0, 10);
   const updated: BazarSeller = {
@@ -302,8 +451,33 @@ export function createOrUpdateBazarProduct(
   actor: BazarActionActor
 ): BazarActionResult {
   const bazar = getBazar(db);
+  const scope = resolveActor(db, actor, input.organizationId);
+  if (!scope.known) return fail(db, 'Not authorized: no active membership in this organization.');
   const seller = bazar.sellers.find((s) => s.id === input.sellerId && s.organizationId === input.organizationId);
   if (!seller) return { ok: false, message: 'Seller not found in organization.', db };
+  if (
+    !scope.orgWide &&
+    scope.linkedMemberId !== seller.memberId &&
+    !scope.assignedShgIds.includes(seller.shgId)
+  ) {
+    return fail(db, 'Not authorized: you can only manage products for your own seller account / SHG scope.');
+  }
+  if (!input.itemCode.trim() || !input.nameEn.trim()) return fail(db, 'Item code and product name are required.');
+  if (!isPosPaise(input.purchaseRatePaise)) return fail(db, 'Purchase rate must be greater than ₹0.');
+  if (!isNonNegPaise(input.directExpensePaise)) return fail(db, 'Direct expense cannot be negative.');
+  if (!isPosPaise(input.wholesaleRatePaise)) return fail(db, 'Wholesale rate must be greater than ₹0.');
+  if (!isPosPaise(input.retailRatePaise)) return fail(db, 'Retail rate must be greater than ₹0.');
+  if (!isPosPaise(input.mrpPaise)) return fail(db, 'MRP must be greater than ₹0.');
+  if (!isValidGstPercent(input.gstPercent)) return fail(db, 'GST percent must be between 0% and 28%.');
+  if (!isNonNegPaise(input.discountPaise)) return fail(db, 'Discount cannot be negative.');
+  if (input.discountPaise > Math.min(input.retailRatePaise, input.wholesaleRatePaise)) {
+    return fail(
+      db,
+      `Discount ${rupees(input.discountPaise)} exceeds the selling price (wholesale ${rupees(input.wholesaleRatePaise)} / retail ${rupees(input.retailRatePaise)}). Discount is capped at the price.`
+    );
+  }
+  if (!isNonNeg(input.openingStockQty)) return fail(db, 'Opening stock cannot be negative.');
+  if (!isNonNeg(input.minimumStockQty)) return fail(db, 'Minimum stock cannot be negative.');
   if (input.submitForApproval && seller.approvalStatus !== 'approved') {
     return { ok: false, message: 'Only approved sellers can submit products for marketplace listing.', db };
   }
@@ -322,9 +496,18 @@ export function createOrUpdateBazarProduct(
   if (input.id) {
     const existing = bazar.products.find((p) => p.id === input.id);
     if (!existing) return { ok: false, message: 'Product not found.', db };
+    if (existing.sellerId !== seller.id && !scope.orgWide) {
+      return fail(db, 'Not authorized: product belongs to another seller.');
+    }
+    const { submitForApproval: _ignored, ...productInput } = input;
     const updated: BazarProduct = {
       ...existing,
-      ...input,
+      ...productInput,
+      // Opening stock and approval state are not editable through the product
+      // form; availability is re-derived from opening + movements.
+      openingStockQty: existing.openingStockQty,
+      approvalStatus: existing.approvalStatus,
+      availableQty: deriveBazarAvailableQty(existing, bazar.stockMovements),
       landedCostPaise,
       updatedAt: now,
     };
@@ -359,15 +542,16 @@ export function createOrUpdateBazarProduct(
 
   const id = uid('bp');
   const status = input.submitForApproval ? 'submitted' : 'draft';
+  const { submitForApproval: _submitFlag, ...newProductInput } = input;
   const product: BazarProduct = {
-    ...input,
+    ...newProductInput,
     id,
     sellerId: seller.id,
     sellerMemberId: seller.memberId,
     sellerShgId: seller.shgId,
     sellerClusterId: seller.clusterId,
     landedCostPaise,
-    availableQty: Math.max(0, input.openingStockQty),
+    availableQty: input.openingStockQty,
     approvalStatus: status,
     createdAt: now,
     updatedAt: now,
@@ -423,6 +607,19 @@ export function transitionBazarProductApproval(
   const bazar = getBazar(db);
   const product = bazar.products.find((p) => p.id === productId);
   if (!product) return { ok: false, message: 'Product not found.', db };
+  const scope = resolveActor(db, actor, product.organizationId);
+  if (!scope.known) return fail(db, 'Not authorized: no active membership in this organization.');
+  if ((nextStatus === 'approved' || nextStatus === 'rejected') && !scope.orgWide) {
+    return fail(db, 'Not authorized: only Bazar Admin/Manager can approve or reject product listings.');
+  }
+  if (
+    nextStatus === 'submitted' &&
+    !scope.orgWide &&
+    scope.linkedMemberId !== product.sellerMemberId &&
+    !scope.assignedShgIds.includes(product.sellerShgId)
+  ) {
+    return fail(db, 'Not authorized: you can only submit your own products.');
+  }
   const seller = bazar.sellers.find((s) => s.id === product.sellerId);
   if (nextStatus === 'approved' && (!seller || seller.approvalStatus !== 'approved')) {
     return { ok: false, message: 'Seller must be approved before approving product.', db };
@@ -521,6 +718,22 @@ export function createOrUpdateDemandForm(
   actor: BazarActionActor
 ): BazarActionResult {
   const bazar = getBazar(db);
+  const scope = resolveActor(db, actor, input.organizationId);
+  if (!scope.known) return fail(db, 'Not authorized: no active membership in this organization.');
+  if (
+    !scope.orgWide &&
+    !scope.assignedShgIds.includes(input.shgId) &&
+    !scope.assignedClusterIds.includes(input.clusterId) &&
+    !(input.memberId && scope.linkedMemberId === input.memberId)
+  ) {
+    return fail(db, 'Not authorized: demand form is outside your SHG/cluster scope.');
+  }
+  const invalidRow = input.items.find(
+    (i) => (i.itemName.trim().length > 0 && !isPosQty(i.quantity)) || (Number.isFinite(i.quantity) && i.quantity < 0)
+  );
+  if (invalidRow) {
+    return fail(db, `Demand quantity for "${invalidRow.itemName || 'item'}" must be greater than 0.`);
+  }
   const nonEmptyItems = input.items.filter((i) => i.itemName.trim().length > 0 && i.quantity > 0);
   if (nonEmptyItems.length === 0) {
     return { ok: false, message: 'Add at least one demand item with quantity > 0.', db };
@@ -587,6 +800,17 @@ export function transitionDemandFormStatus(
   const bazar = getBazar(db);
   const demand = bazar.demands.find((d) => d.id === demandId);
   if (!demand) return { ok: false, message: 'Demand form not found.', db };
+  const scope = resolveActor(db, actor, demand.organizationId);
+  const inDemandScope =
+    scope.orgWide || scope.assignedShgIds.includes(demand.shgId) || scope.assignedClusterIds.includes(demand.clusterId);
+  if (!scope.known || !inDemandScope) return fail(db, 'Not authorized: demand form is outside your scope.');
+  if (
+    (nextStatus === 'approved' || nextStatus === 'rejected') &&
+    !scope.orgWide &&
+    !hasAnyRole(scope, ['cluster_admin', 'bazar_cluster_rep', 'shg_admin'])
+  ) {
+    return fail(db, 'Not authorized: only SHG/Cluster representatives or Bazar Admin/Manager can approve demands.');
+  }
 
   const now = new Date().toISOString().slice(0, 10);
   const updated: BazarDemandForm = {
@@ -629,6 +853,13 @@ export function convertApprovedDemandToOrders(
   const bazar = getBazar(db);
   const demand = bazar.demands.find((d) => d.id === demandId);
   if (!demand) return { ok: false, message: 'Demand form not found.', db };
+  const scope = resolveActor(db, actor, demand.organizationId);
+  if (
+    !scope.known ||
+    (!scope.orgWide && !scope.assignedShgIds.includes(demand.shgId) && !scope.assignedClusterIds.includes(demand.clusterId))
+  ) {
+    return fail(db, 'Not authorized: demand form is outside your scope.');
+  }
   if (demand.status !== 'approved') {
     return { ok: false, message: 'Only approved demands can be converted into marketplace orders.', db };
   }
@@ -644,18 +875,22 @@ export function convertApprovedDemandToOrders(
         (p.id === row.productId || p.nameEn.toLowerCase() === row.itemName.trim().toLowerCase())
     );
     if (!prod) continue;
-    if (prod.availableQty < row.quantity) {
-      return {
-        ok: false,
-        message: `Insufficient stock for ${prod.nameEn} (Available ${prod.availableQty}, Demanded ${row.quantity}).`,
-        db,
-      };
-    }
-    matchedItems.push({ product: prod, qty: row.quantity });
+    const existingMatch = matchedItems.find((m) => m.product.id === prod.id);
+    if (existingMatch) existingMatch.qty += row.quantity;
+    else matchedItems.push({ product: prod, qty: row.quantity });
   }
 
   if (matchedItems.length === 0) {
     return { ok: false, message: 'No approved catalog products matched the demand line items.', db };
+  }
+  for (const entry of matchedItems) {
+    const available = deriveBazarAvailableQty(entry.product, bazar.stockMovements);
+    if (available < entry.qty) {
+      return fail(
+        db,
+        `Insufficient stock for ${entry.product.nameEn} (Available ${available}, Demanded ${entry.qty}).`
+      );
+    }
   }
 
   const bySeller = new Map<string, Array<{ product: BazarProduct; qty: number }>>();
@@ -738,6 +973,25 @@ export function createBazarOrder(
   actor: BazarActionActor
 ): BazarActionResult {
   const bazar = getBazar(db);
+  const scope = resolveActor(db, actor, input.organizationId);
+  if (!scope.known) return fail(db, 'Not authorized: no active membership in this organization.');
+  if (hasAnyRole(scope, ['auditor'])) return fail(db, 'Not authorized: auditors are read-only.');
+  // Buyer scope: members order for themselves, SHG/cluster reps for their scope.
+  if (!scope.orgWide) {
+    if (input.buyerType === 'individual_member') {
+      if (scope.linkedMemberId && input.buyerMemberId && input.buyerMemberId !== scope.linkedMemberId) {
+        return fail(db, 'Not authorized: you can only place retail orders for yourself.');
+      }
+    } else if (input.buyerType === 'shg') {
+      if (!scope.assignedShgIds.includes(input.buyerShgId) || !hasAnyRole(scope, ['bazar_shg_rep', 'shg_admin', 'secretary', 'accountant'])) {
+        return fail(db, 'Not authorized: only an SHG representative of that SHG can place SHG (wholesale) orders.');
+      }
+    } else if (input.buyerType === 'cluster') {
+      if (!scope.assignedClusterIds.includes(input.buyerClusterId) || !hasAnyRole(scope, ['cluster_admin', 'bazar_cluster_rep'])) {
+        return fail(db, 'Not authorized: only a Cluster representative of that cluster can place cluster (wholesale) orders.');
+      }
+    }
+  }
   const seller = bazar.sellers.find((s) => s.id === input.sellerId && s.organizationId === input.organizationId);
   if (!seller || seller.approvalStatus !== 'approved') {
     return { ok: false, message: 'Selected seller is not active or approved.', db };
@@ -747,38 +1001,60 @@ export function createBazarOrder(
   if (input.paymentMode === 'credit' && !settings.allowCreditSales) {
     return { ok: false, message: 'Credit sales are disabled by organization Bazar settings.', db };
   }
+  if (!input.deliveryAddress.trim()) return fail(db, 'Delivery address is required.');
+  if (!input.cartItems.length) return fail(db, 'Cart has no valid line items.');
+
+  // Aggregate duplicate cart lines before any stock check so split lines
+  // cannot oversell (e.g. 6 + 6 against stock of 10).
+  const aggregated = new Map<string, number>();
+  for (const ci of input.cartItems) {
+    if (!isPosQty(ci.quantity)) {
+      return fail(db, 'Every cart quantity must be greater than 0.');
+    }
+    aggregated.set(ci.productId, (aggregated.get(ci.productId) || 0) + ci.quantity);
+  }
+
+  // Wholesale is for eligible SHG/cluster buyers only. Ticking "bulk" as an
+  // individual member never unlocks the wholesale rate.
+  const useWholesale =
+    settings.allowWholesaleForShgAndCluster &&
+    (input.buyerType === 'shg' || input.buyerType === 'cluster');
 
   const orderItems: BazarOrderItem[] = [];
   let subtotalPaise = 0;
   let discountPaise = 0;
   let gstPaise = 0;
 
-  for (const ci of input.cartItems) {
-    if (ci.quantity <= 0) continue;
+  for (const [productId, quantity] of aggregated.entries()) {
     const prod = bazar.products.find(
       (p) =>
-        p.id === ci.productId &&
+        p.id === productId &&
         p.sellerId === seller.id &&
         p.organizationId === input.organizationId &&
         p.approvalStatus === 'approved' &&
         p.active
     );
     if (!prod) return { ok: false, message: 'One or more products are unavailable or unapproved.', db };
-    if (ci.quantity > prod.availableQty) {
+    if (!isValidGstPercent(prod.gstPercent)) {
+      return fail(db, `Product ${prod.nameEn} has an invalid GST percent (${prod.gstPercent}%). Fix the product master first.`);
+    }
+    const availableQty = deriveBazarAvailableQty(prod, bazar.stockMovements);
+    if (quantity > availableQty) {
       return {
         ok: false,
-        message: `Order exceeds available stock for ${prod.nameEn} (Available: ${prod.availableQty}).`,
+        message: `Order exceeds available stock for ${prod.nameEn} (Available: ${availableQty}).`,
         db,
       };
     }
 
-    const useWholesale =
-      settings.allowWholesaleForShgAndCluster &&
-      (input.buyerType === 'shg' || input.buyerType === 'cluster' || input.isBulkOrder);
     const unitPricePaise = useWholesale ? prod.wholesaleRatePaise : prod.retailRatePaise;
-    const lineGross = unitPricePaise * ci.quantity;
-    const lineDisc = prod.discountPaise * ci.quantity;
-    const taxable = Math.max(0, lineGross - lineDisc);
+    if (!isPosPaise(unitPricePaise)) return fail(db, `Product ${prod.nameEn} has an invalid selling price.`);
+    const lineGross = Math.round(unitPricePaise * quantity);
+    // Discount is capped at the unit price so a legacy discount can never
+    // produce a negative line total.
+    const cappedDiscountPerUnit = Math.min(Math.max(0, prod.discountPaise), unitPricePaise);
+    const lineDisc = Math.round(cappedDiscountPerUnit * quantity);
+    const taxable = lineGross - lineDisc;
     const lineGst = mulPercentPaise(taxable, prod.gstPercent);
     const totalPaise = taxable + lineGst;
 
@@ -789,7 +1065,7 @@ export function createBazarOrder(
       itemName: prod.nameEn,
       itemNameMr: prod.nameMr,
       categoryName: prod.categoryName || prod.groupCode,
-      quantity: ci.quantity,
+      quantity,
       fulfilledQty: 0,
       weight: prod.weight,
       unit: prod.unit,
@@ -812,6 +1088,7 @@ export function createBazarOrder(
   const id = uid('bo');
   const orderNumber = `BZO-${now.slice(0, 4)}-${String(bazar.orders.length + 1).padStart(3, '0')}`;
   const totalAmountPaise = subtotalPaise - discountPaise + gstPaise;
+  if (totalAmountPaise < 0) return fail(db, 'Order total cannot be negative. Check product discount/prices.');
   const sellerDisplayName = seller.shopNameEn || seller.memberNameEn;
 
   const order: BazarOrder = {
@@ -903,6 +1180,57 @@ export function transitionBazarOrderStatus(
   const order = bazar.orders.find((o) => o.id === orderId);
   if (!order) return { ok: false, message: 'Order not found.', db };
 
+  const scope = resolveActor(db, actor, order.buyerOrganizationId);
+  if (!scope.known) return fail(db, 'Not authorized: no active membership in this organization.');
+  if (hasAnyRole(scope, ['auditor'])) return fail(db, 'Not authorized: auditors are read-only.');
+  const sellerSide = isSellerSide(scope, order);
+  const buyerSide = isBuyerSide(scope, actor, order);
+  if (nextStatus === 'cancelled') {
+    if (!sellerSide && !buyerSide) {
+      return fail(db, 'Not authorized: only the buyer, the seller, or Bazar Admin/Manager can cancel this order.');
+    }
+  } else if (!sellerSide) {
+    return fail(
+      db,
+      'Not authorized: only the seller (or their SHG/cluster representative) or Bazar Admin/Manager can fulfil this order.'
+    );
+  }
+
+  const terminal: BazarOrder['orderStatus'][] = ['cancelled', 'rejected', 'completed'];
+  if (terminal.includes(order.orderStatus)) {
+    return fail(db, `Order ${order.orderNumber} is already ${order.orderStatus} and cannot be changed.`);
+  }
+  const allowed: Record<string, BazarOrder['orderStatus'][]> = {
+    order_submitted: ['seller_review', 'accepted', 'partially_fulfilled', 'rejected', 'cancelled'],
+    seller_review: ['accepted', 'partially_fulfilled', 'rejected', 'cancelled'],
+    accepted: ['confirmed', 'partially_fulfilled', 'cancelled'],
+    partially_fulfilled: ['confirmed', 'cancelled'],
+    confirmed: ['processing', 'dispatched', 'delivered', 'completed'],
+    processing: ['ready_for_delivery', 'dispatched', 'delivered', 'completed'],
+    ready_for_delivery: ['dispatched', 'delivered', 'completed'],
+    dispatched: ['delivered', 'completed'],
+    delivered: ['completed'],
+  };
+  const existingInvoice = bazar.salesInvoices.find(
+    (inv) => inv.id === order.salesInvoiceId || inv.orderId === order.id
+  );
+  if (nextStatus === 'cancelled' && existingInvoice) {
+    return fail(
+      db,
+      `Cannot cancel order ${order.orderNumber}: sales invoice ${existingInvoice.invoiceNumber} has already been generated. Use a sales return / credit note instead so stock, GST and the ledger are reversed correctly.`
+    );
+  }
+  if (!(allowed[order.orderStatus] || []).includes(nextStatus)) {
+    return fail(db, `Order ${order.orderNumber} cannot move from ${order.orderStatus} to ${nextStatus}.`);
+  }
+
+  if (nextStatus === 'cancelled' && order.paidAmountPaise > 0) {
+    return fail(db, `Cannot cancel order ${order.orderNumber}: ${rupees(order.paidAmountPaise)} has already been paid. Refund it first.`);
+  }
+  if (nextStatus === 'rejected' && order.orderStatus !== 'order_submitted' && order.orderStatus !== 'seller_review') {
+    return fail(db, `Order ${order.orderNumber} has already been accepted and cannot be rejected; cancel it instead.`);
+  }
+
   const now = new Date().toISOString().slice(0, 10);
   let products = [...bazar.products];
   const stockMovements = [...bazar.stockMovements];
@@ -911,12 +1239,23 @@ export function transitionBazarOrderStatus(
   let items = order.items;
 
   if (options?.fulfilledQtyByItemId) {
+    for (const it of items) {
+      const fQty = options.fulfilledQtyByItemId[it.id];
+      if (fQty !== undefined && (!Number.isFinite(fQty) || fQty < 0 || fQty > it.quantity)) {
+        return fail(db, `Fulfilled quantity for ${it.itemName} must be between 0 and ${it.quantity}.`);
+      }
+    }
     items = items.map((it) => {
-      const fQty = options.fulfilledQtyByItemId![it.id] ?? it.quantity;
-      return { ...it, fulfilledQty: Math.min(it.quantity, Math.max(0, fQty)) };
+      const fQty = options.fulfilledQtyByItemId![it.id];
+      // An explicit 0 means 0 — never fall back to the ordered quantity.
+      return { ...it, fulfilledQty: fQty === undefined ? it.fulfilledQty : fQty };
     });
-  } else if (nextStatus === 'accepted' || nextStatus === 'confirmed') {
-    items = items.map((it) => ({ ...it, fulfilledQty: it.fulfilledQty > 0 ? it.fulfilledQty : it.quantity }));
+  } else if (
+    (nextStatus === 'accepted' || nextStatus === 'partially_fulfilled') &&
+    (order.orderStatus === 'order_submitted' || order.orderStatus === 'seller_review')
+  ) {
+    // Plain "Accept" (no quantities supplied) accepts the full ordered qty.
+    items = items.map((it) => ({ ...it, fulfilledQty: it.quantity }));
   }
 
   const needsStockDeduction =
@@ -932,18 +1271,30 @@ export function transitionBazarOrderStatus(
   );
 
   if (needsStockDeduction && !alreadyDeducted) {
+    const totalFulfilled = items.reduce((sum, it) => sum + it.fulfilledQty, 0);
+    if (totalFulfilled <= 0) {
+      return fail(
+        db,
+        `Cannot ${nextStatus === 'confirmed' ? 'invoice' : 'accept'} order ${order.orderNumber}: fulfilled quantity is 0 for every item. Enter a fulfilled quantity greater than 0, or reject/cancel the order.`
+      );
+    }
+    // Aggregate per product so duplicate lines cannot oversell.
+    const qtyByProduct = new Map<string, number>();
     for (const item of items) {
-      const qtyToSell = item.fulfilledQty || item.quantity;
-      if (qtyToSell <= 0) continue;
-      const prod = products.find((p) => p.id === item.productId && p.sellerId === order.sellerId);
-      if (!prod) return { ok: false, message: `Product ${item.itemName} not found for seller.`, db };
-      if (prod.availableQty < qtyToSell) {
+      if (item.fulfilledQty > 0) qtyByProduct.set(item.productId, (qtyByProduct.get(item.productId) || 0) + item.fulfilledQty);
+    }
+    for (const [productId, qtyToSell] of qtyByProduct.entries()) {
+      const prod = products.find((p) => p.id === productId && p.sellerId === order.sellerId);
+      if (!prod) return { ok: false, message: `Product for order ${order.orderNumber} not found for seller.`, db };
+      const availableQty = deriveBazarAvailableQty(prod, stockMovements);
+      if (availableQty < qtyToSell) {
         return {
           ok: false,
-          message: `Cannot accept order: insufficient stock for ${prod.nameEn} (Available: ${prod.availableQty}, Required: ${qtyToSell}).`,
+          message: `Cannot accept order: insufficient stock for ${prod.nameEn} (Available: ${availableQty}, Required: ${qtyToSell}).`,
           db,
         };
       }
+      const firstItem = items.find((it) => it.productId === productId);
       stockMovements.push({
         id: uid('bsm'),
         organizationId: order.buyerOrganizationId,
@@ -959,7 +1310,7 @@ export function transitionBazarOrderStatus(
         referenceNumber: order.orderNumber,
         partyName: order.buyerName,
         quantity: qtyToSell,
-        weightOrNos: item.weight,
+        weightOrNos: firstItem?.weight || prod.weight,
         approvalStatus: 'approved',
         createdByName: actor.userName,
         createdAt: now,
@@ -973,10 +1324,12 @@ export function transitionBazarOrderStatus(
       (m) => m.referenceNumber === `${order.orderNumber}-CANCEL`
     );
     if (!alreadyRestored) {
-      for (const item of items) {
-        const qty = item.fulfilledQty || item.quantity;
-        if (qty <= 0) continue;
-        const prod = products.find((p) => p.id === item.productId && p.sellerId === order.sellerId);
+      // Restore exactly what the sale movements deducted.
+      const saleMoves = stockMovements.filter(
+        (m) => m.referenceNumber === order.orderNumber && m.movementType === 'sale'
+      );
+      for (const saleMove of saleMoves) {
+        const prod = products.find((p) => p.id === saleMove.productId && p.sellerId === order.sellerId);
         if (!prod) continue;
         stockMovements.push({
           id: uid('bsm'),
@@ -992,8 +1345,8 @@ export function transitionBazarOrderStatus(
           date: now,
           referenceNumber: `${order.orderNumber}-CANCEL`,
           partyName: order.buyerName,
-          quantity: qty,
-          weightOrNos: item.weight,
+          quantity: saleMove.quantity,
+          weightOrNos: saleMove.weightOrNos,
           approvalStatus: 'approved',
           notes: 'Cancelled order stock restoration',
           createdByName: actor.userName,
@@ -1012,16 +1365,19 @@ export function transitionBazarOrderStatus(
   ) {
     const settings = getBazarSettingsForOrg(bazar, order.buyerOrganizationId);
     const invItems = items
-      .filter((i) => (i.fulfilledQty || i.quantity) > 0)
+      .filter((i) => i.fulfilledQty > 0)
       .map((i) => {
-        const qty = i.fulfilledQty || i.quantity;
-        const unitGross = i.unitPricePaise * qty;
-        const disc = Math.round((i.discountPaise / Math.max(1, i.quantity)) * qty);
-        const taxable = Math.max(0, unitGross - disc);
+        const qty = i.fulfilledQty;
+        const unitGross = Math.round(i.unitPricePaise * qty);
+        const disc = qty >= i.quantity ? i.discountPaise : Math.round((i.discountPaise * qty) / i.quantity);
+        const taxable = unitGross - disc;
         const gst = mulPercentPaise(taxable, i.gstPercent);
         return { ...i, quantity: qty, discountPaise: disc, gstPaise: gst, totalPaise: taxable + gst };
       });
-    const invNet = invItems.reduce((s, i) => s + (i.unitPricePaise * i.quantity - i.discountPaise), 0);
+    if (invItems.length === 0) {
+      return fail(db, `Cannot invoice order ${order.orderNumber}: fulfilled quantity is 0 for every item.`);
+    }
+    const invNet = invItems.reduce((s, i) => s + (Math.round(i.unitPricePaise * i.quantity) - i.discountPaise), 0);
     const invGst = invItems.reduce((s, i) => s + i.gstPaise, 0);
     const invGross = invNet + invGst;
     const invId = uid('bsi');
@@ -1049,7 +1405,7 @@ export function transitionBazarOrderStatus(
       gstAmountPaise: invGst,
       grossAmountPaise: invGross,
       paymentMode: order.paymentMode,
-      paymentStatus: order.paidAmountPaise >= invGross ? 'paid' : order.paidAmountPaise > 0 ? 'partial' : 'pending',
+      paymentStatus: order.paidAmountPaise >= invGross && invGross > 0 ? 'paid' : order.paidAmountPaise > 0 ? 'partial' : 'pending',
       paidAmountPaise: order.paidAmountPaise,
       finalized: true,
       createdByUserId: actor.userId,
@@ -1163,6 +1519,16 @@ export function createPurchaseBill(
   actor: BazarActionActor
 ): BazarActionResult {
   const bazar = getBazar(db);
+  const scope = resolveActor(db, actor, input.organizationId);
+  if (!scope.known) return fail(db, 'Not authorized: no active membership in this organization.');
+  if (
+    !scope.orgWide &&
+    !hasAnyRole(scope, ['bazar_purchase_dept', 'accountant', 'treasurer']) &&
+    !(input.shgId && scope.assignedShgIds.includes(input.shgId)) &&
+    !(input.clusterId && scope.assignedClusterIds.includes(input.clusterId))
+  ) {
+    return fail(db, 'Not authorized: purchase bills can only be created by Purchase/Admin or within your SHG/cluster scope.');
+  }
   const supplier = bazar.suppliers.find((s) => s.id === input.supplierId && s.organizationId === input.organizationId);
   if (!supplier) return { ok: false, message: 'Supplier not found in active organization.', db };
   if (!input.invoiceNumber.trim()) return { ok: false, message: 'Invoice number is required.', db };
@@ -1176,6 +1542,21 @@ export function createPurchaseBill(
   );
   if (duplicateInv) return { ok: false, message: `Duplicate supplier invoice number ${input.invoiceNumber}.`, db };
   if (input.items.length === 0) return { ok: false, message: 'Add at least one purchase item.', db };
+  for (const it of input.items) {
+    const label = it.itemName?.trim() || it.itemCode || 'item';
+    if (!label.trim()) return fail(db, 'Every purchase item needs a name/code.');
+    if (!isPosQty(it.quantity)) return fail(db, `Quantity for ${label} must be greater than 0.`);
+    if (!isPosPaise(it.purchaseRatePaise)) return fail(db, `Purchase rate for ${label} must be greater than ₹0.`);
+    if (!isNonNegPaise(it.discountOrSchemePaise)) return fail(db, `Scheme/discount for ${label} cannot be negative.`);
+    if (it.discountOrSchemePaise > Math.round(it.quantity * it.purchaseRatePaise)) {
+      return fail(db, `Scheme/discount for ${label} exceeds the line amount ${rupees(Math.round(it.quantity * it.purchaseRatePaise))}.`);
+    }
+    if (!isValidGstPercent(it.gstPercent)) return fail(db, `GST percent for ${label} must be between 0% and 28%.`);
+    if (!isNonNegPaise(it.directExpensePaise)) return fail(db, `Direct expense for ${label} cannot be negative.`);
+    if (!isPosPaise(it.wholesaleRatePaise) || !isPosPaise(it.retailRatePaise) || !isPosPaise(it.mrpPaise)) {
+      return fail(db, `Wholesale, retail and MRP rates for ${label} must be greater than ₹0.`);
+    }
+  }
 
   const computedItems: BazarPurchaseItem[] = input.items.map((it) => {
     const m = computePurchaseItemMetrics({
@@ -1292,6 +1673,68 @@ export function createPurchaseBill(
   };
 }
 
+
+export function submitBazarPurchaseBill(
+  db: DatabaseState,
+  billId: string,
+  actor: BazarActionActor
+): BazarActionResult {
+  const bazar = getBazar(db);
+  const bill = bazar.purchaseBills.find((b) => b.id === billId);
+  if (!bill) return fail(db, 'Purchase Bill not found.');
+  const scope = resolveActor(db, actor, bill.organizationId);
+  if (!scope.known) return fail(db, 'Not authorized: no active membership in this organization.');
+  if (bill.approvalStatus !== 'draft' && bill.approvalStatus !== 'rejected') {
+    return fail(db, `Purchase Bill ${bill.invoiceNumber} is already ${bill.approvalStatus} and cannot be submitted again.`);
+  }
+  const now = new Date().toISOString().slice(0, 10);
+  const updatedBill: BazarPurchaseBill = { ...bill, approvalStatus: 'submitted', rejectionReason: undefined, updatedAt: now };
+  const approvals = bazar.approvals.some((a) => a.entityType === 'purchase_bill' && a.entityId === billId && a.status === 'pending')
+    ? bazar.approvals
+    : [
+        {
+          id: uid('bap'),
+          organizationId: bill.organizationId,
+          entityType: 'purchase_bill' as const,
+          entityId: billId,
+          title: `Purchase Bill ${bill.serialNumber} (${bill.invoiceNumber})`,
+          summary: `${bill.partyName} • ${bill.purchaseType.toUpperCase()}`,
+          amountPaise: bill.grossAmountPaise,
+          requestedByUserId: actor.userId,
+          requestedByName: actor.userName,
+          status: 'pending' as const,
+          createdAt: now,
+          updatedAt: now,
+        },
+        ...bazar.approvals,
+      ];
+  return {
+    ok: true,
+    message: `Purchase Bill ${bill.invoiceNumber} submitted for approval.`,
+    entityId: billId,
+    db: {
+      ...db,
+      bazar: {
+        ...bazar,
+        purchaseBills: bazar.purchaseBills.map((b) => (b.id === billId ? updatedBill : b)),
+        approvals,
+        auditLogs: appendAudit(bazar, {
+          organizationId: bill.organizationId,
+          clusterId: bill.clusterId,
+          shgId: bill.shgId,
+          actorUserId: actor.userId,
+          actorName: actor.userName,
+          actorRole: actor.roleCode,
+          action: 'PURCHASE_BILL_SUBMITTED',
+          resource: 'bazar_purchase_bills',
+          entityId: billId,
+          details: `Submitted Purchase Bill ${bill.invoiceNumber} for approval`,
+        }),
+      },
+    },
+  };
+}
+
 export function approveOrRejectPurchaseBill(
   db: DatabaseState,
   billId: string,
@@ -1303,12 +1746,178 @@ export function approveOrRejectPurchaseBill(
   const bill = bazar.purchaseBills.find((b) => b.id === billId);
   if (!bill) return { ok: false, message: 'Purchase Bill not found.', db };
   const settings = getBazarSettingsForOrg(bazar, bill.organizationId);
-
-  if (bill.createdByUserId === actor.userId && actor.roleCode !== 'platform_super_admin' && actor.roleCode !== 'org_admin') {
+  const scope = resolveActor(db, actor, bill.organizationId);
+  if (!scope.known) return fail(db, 'Not authorized: no active membership in this organization.');
+  if (!scope.orgWide && !hasAnyRole(scope, ['treasurer'])) {
+    return fail(db, 'Not authorized: only Bazar Admin/Manager, Org Admin or Treasurer can approve or reject purchase bills.');
+  }
+  if (bill.createdByUserId === actor.userId && !scope.platform && !hasAnyRole(scope, ['org_admin'])) {
     return { ok: false, message: 'Maker-Checker rule: Cannot approve or reject your own Purchase Bill.', db };
+  }
+  if (decision === 'approved' && bill.approvalStatus === 'draft') {
+    return fail(db, `Purchase Bill ${bill.invoiceNumber} is a draft. Submit it for approval first — drafts cannot be approved directly.`);
+  }
+  if (decision === 'approved' && bill.approvalStatus === 'approved') {
+    return fail(db, `Purchase Bill ${bill.invoiceNumber} is already approved and posted.`);
+  }
+  if (decision === 'approved' && bill.approvalStatus === 'rejected') {
+    return fail(db, `Purchase Bill ${bill.invoiceNumber} was rejected. Edit and resubmit it before approval.`);
+  }
+  if (decision === 'rejected' && bill.approvalStatus === 'rejected') {
+    return fail(db, `Purchase Bill ${bill.invoiceNumber} is already rejected.`);
   }
 
   const now = new Date().toISOString().slice(0, 10);
+  if (decision === 'rejected' && bill.approvalStatus === 'approved') {
+    // Rejecting an approved bill fully reverses stock, creditor and voucher —
+    // or is blocked when reversal is no longer possible.
+    const supplier = bazar.suppliers.find((sup) => sup.id === bill.supplierId);
+    if (bill.purchaseType === 'credit' && supplier) {
+      const ledger = computeCreditorIndividualLedger(
+        supplier,
+        bazar.creditorTransactions.filter((t) => t.organizationId === bill.organizationId)
+      );
+      const paidAgainstBill = bazar.creditorTransactions
+        .filter((t) => t.purchaseBillId === bill.id && t.txKind === 'supplier_payment')
+        .reduce((sum, t) => sum + t.debitPaise, 0);
+      if (paidAgainstBill > 0 || ledger.closingBalancePaise < bill.grossAmountPaise) {
+        return fail(
+          db,
+          `Cannot reject approved Purchase Bill ${bill.invoiceNumber}: supplier payments have already been made against it (outstanding ${rupees(Math.max(0, ledger.closingBalancePaise))} vs bill ${rupees(bill.grossAmountPaise)}). Record a purchase return / debit note instead.`
+        );
+      }
+    }
+    let products = [...bazar.products];
+    const stockMovements = [...bazar.stockMovements];
+    const qtyByProduct = new Map<string, number>();
+    for (const item of bill.items) {
+      const linked =
+        products.find((prod) => prod.id === item.productId) ||
+        products.find((prod) => prod.organizationId === bill.organizationId && prod.itemCode === item.itemCode);
+      if (linked) qtyByProduct.set(linked.id, (qtyByProduct.get(linked.id) || 0) + item.quantity);
+    }
+    for (const [productId, qty] of qtyByProduct.entries()) {
+      const prod = products.find((prod) => prod.id === productId)!;
+      const available = deriveBazarAvailableQty(prod, stockMovements);
+      if (available < qty) {
+        return fail(
+          db,
+          `Cannot reject approved Purchase Bill ${bill.invoiceNumber}: stock of ${prod.nameEn} has already been sold/used (available ${available}, bill quantity ${qty}). Record a purchase return for the remaining stock instead.`
+        );
+      }
+    }
+    for (const [productId, qty] of qtyByProduct.entries()) {
+      const prod = products.find((prod) => prod.id === productId)!;
+      stockMovements.push({
+        id: uid('bsm'),
+        organizationId: bill.organizationId,
+        clusterId: prod.sellerClusterId,
+        shgId: prod.sellerShgId,
+        sellerId: prod.sellerId,
+        productId: prod.id,
+        itemCode: prod.itemCode,
+        itemGroup: prod.groupCode,
+        itemName: prod.nameEn,
+        movementType: 'purchase_return',
+        date: now,
+        referenceNumber: `${bill.invoiceNumber}-REVERSAL`,
+        partyName: bill.partyName,
+        quantity: qty,
+        weightOrNos: prod.weight,
+        approvalStatus: 'approved',
+        notes: 'Reversal of approved purchase bill on rejection',
+        createdByName: actor.userName,
+        createdAt: now,
+      });
+      products = syncProductAvailableQty(products, stockMovements, prod.id, prod.sellerId);
+    }
+    const creditorTransactions = [...bazar.creditorTransactions];
+    if (bill.purchaseType === 'credit' && supplier) {
+      creditorTransactions.push({
+        id: uid('bct'),
+        organizationId: bill.organizationId,
+        supplierId: supplier.id,
+        partyName: bill.partyName,
+        date: now,
+        invoiceNumber: bill.invoiceNumber,
+        txKind: 'purchase_return',
+        purchaseReturnOrCreditNote: `REV-${bill.invoiceNumber}`,
+        paymentDetails: 'Reversal of approved purchase bill on rejection',
+        debitPaise: bill.grossAmountPaise,
+        creditPaise: 0,
+        purchaseBillId: bill.id,
+        createdAt: now,
+      });
+    }
+    let transactions = [...db.transactions];
+    const originalTx = transactions.find(
+      (t) => t.id === bill.transactionId || (t.referenceEntityType === 'bazar_purchase_bill' && t.referenceEntityId === bill.id && t.status === 'posted')
+    );
+    let reversalTxId: string | undefined;
+    if (originalTx) {
+      const reversal = buildBazarReversalVoucher({
+        original: originalTx,
+        referenceEntityType: 'bazar_purchase_bill_reversal',
+        referenceEntityId: bill.id,
+        narration: `Reversal of Bazar Purchase Bill ${bill.invoiceNumber} — ${bill.partyName} (rejected after approval)`,
+        date: now,
+        existingTransactions: transactions,
+        actorUserId: actor.userId,
+        actorName: actor.userName,
+      });
+      if (reversal) {
+        reversalTxId = reversal.id;
+        transactions = [
+          reversal,
+          ...transactions.map((t) => (t.id === originalTx.id ? { ...t, status: 'reversed' as const, reversedByTransactionId: reversal.id } : t)),
+        ];
+      }
+    }
+    const updatedBill: BazarPurchaseBill = {
+      ...bill,
+      approvalStatus: 'rejected',
+      stockPosted: false,
+      accountingPosted: false,
+      transactionId: undefined,
+      rejectionReason,
+      updatedAt: now,
+    };
+    return {
+      ok: true,
+      message: `Purchase Bill ${bill.invoiceNumber} rejected and reversed: stock, creditor balance and ledger voucher have been rolled back.`,
+      entityId: billId,
+      db: {
+        ...db,
+        transactions,
+        bazar: {
+          ...bazar,
+          purchaseBills: bazar.purchaseBills.map((b) => (b.id === billId ? updatedBill : b)),
+          products,
+          stockMovements,
+          goodsInward: bazar.goodsInward.filter((g) => g.purchaseBillId !== bill.id),
+          purchaseRegister: bazar.purchaseRegister.filter((r) => r.purchaseBillId !== bill.id),
+          creditorTransactions,
+          approvals: bazar.approvals.map((a) =>
+            a.entityType === 'purchase_bill' && a.entityId === billId
+              ? { ...a, status: 'rejected' as const, approvedByName: actor.userName, rejectionReason, updatedAt: now }
+              : a
+          ),
+          auditLogs: appendAudit(bazar, {
+            organizationId: bill.organizationId,
+            clusterId: bill.clusterId,
+            shgId: bill.shgId,
+            actorUserId: actor.userId,
+            actorName: actor.userName,
+            actorRole: actor.roleCode,
+            action: 'PURCHASE_BILL_REJECTED_REVERSED',
+            resource: 'bazar_purchase_bills',
+            entityId: billId,
+            details: `Rejected approved Purchase Bill ${bill.invoiceNumber}; reversed stock/creditor/voucher${reversalTxId ? ` (${reversalTxId})` : ''}: ${rejectionReason || ''}`,
+          }),
+        },
+      },
+    };
+  }
   if (decision === 'rejected') {
     const updatedBill: BazarPurchaseBill = { ...bill, approvalStatus: 'rejected', rejectionReason, updatedAt: now };
     return {
@@ -1387,7 +1996,8 @@ export function approveOrRejectPurchaseBill(
         gstAmountPaise: item.gstAmountPaise,
         netRatePaise: Math.round(m.netAmountPaise / Math.max(1, item.quantity)),
         totalPaise: item.totalAmountPaise,
-        directExpensePaise: item.directExpensePaise,
+        // Goods-inward register shows line totals; bill item direct expense is per unit.
+        directExpensePaise: Math.round(item.directExpensePaise * item.quantity),
         landCostPaise: m.landedCostTotalPaise,
         saleReturnQty: 0,
         profitMarginPercent: m.profitMarginPercent,
@@ -1555,25 +2165,64 @@ export function recordBazarStockMovement(
   actor: BazarActionActor
 ): BazarActionResult {
   const bazar = getBazar(db);
+  const scope = resolveActor(db, actor, input.organizationId);
+  if (!scope.known) return fail(db, 'Not authorized: no active membership in this organization.');
   const product = bazar.products.find(
     (p) => p.id === input.productId && p.organizationId === input.organizationId
   );
   if (!product) return { ok: false, message: 'Product not found.', db };
-  if (input.quantity <= 0) return { ok: false, message: 'Quantity must be positive.', db };
+  if (
+    !scope.orgWide &&
+    !hasAnyRole(scope, ['bazar_inventory_mgr']) &&
+    scope.linkedMemberId !== product.sellerMemberId &&
+    !scope.assignedShgIds.includes(product.sellerShgId)
+  ) {
+    return fail(db, 'Not authorized: stock movements are limited to your own seller pool / SHG scope.');
+  }
+  if (!isPosQty(input.quantity)) return fail(db, 'Quantity must be greater than 0.');
+  if (!input.referenceNumber.trim()) return fail(db, 'Reference number is required for a stock movement.');
+  if (input.movementType === 'opening') {
+    return fail(db, 'Opening stock is set on the product master; an opening movement would double-count it.');
+  }
+  if (input.movementType === 'purchase') {
+    return fail(db, 'Purchases must go through an approved Purchase Bill so stock, creditor and ledger stay in sync.');
+  }
+  if (input.movementType === 'sale_return') {
+    return fail(db, 'Sales returns must go through the Sales Return flow so GST and the ledger are reversed.');
+  }
+  if (input.returnAmountPaise !== undefined && !isNonNegPaise(input.returnAmountPaise)) {
+    return fail(db, 'Purchase return amount cannot be negative.');
+  }
 
   const isOutbound =
     input.movementType === 'purchase_return' ||
+    input.movementType === 'sale' ||
     input.movementType === 'scrap' ||
     input.movementType === 'damaged' ||
     input.movementType === 'adjustment_out' ||
     input.movementType === 'transfer_out';
 
-  if (isOutbound && input.quantity > product.availableQty) {
+  const availableQty = deriveBazarAvailableQty(product, bazar.stockMovements);
+  if (isOutbound && input.quantity > availableQty) {
     return {
       ok: false,
-      message: `Insufficient stock for ${product.nameEn} (Available: ${product.availableQty}).`,
+      message: `Insufficient stock for ${product.nameEn} (Available: ${availableQty}).`,
       db,
     };
+  }
+  if (input.movementType === 'purchase_return' && input.supplierId && (input.returnAmountPaise || 0) > 0) {
+    const sup = bazar.suppliers.find((sup2) => sup2.id === input.supplierId && sup2.organizationId === input.organizationId);
+    if (!sup) return fail(db, 'Supplier not found for purchase return.');
+    const ledger = computeCreditorIndividualLedger(
+      sup,
+      bazar.creditorTransactions.filter((t) => t.organizationId === input.organizationId)
+    );
+    if ((input.returnAmountPaise || 0) > ledger.closingBalancePaise) {
+      return fail(
+        db,
+        `Purchase return ${rupees(input.returnAmountPaise || 0)} exceeds supplier outstanding ${rupees(Math.max(0, ledger.closingBalancePaise))} for ${sup.name}.`
+      );
+    }
   }
 
   const now = new Date().toISOString().slice(0, 10);
@@ -1692,15 +2341,53 @@ export function createOrApproveSalesReturn(
   const bazar = getBazar(db);
   const now = new Date().toISOString().slice(0, 10);
 
+  // Exact paise allocation: refund for a cumulative returned qty, so partial
+  // returns sum exactly to the line total when fully returned.
+  const cumulativeRefund = (
+    item: BazarSalesInvoice['items'][number],
+    cumulativeQty: number
+  ): { netPaise: number; gstPaise: number; grossPaise: number } => {
+    const taxableTotal = Math.round(item.unitPricePaise * item.quantity) - item.discountPaise;
+    const ratio = item.quantity > 0 ? Math.min(cumulativeQty, item.quantity) / item.quantity : 0;
+    const netPaise = cumulativeQty >= item.quantity ? taxableTotal : Math.round(taxableTotal * ratio);
+    const gstPaise = cumulativeQty >= item.quantity ? item.gstPaise : Math.round(item.gstPaise * ratio);
+    return { netPaise, gstPaise, grossPaise: netPaise + gstPaise };
+  };
+  const returnedQty = (invoiceId: string, productId: string, statuses: string[], excludeId?: string) =>
+    bazar.salesReturns
+      .filter(
+        (r) =>
+          r.salesInvoiceId === invoiceId &&
+          r.productId === productId &&
+          statuses.includes(r.approvalStatus) &&
+          r.id !== excludeId
+      )
+      .reduce((sum, r) => sum + r.returnQuantity, 0);
+
   if (action.mode === 'create') {
     const invoice = bazar.salesInvoices.find((i) => i.id === action.salesInvoiceId);
     if (!invoice) return { ok: false, message: 'Sales invoice not found.', db };
-    const item = invoice.items.find((it) => it.productId === action.productId);
-    if (!item || !action.returnQty || action.returnQty <= 0 || action.returnQty > item.quantity) {
-      return { ok: false, message: 'Invalid return quantity.', db };
+    const scope = resolveActor(db, actor, invoice.organizationId);
+    if (!scope.known) return fail(db, 'Not authorized: no active membership in this organization.');
+    if (!isSellerSide(scope, invoice) && !isBuyerSide(scope, actor, invoice) && !isFinance(scope)) {
+      return fail(db, 'Not authorized: only the buyer, seller, or Bazar Admin/Manager can raise a return on this invoice.');
     }
-    const perUnitGross = Math.round(item.totalPaise / Math.max(1, item.quantity));
-    const refundAmountPaise = perUnitGross * action.returnQty;
+    const item = invoice.items.find((it) => it.productId === action.productId);
+    if (!item) return fail(db, 'Returned product is not on this invoice.');
+    if (!action.returnQty || !isPosQty(action.returnQty)) {
+      return fail(db, 'Return quantity must be greater than 0.');
+    }
+    const alreadyReturned = returnedQty(invoice.id, item.productId, ['approved', 'submitted', 'under_review']);
+    const returnable = item.quantity - alreadyReturned;
+    if (action.returnQty > returnable) {
+      return fail(
+        db,
+        `Return quantity exceeds returnable quantity for ${item.itemName}: sold ${item.quantity}, already returned/pending ${alreadyReturned}, returnable ${Math.max(0, returnable)}.`
+      );
+    }
+    const before = cumulativeRefund(item, alreadyReturned);
+    const after = cumulativeRefund(item, alreadyReturned + action.returnQty);
+    const refundAmountPaise = after.grossPaise - before.grossPaise;
     const id = uid('bsr');
     const returnNumber = `SR-${now.slice(0, 4)}-${String(bazar.salesReturns.length + 1).padStart(3, '0')}`;
     const sr: BazarSalesReturn = {
@@ -1770,6 +2457,16 @@ export function createOrApproveSalesReturn(
   if (sr.approvalStatus === 'approved' || sr.approvalStatus === 'rejected') {
     return { ok: false, message: 'Sales return already processed.', db };
   }
+  const invoice = bazar.salesInvoices.find((i) => i.id === sr.salesInvoiceId);
+  if (!invoice) return fail(db, 'Original sales invoice not found for this return.');
+  const scope = resolveActor(db, actor, sr.organizationId);
+  if (!scope.known) return fail(db, 'Not authorized: no active membership in this organization.');
+  if (!isSellerSide(scope, invoice) && !isFinance(scope)) {
+    return fail(db, 'Not authorized: only the seller or Bazar Admin/Manager/Finance can approve or reject this return.');
+  }
+  if (sr.createdByUserId === actor.userId && !scope.orgWide) {
+    return fail(db, 'Maker-Checker rule: you cannot approve or reject your own sales return.');
+  }
 
   if (action.mode === 'reject') {
     return {
@@ -1780,16 +2477,41 @@ export function createOrApproveSalesReturn(
         ...db,
         bazar: {
           ...bazar,
-          salesReturns: bazar.salesReturns.map((r) => (r.id === sr.id ? { ...r, approvalStatus: 'rejected' } : r)),
+          salesReturns: bazar.salesReturns.map((r) => (r.id === sr.id ? { ...r, approvalStatus: 'rejected' as const } : r)),
           approvals: bazar.approvals.map((a) =>
             a.entityType === 'sales_return' && a.entityId === sr.id
-              ? { ...a, status: 'rejected', approvedByName: actor.userName, updatedAt: now }
+              ? { ...a, status: 'rejected' as const, approvedByName: actor.userName, updatedAt: now }
               : a
           ),
+          auditLogs: appendAudit(bazar, {
+            organizationId: sr.organizationId,
+            actorUserId: actor.userId,
+            actorName: actor.userName,
+            actorRole: actor.roleCode,
+            action: 'SALES_RETURN_REJECTED',
+            resource: 'bazar_sales_returns',
+            entityId: sr.id,
+            details: `Rejected sales return ${sr.returnNumber}`,
+          }),
         },
       },
     };
   }
+
+  const item = invoice.items.find((it) => it.productId === sr.productId);
+  if (!item) return fail(db, 'Returned product is not on the original invoice.');
+  const approvedBefore = returnedQty(invoice.id, sr.productId, ['approved'], sr.id);
+  if (approvedBefore + sr.returnQuantity > item.quantity) {
+    return fail(
+      db,
+      `Cannot approve return ${sr.returnNumber}: cumulative returns (${approvedBefore} + ${sr.returnQuantity}) exceed quantity sold (${item.quantity}) for ${item.itemName}.`
+    );
+  }
+  const before = cumulativeRefund(item, approvedBefore);
+  const after = cumulativeRefund(item, approvedBefore + sr.returnQuantity);
+  const netReversalPaise = after.netPaise - before.netPaise;
+  const gstReversalPaise = after.gstPaise - before.gstPaise;
+  const refundAmountPaise = after.grossPaise - before.grossPaise;
 
   const prod = bazar.products.find((p) => p.id === sr.productId && p.sellerId === sr.sellerId);
   const stockMovements = [...bazar.stockMovements];
@@ -1819,38 +2541,75 @@ export function createOrApproveSalesReturn(
     products = syncProductAvailableQty(products, stockMovements, prod.id, prod.sellerId);
   }
 
-  const salesInvoices = bazar.salesInvoices.map((inv) => {
-    if (inv.id !== sr.salesInvoiceId) return inv;
-    return {
-      ...inv,
-      paymentStatus: 'refunded' as const,
-    };
+  const settings = getBazarSettingsForOrg(bazar, sr.organizationId);
+  let transactions = [...db.transactions];
+  const approvedSr: BazarSalesReturn = { ...sr, approvalStatus: 'approved', refundAmountPaise };
+  const voucher = buildBazarSalesReturnVoucher({
+    organizationId: sr.organizationId,
+    salesReturn: approvedSr,
+    invoice,
+    netReversalPaise,
+    gstReversalPaise,
+    settings,
+    existingTransactions: transactions,
+    actorUserId: actor.userId,
+    actorName: actor.userName,
   });
+  if (voucher) {
+    approvedSr.transactionId = voucher.id;
+    transactions = [voucher, ...transactions];
+  }
 
-  const goodsInward = bazar.goodsInward.map((gi) =>
-    gi.productId === sr.productId && gi.organizationId === sr.organizationId
-      ? { ...gi, saleReturnQty: gi.saleReturnQty + sr.returnQuantity }
-      : gi
+  const nextBazarForStatus: BazarDatabaseSlice = {
+    ...bazar,
+    salesReturns: bazar.salesReturns.map((r) => (r.id === sr.id ? approvedSr : r)),
+  };
+  const fullyReturned = invoice.items.every(
+    (it) =>
+      returnedQty(invoice.id, it.productId, ['approved'], sr.id) +
+        (it.productId === sr.productId ? sr.returnQuantity : 0) >=
+      it.quantity
+  );
+  const nextInvoiceStatus: BazarSalesInvoice['paymentStatus'] = fullyReturned
+    ? 'refunded'
+    : invoicePaymentStatus(nextBazarForStatus, invoice, invoice.paidAmountPaise);
+  const salesInvoices = bazar.salesInvoices.map((inv) =>
+    inv.id === invoice.id ? { ...inv, paymentStatus: nextInvoiceStatus } : inv
+  );
+  const orders = bazar.orders.map((o) =>
+    o.id === invoice.orderId ? { ...o, paymentStatus: nextInvoiceStatus, updatedAt: now } : o
+  );
+
+  // Attribute the return to the most recent goods-inward row only (not every row).
+  const inwardIdx = (() => {
+    let idx = -1;
+    bazar.goodsInward.forEach((gi, i) => {
+      if (gi.productId === sr.productId && gi.organizationId === sr.organizationId) idx = i;
+    });
+    return idx;
+  })();
+  const goodsInward = bazar.goodsInward.map((gi, i) =>
+    i === inwardIdx ? { ...gi, saleReturnQty: gi.saleReturnQty + sr.returnQuantity } : gi
   );
 
   return {
     ok: true,
-    message: `Sales Return ${sr.returnNumber} approved; stock restored.`,
+    message: `Sales Return ${sr.returnNumber} approved; stock restored and ${rupees(refundAmountPaise)} (incl. GST reversal ${rupees(gstReversalPaise)}) posted to the ledger.`,
     entityId: sr.id,
     db: {
       ...db,
+      transactions,
       bazar: {
         ...bazar,
-        salesReturns: bazar.salesReturns.map((r) =>
-          r.id === sr.id ? { ...r, approvalStatus: 'approved' } : r
-        ),
+        salesReturns: nextBazarForStatus.salesReturns,
         products,
         stockMovements,
         salesInvoices,
+        orders,
         goodsInward,
         approvals: bazar.approvals.map((a) =>
           a.entityType === 'sales_return' && a.entityId === sr.id
-            ? { ...a, status: 'approved', approvedByName: actor.userName, updatedAt: now }
+            ? { ...a, status: 'approved' as const, approvedByName: actor.userName, updatedAt: now }
             : a
         ),
         auditLogs: appendAudit(bazar, {
@@ -1861,7 +2620,7 @@ export function createOrApproveSalesReturn(
           action: 'SALES_RETURN_APPROVED',
           resource: 'bazar_sales_returns',
           entityId: sr.id,
-          details: `Approved sales return ${sr.returnNumber}; restored ${sr.returnQuantity} qty to ${sr.sellerName}`,
+          details: `Approved sales return ${sr.returnNumber}; restored ${sr.returnQuantity} qty to ${sr.sellerName}; GL/GST reversal ${refundAmountPaise} paise`,
         }),
       },
     },
@@ -1891,8 +2650,20 @@ export function recordBazarPayment(
   },
   actor: BazarActionActor
 ): BazarActionResult {
-  if (input.amountPaise <= 0) return { ok: false, message: 'Payment amount must be greater than zero.', db };
   const bazar = getBazar(db);
+  const scope = resolveActor(db, actor, input.organizationId);
+  if (!scope.known) return fail(db, 'Not authorized: no active membership in this organization.');
+  if (hasAnyRole(scope, ['auditor'])) return fail(db, 'Not authorized: auditors are read-only.');
+  if (!isPosPaise(input.amountPaise)) return fail(db, 'Payment amount must be greater than ₹0.');
+  if (input.paymentMode === 'credit') {
+    return fail(
+      db,
+      '"Credit" is not a payment mode: it does not settle dues and posts no voucher. Record the payment as Cash/Bank/UPI when money is actually received or paid — dues are unchanged.'
+    );
+  }
+  if (!input.payer.trim() || !input.payee.trim()) return fail(db, 'Payer and payee are required.');
+  if (!input.referenceNumber.trim()) return fail(db, 'Payment reference number is required.');
+
   const settings = getBazarSettingsForOrg(bazar, input.organizationId);
   const now = new Date().toISOString().slice(0, 10);
   const id = uid('bpy');
@@ -1903,42 +2674,105 @@ export function recordBazarPayment(
   let orders = [...bazar.orders];
   const creditorTransactions = [...bazar.creditorTransactions];
 
-  if (input.direction === 'customer_receipt' && input.salesInvoiceId) {
-    const inv = salesInvoices.find((i) => i.id === input.salesInvoiceId);
-    if (inv) {
+  if (input.direction === 'customer_receipt' || input.direction === 'customer_refund') {
+    if (!input.salesInvoiceId) {
+      return fail(db, 'Select the sales invoice this payment belongs to; unlinked receipts/refunds are not allowed.');
+    }
+    const inv = salesInvoices.find((i) => i.id === input.salesInvoiceId && i.organizationId === input.organizationId);
+    if (!inv) return fail(db, 'Sales invoice not found in this organization.');
+    if (!isSellerSide(scope, inv) && !isFinance(scope)) {
+      return fail(db, 'Not authorized: only the seller or Bazar Admin/Manager/Finance can record receipts/refunds on this invoice.');
+    }
+    if (input.direction === 'customer_receipt') {
+      const due = invoiceDuePaise(bazar, inv);
+      if (due <= 0) {
+        return fail(db, `Invoice ${inv.invoiceNumber} has no balance due (already settled). Receipt not recorded.`);
+      }
+      if (input.amountPaise > due) {
+        return fail(
+          db,
+          `Receipt ${rupees(input.amountPaise)} exceeds balance due ${rupees(due)} on invoice ${inv.invoiceNumber}. Overpayment is blocked — record at most ${rupees(due)}.`
+        );
+      }
       const nextPaid = inv.paidAmountPaise + input.amountPaise;
-      const due = subPaise(inv.grossAmountPaise, nextPaid);
-      paymentStatus = due <= 0 ? 'paid' : 'partial';
+      paymentStatus = invoicePaymentStatus(bazar, inv, nextPaid);
       salesInvoices = salesInvoices.map((i) =>
         i.id === inv.id ? { ...i, paidAmountPaise: nextPaid, paymentStatus } : i
       );
       orders = orders.map((o) =>
-        o.id === inv.orderId
-          ? { ...o, paidAmountPaise: nextPaid, paymentStatus, updatedAt: now }
-          : o
+        o.id === inv.orderId ? { ...o, paidAmountPaise: nextPaid, paymentStatus, updatedAt: now } : o
+      );
+    } else {
+      const refundable = Math.min(
+        approvedReturnPaise(bazar, inv.id) - refundPaidPaise(bazar, inv.id),
+        inv.paidAmountPaise - refundPaidPaise(bazar, inv.id)
+      );
+      if (refundable <= 0) {
+        return fail(
+          db,
+          `No refund is payable on invoice ${inv.invoiceNumber}: refunds need an approved sales return and an amount already paid.`
+        );
+      }
+      if (input.amountPaise > refundable) {
+        return fail(db, `Refund ${rupees(input.amountPaise)} exceeds refundable amount ${rupees(refundable)} on invoice ${inv.invoiceNumber}.`);
+      }
+      paymentStatus = 'refunded';
+    }
+  } else if (input.direction === 'supplier_payment') {
+    if (!input.supplierId) return fail(db, 'Select the supplier for this payment.');
+    if (!scope.orgWide && !hasAnyRole(scope, ['bazar_purchase_dept', ...FINANCE_ROLES])) {
+      return fail(db, 'Not authorized: only Purchase, Finance, or Bazar Admin/Manager can pay suppliers.');
+    }
+    const sup = bazar.suppliers.find((s) => s.id === input.supplierId && s.organizationId === input.organizationId);
+    if (!sup) return fail(db, 'Supplier not found in this organization.');
+    const ledger = computeCreditorIndividualLedger(
+      sup,
+      bazar.creditorTransactions.filter((t) => t.organizationId === input.organizationId)
+    );
+    const outstanding = ledger.closingBalancePaise;
+    if (outstanding <= 0) {
+      return fail(db, `Supplier ${sup.name} has no outstanding balance. Payment not recorded.`);
+    }
+    if (input.amountPaise > outstanding) {
+      return fail(
+        db,
+        `Supplier payment ${rupees(input.amountPaise)} exceeds outstanding ${rupees(outstanding)} for ${sup.name}. Overpayment is blocked — record at most ${rupees(outstanding)}.`
       );
     }
-  } else if (input.direction === 'customer_refund') {
-    paymentStatus = 'refunded';
-  } else if (input.direction === 'supplier_payment' && input.supplierId) {
-    const sup = bazar.suppliers.find((s) => s.id === input.supplierId);
-    if (sup) {
-      creditorTransactions.push({
-        id: uid('bct'),
-        organizationId: input.organizationId,
-        supplierId: sup.id,
-        partyName: sup.name,
-        date: input.transactionDate,
-        invoiceNumber: input.invoiceNumber,
-        txKind: 'supplier_payment',
-        purchaseReturnOrCreditNote: '-',
-        paymentDetails: `${input.paymentMode.toUpperCase()} ${input.referenceNumber}`,
-        debitPaise: input.amountPaise,
-        creditPaise: 0,
-        purchaseBillId: input.purchaseBillId,
-        createdAt: now,
-      });
+    if (input.purchaseBillId) {
+      const bill = bazar.purchaseBills.find((b) => b.id === input.purchaseBillId && b.organizationId === input.organizationId);
+      if (!bill) return fail(db, 'Purchase bill not found in this organization.');
+      if (bill.supplierId !== sup.id) return fail(db, 'Purchase bill belongs to a different supplier.');
+      if (bill.purchaseType !== 'credit' || bill.approvalStatus !== 'approved') {
+        return fail(db, `Purchase Bill ${bill.invoiceNumber} is not an approved credit bill, so no supplier payment is due against it.`);
+      }
+      const billOutstanding = bazar.creditorTransactions
+        .filter((t) => t.purchaseBillId === bill.id)
+        .reduce((sum, t) => sum + t.creditPaise - t.debitPaise, 0);
+      if (input.amountPaise > billOutstanding) {
+        return fail(
+          db,
+          `Payment ${rupees(input.amountPaise)} exceeds outstanding ${rupees(Math.max(0, billOutstanding))} on Purchase Bill ${bill.invoiceNumber}.`
+        );
+      }
     }
+    creditorTransactions.push({
+      id: uid('bct'),
+      organizationId: input.organizationId,
+      supplierId: sup.id,
+      partyName: sup.name,
+      date: input.transactionDate,
+      invoiceNumber: input.invoiceNumber,
+      txKind: 'supplier_payment',
+      purchaseReturnOrCreditNote: '-',
+      paymentDetails: `${input.paymentMode.toUpperCase()} ${input.referenceNumber}`,
+      debitPaise: input.amountPaise,
+      creditPaise: 0,
+      purchaseBillId: input.purchaseBillId,
+      createdAt: now,
+    });
+  } else {
+    return fail(db, 'Unknown payment direction.');
   }
 
   const payment: BazarPayment = {
@@ -1977,10 +2811,11 @@ export function recordBazarPayment(
     actorUserId: actor.userId,
     actorName: actor.userName,
   });
-  if (voucher) {
-    payment.accountingTransactionId = voucher.id;
-    transactions = [voucher, ...transactions];
+  if (!voucher) {
+    return fail(db, 'Payment could not be posted to the ledger; nothing was recorded.');
   }
+  payment.accountingTransactionId = voucher.id;
+  transactions = [voucher, ...transactions];
 
   const auditLogs = appendAudit(bazar, {
     organizationId: input.organizationId,

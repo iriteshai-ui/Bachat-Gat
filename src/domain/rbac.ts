@@ -247,6 +247,207 @@ export function evaluatePermission(
   };
 }
 
+// ============================================================
+// Portal Access & Landing Helpers (route guards / login routing)
+// Access is derived from role definitions + membership assignment,
+// never from email addresses. When Demo Mode is ON the active
+// (impersonated) role decides admin/bazar access so role exploration
+// works; when OFF only roles actually assigned to the user count.
+// ============================================================
+
+export const PLATFORM_ADMIN_ROLE_CODES = ['platform_super_admin', 'platform_admin'];
+
+export const BAZAR_ROLE_CODES = [
+  'bazar_admin',
+  'bazar_manager',
+  'bazar_purchase_dept',
+  'bazar_inventory_mgr',
+  'bazar_seller',
+  'bazar_shg_rep',
+  'bazar_cluster_rep',
+  'bazar_buyer',
+];
+
+/** True only for a real platform-admin user (not platform_support, not a demo-switched role). */
+export function isPlatformAdmin(user: AppUser | null | undefined): boolean {
+  if (!user?.isPlatformUser) return false;
+  return !user.platformRoleCode || PLATFORM_ADMIN_ROLE_CODES.includes(user.platformRoleCode);
+}
+
+export interface PortalAccessContext {
+  user: AppUser | null;
+  membership: OrganizationMembership | null;
+  activeRoleCode: string | null;
+  roles: RoleDefinition[];
+  demoMode: boolean;
+}
+
+/** Role codes that count for portal access: impersonated role in Demo Mode, assigned roles otherwise. */
+export function effectivePortalRoleCodes(ctx: PortalAccessContext): string[] {
+  if (ctx.demoMode && ctx.activeRoleCode) return [ctx.activeRoleCode];
+  return ctx.membership?.roleCodes ?? (ctx.activeRoleCode ? [ctx.activeRoleCode] : []);
+}
+
+export function hasRolePermission(
+  roles: RoleDefinition[],
+  roleCodes: string[],
+  resources: PermissionResource[],
+  action: PermissionAction = 'view'
+): boolean {
+  return roles.some(
+    (r) =>
+      roleCodes.includes(r.code) &&
+      r.permissions.some((p) => resources.includes(p.resource) && p.actions.includes(action))
+  );
+}
+
+const ERP_RESOURCES: PermissionResource[] = [
+  'organization',
+  'clusters',
+  'shgs',
+  'members',
+  'savings',
+  'loans',
+  'transactions',
+  'banking',
+  'fixed_deposits',
+  'expenses',
+  'dividends',
+  'reports',
+  'approvals',
+  'users_roles',
+  'customization',
+  'audit_logs',
+  'settings',
+];
+
+/**
+ * Admin ERP (/app) access: a role with a non-self-scoped ERP permission.
+ * Member-only (self scope) and bazar-only roles do not qualify.
+ */
+export function hasAdminPortalAccess(ctx: PortalAccessContext): boolean {
+  if (isPlatformAdmin(ctx.user)) return true;
+  const codes = effectivePortalRoleCodes(ctx);
+  return ctx.roles.some(
+    (r) =>
+      codes.includes(r.code) &&
+      r.permissions.some(
+        (p) => ERP_RESOURCES.includes(p.resource) && p.actions.includes('view') && p.scope !== 'self'
+      )
+  );
+}
+
+/** Bazar (/bazar) access: any bazar_* view permission on an effective role. */
+export function hasBazarAccess(ctx: PortalAccessContext): boolean {
+  if (isPlatformAdmin(ctx.user)) return true;
+  const codes = effectivePortalRoleCodes(ctx);
+  return ctx.roles.some(
+    (r) =>
+      codes.includes(r.code) &&
+      r.permissions.some((p) => p.resource.startsWith('bazar_') && p.actions.includes('view'))
+  );
+}
+
+/**
+ * Member portal (/member) access: requires BOTH a linked member record
+ * AND the member_portal permission. No fallback member is ever used.
+ * Assigned roles always count (own data only), plus the active role in Demo Mode.
+ */
+export function hasMemberPortalAccess(ctx: PortalAccessContext): boolean {
+  if (!ctx.membership?.linkedMemberId) return false;
+  const codes = new Set<string>(ctx.membership.roleCodes);
+  if (ctx.demoMode && ctx.activeRoleCode) codes.add(ctx.activeRoleCode);
+  return hasRolePermission(ctx.roles, [...codes], ['member_portal'], 'view');
+}
+
+/** Reset Demo Data: real org_admin membership or platform admin only — demo role switching does not grant it. */
+export function canResetDemoData(
+  user: AppUser | null,
+  memberships: OrganizationMembership[]
+): boolean {
+  if (isPlatformAdmin(user)) return true;
+  if (!user) return false;
+  return memberships.some(
+    (m) => m.userId === user.id && m.active && m.roleCodes.includes('org_admin')
+  );
+}
+
+function bazarLandingRoute(roleCodes: string[]): string {
+  if (roleCodes.some((c) => ['bazar_admin', 'bazar_manager', 'org_admin'].includes(c))) return '/bazar';
+  if (roleCodes.some((c) => ['bazar_purchase_dept', 'bazar_inventory_mgr', 'accountant'].includes(c)))
+    return '/bazar/purchase';
+  if (roleCodes.includes('bazar_seller')) return '/bazar/sellers';
+  if (roleCodes.some((c) => ['treasurer', 'auditor'].includes(c))) return '/bazar/reports';
+  return '/bazar/storefront';
+}
+
+/**
+ * Role-based landing route after login. `preferBazar` is used by the
+ * Bazar login page; users without bazar access fall back to their
+ * member/admin portal instead of landing on Access Restricted.
+ */
+export function landingRouteForRoles(
+  roleCodes: string[],
+  roles: RoleDefinition[],
+  options?: { isPlatformAdmin?: boolean; preferBazar?: boolean; hasLinkedMember?: boolean }
+): string {
+  if (options?.isPlatformAdmin) return options.preferBazar ? '/bazar' : '/app/platform';
+  const ctx: PortalAccessContext = {
+    user: null,
+    membership: {
+      id: '',
+      userId: '',
+      organizationId: '',
+      roleCodes,
+      assignedClusterIds: [],
+      assignedShgIds: [],
+      linkedMemberId: options?.hasLinkedMember ? 'linked' : undefined,
+      active: true,
+      createdAt: '',
+    },
+    activeRoleCode: roleCodes[0] ?? null,
+    roles,
+    demoMode: false,
+  };
+  const bazar = hasBazarAccess(ctx);
+  const admin = hasAdminPortalAccess(ctx);
+  const member = hasMemberPortalAccess(ctx);
+  if (options?.preferBazar && bazar) return bazarLandingRoute(roleCodes);
+  if (admin) return '/app';
+  if (member) return '/member';
+  if (bazar) return bazarLandingRoute(roleCodes);
+  if (roleCodes.includes('member')) return '/member';
+  return '/app';
+}
+
+const PREFERRED_ROLES_BY_ROUTE: Record<string, string[]> = {
+  '/member': ['member'],
+  '/bazar': ['bazar_admin', 'bazar_manager', 'org_admin'],
+  '/bazar/purchase': ['bazar_purchase_dept', 'bazar_inventory_mgr', 'accountant', 'bazar_admin', 'org_admin'],
+  '/bazar/sellers': ['bazar_seller', 'shg_admin', 'member', 'bazar_admin', 'org_admin'],
+  '/bazar/storefront': [
+    'bazar_buyer',
+    'bazar_shg_rep',
+    'bazar_cluster_rep',
+    'member',
+    'cluster_admin',
+    'shg_admin',
+    'bazar_seller',
+    'org_admin',
+    'bazar_admin',
+  ],
+  '/bazar/reports': ['bazar_admin', 'bazar_manager', 'treasurer', 'auditor', 'org_admin'],
+  '/bazar/orders': ['bazar_shg_rep', 'bazar_cluster_rep', 'bazar_buyer', 'member', 'bazar_seller', 'org_admin'],
+  '/bazar/sales': ['bazar_seller', 'bazar_manager', 'accountant', 'member', 'org_admin'],
+  '/bazar/creditors': ['bazar_purchase_dept', 'accountant', 'bazar_admin', 'org_admin'],
+};
+
+/** Pick the assigned role that best matches a landing route, so the active role grants that page. */
+export function preferredRoleForRoute(route: string, roleCodes: string[]): string | undefined {
+  const priorities = PREFERRED_ROLES_BY_ROUTE[route] ?? [];
+  return priorities.find((c) => roleCodes.includes(c));
+}
+
 export function canAccessScopeRecord(
   scope: DataScope | null,
   membership: OrganizationMembership | null,

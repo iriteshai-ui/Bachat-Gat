@@ -21,6 +21,8 @@ interface BazarFormatsViewProps {
   members: Member[];
   fromDate: string;
   toDate: string;
+  /** Export buttons are hidden unless the caller verified export permission. */
+  canExport?: boolean;
 }
 
 export const BazarFormatsView: React.FC<BazarFormatsViewProps> = ({
@@ -32,6 +34,7 @@ export const BazarFormatsView: React.FC<BazarFormatsViewProps> = ({
   members,
   fromDate,
   toDate,
+  canExport = false,
 }) => {
   const orgProducts = useMemo(
     () => bazar.products.filter((p) => p.organizationId === organizationId),
@@ -112,6 +115,7 @@ export const BazarFormatsView: React.FC<BazarFormatsViewProps> = ({
   const fmtInr = (p: number) => (p / 100).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
   const handleExport = (asExcel: boolean) => {
+    if (!canExport) return;
     const save = (name: string, title: string, headers: string[], rows: (string | number)[][], footer?: (string | number)[]) => {
       if (asExcel) exportToExcel(`${name}.xls`, title, headers, rows, footer);
       else exportToCsv(`${name}.csv`, headers, rows);
@@ -207,8 +211,12 @@ export const BazarFormatsView: React.FC<BazarFormatsViewProps> = ({
         className="no-print"
         action={
           <div className="flex flex-wrap gap-1.5">
-            <Button size="sm" variant="outline" onClick={() => handleExport(false)}><Download className="w-3.5 h-3.5" /> CSV</Button>
-            <Button size="sm" variant="outline" onClick={() => handleExport(true)}><FileSpreadsheet className="w-3.5 h-3.5" /> Excel</Button>
+            {canExport && (
+              <>
+                <Button size="sm" variant="outline" onClick={() => handleExport(false)}><Download className="w-3.5 h-3.5" /> CSV</Button>
+                <Button size="sm" variant="outline" onClick={() => handleExport(true)}><FileSpreadsheet className="w-3.5 h-3.5" /> Excel</Button>
+              </>
+            )}
             <Button size="sm" onClick={() => window.print()}><Printer className="w-3.5 h-3.5" /> Print / PDF</Button>
           </div>
         }

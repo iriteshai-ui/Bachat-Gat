@@ -40,9 +40,23 @@ import {
   isDuplicateMemberCode,
   isDuplicateShgCode,
 } from '../../domain/idGenerator';
-import { formatCurrency, formatDate, toPaise, uid } from '../../domain/money';
+import {
+  formatCurrency,
+  formatDate,
+  isValidEmail,
+  isValidIfsc,
+  isValidMobile,
+  isValidPinCode,
+  maskAccountNumber,
+  normalizeMobile,
+  toPaise,
+  uid,
+  validateNonNegativeAmount,
+  validatePercentRange,
+  validatePositiveAmount,
+} from '../../domain/money';
 import { canAccessScopeRecord } from '../../domain/rbac';
-import { exportToCsv, exportToExcel } from '../../services/exportUtils';
+import { exportToCsv as rawExportToCsv, exportToExcel as rawExportToExcel } from '../../services/exportUtils';
 import type { Cluster, Member, Shg } from '../../domain/types';
 
 // ============================================================
@@ -87,8 +101,11 @@ export const OrganizationProfilePage: React.FC = () => {
           <FormField label="Email">
             <input className={inputCls} disabled={!editPerm.allowed} value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} />
           </FormField>
-          <FormField label="District">
+          <FormField label="District" required>
             <input className={inputCls} disabled={!editPerm.allowed} value={form.district} onChange={(e) => setForm({ ...form, district: e.target.value })} />
+          </FormField>
+          <FormField label="PIN Code" required>
+            <input className={inputCls} disabled={!editPerm.allowed} value={form.pinCode} onChange={(e) => setForm({ ...form, pinCode: e.target.value })} placeholder="411001" />
           </FormField>
           <FormField label="Default Language">
             <select className={inputCls} disabled={!editPerm.allowed} value={form.defaultLanguage} onChange={(e) => setForm({ ...form, defaultLanguage: e.target.value as 'en' | 'mr' })}>
@@ -113,6 +130,11 @@ export const OrganizationProfilePage: React.FC = () => {
           <div className="mt-5 flex justify-end">
             <Button
               onClick={() => {
+                if (!form.nameEn.trim() || !form.nameMr.trim()) { notify('error', 'Organization name (English and Marathi) is required.'); return; }
+                if (!form.district.trim()) { notify('error', 'District is required.'); return; }
+                if (!isValidMobile(form.mobile)) { notify('error', 'Mobile must be a valid 10-digit number.'); return; }
+                if (!isValidEmail(form.email)) { notify('error', 'Enter a valid email address.'); return; }
+                if (!isValidPinCode(form.pinCode)) { notify('error', 'PIN code must be exactly 6 digits.'); return; }
                 mutateDb(
                   (prev) => ({
                     ...prev,
@@ -143,6 +165,14 @@ export const ClustersPage: React.FC = () => {
   const viewPerm = can('clusters', 'view');
   const createPerm = can('clusters', 'create');
   const editPerm = can('clusters', 'edit');
+  const exportToCsv: typeof rawExportToCsv = (...args) => {
+    if (!can('clusters', 'export').allowed) { notify('error', 'Your role does not have export permission for clusters.'); return; }
+    rawExportToCsv(...args);
+  };
+  const exportToExcel: typeof rawExportToExcel = (...args) => {
+    if (!can('clusters', 'export').allowed) { notify('error', 'Your role does not have export permission for clusters.'); return; }
+    rawExportToExcel(...args);
+  };
   const allowManualOverride = canOverrideGeneratedId(currentOrg, session.activeRoleCode);
 
   const [modalOpen, setModalOpen] = useState(false);
@@ -239,7 +269,29 @@ export const ClustersPage: React.FC = () => {
   const handleSave = (e: React.FormEvent) => {
     e.preventDefault();
     const finalCode = form.code.trim().toUpperCase();
-    if (!finalCode || !form.nameEn.trim()) return;
+    if (!finalCode || !form.nameEn.trim()) {
+      notify('error', 'Cluster ID and cluster name are required.');
+      return;
+    }
+    if (!form.block.trim() || !form.district.trim()) {
+      notify('error', 'Block and district are required.');
+      return;
+    }
+    if (form.coordinatorMobile.trim() && !isValidMobile(form.coordinatorMobile)) {
+      notify('error', 'Coordinator mobile must be a valid 10-digit number.');
+      return;
+    }
+    if (
+      db.clusters.some(
+        (c) =>
+          c.organizationId === currentOrg.id &&
+          c.id !== editingCluster?.id &&
+          c.nameEn.trim().toLowerCase() === form.nameEn.trim().toLowerCase()
+      )
+    ) {
+      notify('error', `A cluster named "${form.nameEn.trim()}" already exists in this organization.`);
+      return;
+    }
 
     if (isDuplicateClusterCode(currentOrg.id, finalCode, db.clusters, editingCluster?.id)) {
       notify('error', `Duplicate Cluster ID "${finalCode}" detected within this organization.`);
@@ -261,7 +313,7 @@ export const ClustersPage: React.FC = () => {
                   block: form.block,
                   district: form.district,
                   coordinatorName: form.coordinatorName,
-                  coordinatorMobile: form.coordinatorMobile,
+                  coordinatorMobile: form.coordinatorMobile.trim() ? normalizeMobile(form.coordinatorMobile) : '',
                   status: form.status,
                   updatedAt: new Date().toISOString(),
                   customValues,
@@ -301,7 +353,7 @@ export const ClustersPage: React.FC = () => {
       block: form.block,
       district: form.district,
       coordinatorName: form.coordinatorName,
-      coordinatorMobile: form.coordinatorMobile,
+      coordinatorMobile: form.coordinatorMobile.trim() ? normalizeMobile(form.coordinatorMobile) : '',
       status: form.status,
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
@@ -374,7 +426,7 @@ export const ClustersPage: React.FC = () => {
         onClose={() => setModalOpen(false)}
         title={editingCluster ? `Edit Cluster (${editingCluster.code})` : 'Create Cluster (समूह तयार करा)'}
       >
-        <form onSubmit={handleSave} className="space-y-3">
+        <form onSubmit={handleSave} className="space-y-3" noValidate>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <FormField
               label="Cluster ID / Code"
@@ -438,6 +490,14 @@ export const ShgsPage: React.FC = () => {
   const { t } = useTranslation();
   const viewPerm = can('shgs', 'view');
   const createPerm = can('shgs', 'create');
+  const exportToCsv: typeof rawExportToCsv = (...args) => {
+    if (!can('shgs', 'export').allowed) { notify('error', 'Your role does not have export permission for SHGs.'); return; }
+    rawExportToCsv(...args);
+  };
+  const exportToExcel: typeof rawExportToExcel = (...args) => {
+    if (!can('shgs', 'export').allowed) { notify('error', 'Your role does not have export permission for SHGs.'); return; }
+    rawExportToExcel(...args);
+  };
   const editPerm = can('shgs', 'edit');
   const allowManualOverride = canOverrideGeneratedId(currentOrg, session.activeRoleCode);
 
@@ -565,7 +625,7 @@ export const ShgsPage: React.FC = () => {
         ) : '—';
       },
     },
-    { header: 'Bank Details', cell: ({ row }) => row.original.bankName ? <div className="text-[11px]"><p className="font-medium text-navy-800">{row.original.bankName}</p><p className="font-mono text-slate-500">{row.original.bankAccountNumber || '—'}</p></div> : '—' },
+    { header: 'Bank Details', cell: ({ row }) => row.original.bankName ? <div className="text-[11px]"><p className="font-medium text-navy-800">{row.original.bankName}</p><p className="font-mono text-slate-500">{maskAccountNumber(row.original.bankAccountNumber) || '—'}</p></div> : '—' },
     { header: 'Monthly Savings', cell: ({ row }) => <span className="tabular-nums font-medium">{formatCurrency(row.original.monthlySavingsAmountPaise, language)}</span> },
     { header: 'Members', cell: ({ row }) => <Badge tone="navy">{db.members.filter((m) => m.shgId === row.original.id).length}</Badge> },
     { accessorKey: 'status', header: t('app.status'), cell: ({ row }) => <StatusBadge status={row.original.status} /> },
@@ -596,7 +656,45 @@ export const ShgsPage: React.FC = () => {
 
     const finalCode = form.code.trim().toUpperCase();
     if (!finalCode || !form.nameEn.trim()) {
-      notify('error', t('validation.required'));
+      notify('error', 'SHG ID and SHG name are required.');
+      return;
+    }
+    if (!form.village.trim()) {
+      notify('error', 'Village / ward is required.');
+      return;
+    }
+    if (!form.formationDate) {
+      notify('error', 'SHG commencing date is required.');
+      return;
+    }
+    const savingsError = validatePositiveAmount(form.monthlySavings, 'Monthly savings per member');
+    if (savingsError) {
+      notify('error', savingsError);
+      return;
+    }
+    const rateError = validatePercentRange(form.interestRate, 'Default loan interest rate', 0, 60);
+    if (rateError) {
+      notify('error', rateError);
+      return;
+    }
+    if (form.ifscCode.trim() && !isValidIfsc(form.ifscCode)) {
+      notify('error', 'IFSC code must match the format ABCD0123456 (4 letters, 0, then 6 letters/digits).');
+      return;
+    }
+    const bankDigits = form.bankAccountNumber.replace(/[\s-]/g, '');
+    if (bankDigits && !/^\d{9,18}$/.test(bankDigits)) {
+      notify('error', 'Bank account number must be 9 to 18 digits.');
+      return;
+    }
+    if (
+      db.shgs.some(
+        (x) =>
+          x.organizationId === currentOrg.id &&
+          x.id !== editingShg?.id &&
+          x.nameEn.trim().toLowerCase() === form.nameEn.trim().toLowerCase()
+      )
+    ) {
+      notify('error', `An SHG named "${form.nameEn.trim()}" already exists in this organization.`);
       return;
     }
 
@@ -623,7 +721,7 @@ export const ShgsPage: React.FC = () => {
                   village: form.village.trim(),
                   meetingDay: form.meetingDay,
                   monthlySavingsAmountPaise: toPaise(form.monthlySavings),
-                  defaultLoanInterestRate: Number(form.interestRate) || 12,
+                  defaultLoanInterestRate: Number(form.interestRate),
                   bankName: form.bankName.trim(),
                   bankBranch: form.bankBranch.trim(),
                   bankAccountNumber: form.bankAccountNumber.trim(),
@@ -670,7 +768,7 @@ export const ShgsPage: React.FC = () => {
       village: form.village.trim(),
       meetingDay: form.meetingDay,
       monthlySavingsAmountPaise: toPaise(form.monthlySavings),
-      defaultLoanInterestRate: Number(form.interestRate) || 12,
+      defaultLoanInterestRate: Number(form.interestRate),
       bankName: form.bankName.trim(),
       bankBranch: form.bankBranch.trim(),
       bankAccountNumber: form.bankAccountNumber.trim(),
@@ -720,7 +818,7 @@ export const ShgsPage: React.FC = () => {
                     s.village,
                     s.address || '',
                     s.bankName || '',
-                    s.bankAccountNumber || '',
+                    maskAccountNumber(s.bankAccountNumber),
                     s.monthlySavingsAmountPaise / 100,
                     s.defaultLoanInterestRate,
                     s.status,
@@ -746,7 +844,7 @@ export const ShgsPage: React.FC = () => {
                     s.formationDate,
                     s.village,
                     s.bankName || '',
-                    s.bankAccountNumber || '',
+                    maskAccountNumber(s.bankAccountNumber),
                     s.monthlySavingsAmountPaise / 100,
                     s.status,
                   ])
@@ -786,7 +884,7 @@ export const ShgsPage: React.FC = () => {
         subtitle={editingShg ? 'Renaming an SHG never alters its existing system ID.' : 'Generates unique organization-scoped SHG ID automatically.'}
         size="lg"
       >
-        <form onSubmit={handleSave} className="space-y-3">
+        <form onSubmit={handleSave} className="space-y-3" noValidate>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <FormField label="Cluster Selection" required>
               <select
@@ -907,7 +1005,7 @@ export const ShgsPage: React.FC = () => {
               <div><span className="text-slate-500 block">Address</span><strong>{viewShg.address || '—'}</strong></div>
               <div><span className="text-slate-500 block">Monthly Savings</span><strong>{formatCurrency(viewShg.monthlySavingsAmountPaise, language)}</strong></div>
               <div><span className="text-slate-500 block">Bank Name</span><strong>{viewShg.bankName || '—'}</strong></div>
-              <div><span className="text-slate-500 block">Account Number</span><strong className="font-mono">{viewShg.bankAccountNumber || '—'}</strong></div>
+              <div><span className="text-slate-500 block">Account Number</span><strong className="font-mono">{maskAccountNumber(viewShg.bankAccountNumber) || '—'}</strong></div>
               <div><span className="text-slate-500 block">IFSC</span><strong className="font-mono">{viewShg.ifscCode || '—'}</strong></div>
             </div>
             <div className="flex justify-end">
@@ -928,6 +1026,14 @@ export const MembersPage: React.FC<{ defaultTab?: string }> = ({ defaultTab = 'd
   const { t } = useTranslation();
   const viewPerm = can('members', 'view');
   const createPerm = can('members', 'create');
+  const exportToCsv: typeof rawExportToCsv = (...args) => {
+    if (!can('members', 'export').allowed) { notify('error', 'Your role does not have export permission for members.'); return; }
+    rawExportToCsv(...args);
+  };
+  const exportToExcel: typeof rawExportToExcel = (...args) => {
+    if (!can('members', 'export').allowed) { notify('error', 'Your role does not have export permission for members.'); return; }
+    rawExportToExcel(...args);
+  };
   const editPerm = can('members', 'edit');
   const approvePerm = can('members', 'approve');
   const allowManualOverride = canOverrideGeneratedId(currentOrg, session.activeRoleCode);
@@ -1125,7 +1231,39 @@ export const MembersPage: React.FC<{ defaultTab?: string }> = ({ defaultTab = 'd
   const handleSave = (e: React.FormEvent) => {
     e.preventDefault();
     const targetShg = shgs.find((s) => s.id === (form.shgId || shgs[0]?.id));
-    if (!targetShg) return;
+    if (!targetShg) {
+      notify('error', 'Select an SHG for the member.');
+      return;
+    }
+    if (!form.fullNameEn.trim()) {
+      notify('error', 'Member name is required.');
+      return;
+    }
+    if (!form.memberCode.trim()) {
+      notify('error', 'Member ID is required.');
+      return;
+    }
+    if (!isValidMobile(form.mobile)) {
+      notify('error', 'Member mobile must be a valid 10-digit number.');
+      return;
+    }
+    const mobile = normalizeMobile(form.mobile);
+    const duplicateMobile = db.members.find(
+      (m) => m.organizationId === currentOrg.id && m.id !== editingMember?.id && normalizeMobile(m.mobile) === mobile
+    );
+    if (duplicateMobile) {
+      notify('error', `Mobile ${mobile} is already registered to ${duplicateMobile.memberCode} (${duplicateMobile.fullNameEn}).`);
+      return;
+    }
+    if (!form.joinDate) {
+      notify('error', 'Joining date is required.');
+      return;
+    }
+    const openingError = validateNonNegativeAmount(form.openingSavings, 'Opening savings');
+    if (openingError) {
+      notify('error', openingError);
+      return;
+    }
     if (targetShg.status !== 'active' && !editingMember) {
       notify('error', 'Member must belong to an active SHG.');
       return;
@@ -1150,7 +1288,7 @@ export const MembersPage: React.FC<{ defaultTab?: string }> = ({ defaultTab = 'd
                   memberCode: codeChanged && allowManualOverride ? finalCode : m.memberCode,
                   fullNameEn: form.fullNameEn.trim(),
                   fullNameMr: form.fullNameMr.trim() || form.fullNameEn.trim(),
-                  mobile: form.mobile.trim(),
+                  mobile,
                   address: form.address.trim(),
                   joinDate: form.joinDate,
                   roleInShg: form.roleInShg,
@@ -1196,7 +1334,7 @@ export const MembersPage: React.FC<{ defaultTab?: string }> = ({ defaultTab = 'd
       guardianName: '',
       gender: 'female',
       dateOfBirth: '1990-01-01',
-      mobile: form.mobile.trim(),
+      mobile,
       address: form.address.trim(),
       aadhaarMasked: 'XXXX-XXXX-9999',
       roleInShg: form.roleInShg,
@@ -1229,6 +1367,19 @@ export const MembersPage: React.FC<{ defaultTab?: string }> = ({ defaultTab = 'd
   const approvePublicApp = (appId: string) => {
     const app = applications.find((a) => a.id === appId);
     if (!app) return;
+    if (app.applicationType === 'member_registration') {
+      if (!isValidMobile(app.mobile)) {
+        notify('error', `Cannot approve: applicant mobile "${app.mobile}" is not a valid 10-digit number.`);
+        return;
+      }
+      const dup = db.members.find(
+        (m) => m.organizationId === currentOrg.id && normalizeMobile(m.mobile) === normalizeMobile(app.mobile)
+      );
+      if (dup) {
+        notify('error', `Cannot approve: mobile ${normalizeMobile(app.mobile)} already belongs to ${dup.memberCode} (${dup.fullNameEn}).`);
+        return;
+      }
+    }
     const targetShg = shgs.find((s) => s.id === app.shgId && s.status === 'active') || shgs.find((s) => s.status === 'active');
     if (app.applicationType === 'member_registration' && targetShg) {
       const code = generateMemberCode(currentOrg, targetShg, db.members);
@@ -1243,7 +1394,7 @@ export const MembersPage: React.FC<{ defaultTab?: string }> = ({ defaultTab = 'd
         guardianName: '',
         gender: 'female',
         dateOfBirth: '1992-01-01',
-        mobile: app.mobile,
+        mobile: normalizeMobile(app.mobile),
         email: app.email,
         address: String(app.payload.village || ''),
         aadhaarMasked: 'XXXX-XXXX-0000',
@@ -1490,7 +1641,7 @@ export const MembersPage: React.FC<{ defaultTab?: string }> = ({ defaultTab = 'd
         subtitle={editingMember ? 'Member ID stays locked when name changes unless overridden by authorized admin.' : 'Auto-generates unique org-scoped Member Code.'}
         size="lg"
       >
-        <form onSubmit={handleSave} className="space-y-3">
+        <form onSubmit={handleSave} className="space-y-3" noValidate>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <FormField label="SHG" required>
               <select

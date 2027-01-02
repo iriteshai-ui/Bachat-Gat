@@ -69,9 +69,10 @@ export const DashboardPage: React.FC = () => {
 
     const statements = deriveFinancialStatements(accounts, txs);
 
+    const postedSavings = savings.filter((s) => s.status === 'posted');
     const totalSavingsPaise =
       members.reduce((sum, m) => sum + m.openingSavingsPaise, 0) +
-      savings.reduce((sum, s) => sum + (s.entryType === 'withdrawal' ? -s.amountPaise : s.amountPaise), 0);
+      postedSavings.reduce((sum, s) => sum + (s.entryType === 'withdrawal' ? -s.amountPaise : s.amountPaise), 0);
 
     const outstandingLoansPaise = loans
       .filter((l) => l.status === 'active' || l.status === 'overdue')
@@ -81,7 +82,7 @@ export const DashboardPage: React.FC = () => {
 
     // Monthly Savings Chart (Apr–Mar)
     const monthlySavings = FY_MONTHS.map((fm) => {
-      const amt = savings
+      const amt = postedSavings
         .filter((s) => s.month === fm.month && s.entryType !== 'withdrawal')
         .reduce((sum, s) => sum + s.amountPaise, 0);
       return {
@@ -93,15 +94,15 @@ export const DashboardPage: React.FC = () => {
     // Loan Distribution by SHG
     const loanByShg = shgs.map((shg) => {
       const total = loans
-        .filter((l) => l.shgId === shg.id && l.status !== 'rejected')
+        .filter((l) => l.shgId === shg.id && (l.status === 'active' || l.status === 'overdue'))
         .reduce((sum, l) => sum + l.outstandingPrincipalPaise, 0);
       return { name: language === 'mr' ? shg.nameMr : shg.nameEn, value: fromPaise(total) };
     }).filter((x) => x.value > 0);
 
     // Cluster Comparison
     const clusterComparison = clusters.map((c) => {
-      const cSav = savings.filter((s) => s.clusterId === c.id && s.entryType !== 'withdrawal').reduce((a, b) => a + b.amountPaise, 0);
-      const cLoan = loans.filter((l) => l.clusterId === c.id && l.status === 'active').reduce((a, b) => a + b.outstandingPrincipalPaise, 0);
+      const cSav = postedSavings.filter((s) => s.clusterId === c.id && s.entryType !== 'withdrawal').reduce((a, b) => a + b.amountPaise, 0);
+      const cLoan = loans.filter((l) => l.clusterId === c.id && (l.status === 'active' || l.status === 'overdue')).reduce((a, b) => a + b.outstandingPrincipalPaise, 0);
       return {
         name: language === 'mr' ? c.nameMr : c.nameEn,
         savings: fromPaise(cSav),

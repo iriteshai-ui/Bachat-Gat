@@ -76,10 +76,13 @@ export const LandingPage: React.FC = () => {
             {t('landing.heroSubtitle')}
           </p>
 
+          {/* Hero CTAs use !important utilities: Button variant classes (bg-navy-800 /
+              bg-white / text-white) otherwise win over these overrides in CSS order
+              and render white text on a white background. */}
           <div className="flex flex-wrap items-center justify-center gap-3 mt-8">
             <Button
               size="lg"
-              className="bg-white text-navy-900 hover:bg-navy-50"
+              className="!bg-white !text-navy-900 hover:!bg-navy-50"
               onClick={() => {
                 loginAsUser('usr_orgadmin_a');
                 navigate('/app');
@@ -92,7 +95,7 @@ export const LandingPage: React.FC = () => {
             <Button
               size="lg"
               variant="outline"
-              className="border-navy-400 bg-transparent text-white hover:bg-navy-700"
+              className="!border-navy-400 !bg-transparent !text-white hover:!bg-navy-700"
               onClick={() => {
                 loginAsUser('usr_member_a');
                 navigate('/member');
@@ -104,7 +107,7 @@ export const LandingPage: React.FC = () => {
             <Button
               size="lg"
               variant="outline"
-              className="border-amber-300 bg-amber-400 text-navy-950 hover:bg-amber-300"
+              className="!border-amber-300 !bg-amber-400 !text-navy-950 hover:!bg-amber-300"
               onClick={() => navigate('/bazar/login')}
             >
               <Store className="w-4 h-4" />
@@ -113,7 +116,7 @@ export const LandingPage: React.FC = () => {
             <Button
               size="lg"
               variant="outline"
-              className="border-navy-400 bg-transparent text-white hover:bg-navy-700"
+              className="!border-navy-400 !bg-transparent !text-white hover:!bg-navy-700"
               onClick={() => navigate('/register')}
             >
               <Globe2 className="w-4 h-4" />

@@ -2,17 +2,28 @@ import React, { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { BadgeIndianRupee, Download, FileText, Lock, PiggyBank, Printer, Send } from 'lucide-react';
 import { useApp } from '../../services/appContext';
-import { Badge, Button, Card, FormField, PageHeader, StatCard, StatusBadge, inputCls } from '../../components/ui';
+import { AccessRestricted, Badge, Button, Card, FormField, PageHeader, StatCard, StatusBadge, inputCls } from '../../components/ui';
+import { hasMemberPortalAccess, hasRolePermission } from '../../domain/rbac';
 import { calculateMonthlyInterestPaise } from '../../domain/accounting';
 import { FY_MONTHS, formatCurrency, formatDate, uid } from '../../domain/money';
 import { exportToCsv } from '../../services/exportUtils';
 
 function useOwnMember() {
-  const { db, currentOrg, currentMembership } = useApp();
+  const { db, currentUser, currentOrg, currentMembership, session, demoMode } = useApp();
   return useMemo(() => {
-    const orgId = currentOrg?.id || 'org_sahyadri';
-    const memberId = currentMembership?.linkedMemberId || 'mbr_sah_1';
-    const member = db.members.find((m) => m.id === memberId && m.organizationId === orgId) || db.members.find((m) => m.organizationId === orgId);
+    // No fallback member: only the user's own linked member record, and only
+    // with the member_portal permission, is ever shown.
+    const allowed = hasMemberPortalAccess({
+      user: currentUser,
+      membership: currentMembership,
+      activeRoleCode: session.activeRoleCode,
+      roles: db.roles,
+      demoMode,
+    });
+    if (!allowed || !currentOrg || !currentMembership?.linkedMemberId) return null;
+    const member = db.members.find(
+      (m) => m.id === currentMembership.linkedMemberId && m.organizationId === currentOrg.id
+    );
     if (!member) return null;
     const shg = db.shgs.find((s) => s.id === member.shgId);
     const cluster = db.clusters.find((c) => c.id === member.clusterId);
@@ -33,14 +44,38 @@ function useOwnMember() {
     const estMonthlyInterestPaise = activeLoan ? calculateMonthlyInterestPaise(activeLoan.outstandingPrincipalPaise, activeLoan.interestRateAnnual) : 0;
 
     return { member, shg, cluster, savings, loans, repayments, dividends, requests, fds, totalSavingsPaise, outstandingPaise, interestPaidPaise, estMonthlyInterestPaise };
-  }, [db, currentOrg, currentMembership]);
+  }, [db, currentUser, currentOrg, currentMembership, session.activeRoleCode, demoMode]);
+}
+
+const MemberAccessRestricted: React.FC = () => {
+  const { language } = useApp();
+  return (
+    <AccessRestricted
+      reason={
+        language === 'mr'
+          ? 'सदस्य पोर्टल फक्त जोडलेल्या सदस्य नोंदी असलेल्या सदस्यांसाठी आहे.'
+          : 'The member portal is only available to members with a linked member record.'
+      }
+    />
+  );
+};
+
+function useMemberPortalPermissions() {
+  const { db, currentMembership, session, demoMode } = useApp();
+  const codes = new Set<string>(currentMembership?.roleCodes ?? []);
+  if (demoMode && session.activeRoleCode) codes.add(session.activeRoleCode);
+  return {
+    canExport: hasRolePermission(db.roles, [...codes], ['member_portal'], 'export'),
+    canPrint: hasRolePermission(db.roles, [...codes], ['member_portal'], 'print'),
+  };
 }
 
 export const MemberDashboard: React.FC = () => {
   const { t } = useTranslation();
   const { language } = useApp();
   const info = useOwnMember();
-  if (!info) return <Card>No member record linked.</Card>;
+  const { canExport, canPrint } = useMemberPortalPermissions();
+  if (!info) return <MemberAccessRestricted />;
 
   return (
     <div className="space-y-4">
@@ -56,12 +91,26 @@ export const MemberDashboard: React.FC = () => {
           <Badge tone="green"><Lock className="w-3 h-3 mr-1" /> Private View</Badge>
         </div>
         <div className="mt-4 pt-3 border-t border-navy-700/70 flex flex-wrap gap-2">
-          <Button size="sm" className="bg-white text-navy-900 hover:bg-navy-50" onClick={() => exportToCsv(`statement_${info.member.memberCode}.csv`, ['Date', 'Type', 'Mode', 'Amount (INR)'], info.savings.map((s) => [s.entryDate, s.entryType, s.paymentMode, s.amountPaise / 100]))}>
-            <Download className="w-3.5 h-3.5" /> {t('member.downloadStatement')}
-          </Button>
-          <Button size="sm" variant="outline" className="border-navy-500 text-white bg-transparent hover:bg-navy-700" onClick={() => window.print()}>
-            <Printer className="w-3.5 h-3.5" /> {t('member.printStatement')}
-          </Button>
+          {canExport && (
+            <Button
+              size="sm"
+              variant="secondary"
+              className="!bg-white !text-navy-900 hover:!bg-navy-50"
+              onClick={() => exportToCsv(`statement_${info.member.memberCode}.csv`, ['Date', 'Type', 'Mode', 'Amount (INR)'], info.savings.map((s) => [s.entryDate, s.entryType, s.paymentMode, s.amountPaise / 100]))}
+            >
+              <Download className="w-3.5 h-3.5" /> {t('member.downloadStatement')}
+            </Button>
+          )}
+          {canPrint && (
+            <Button
+              size="sm"
+              variant="ghost"
+              className="!bg-transparent !text-white border border-navy-300 hover:!bg-navy-700 hover:!text-white"
+              onClick={() => window.print()}
+            >
+              <Printer className="w-3.5 h-3.5" /> {t('member.printStatement')}
+            </Button>
+          )}
         </div>
       </div>
 
@@ -96,7 +145,8 @@ export const MemberSavingsPage: React.FC = () => {
   const { t } = useTranslation();
   const { language } = useApp();
   const info = useOwnMember();
-  if (!info) return null;
+  const { canExport } = useMemberPortalPermissions();
+  if (!info) return <MemberAccessRestricted />;
 
   return (
     <div className="space-y-4">
@@ -104,9 +154,11 @@ export const MemberSavingsPage: React.FC = () => {
         title={t('nav.memberSavings')}
         subtitle={`${t('member.mySavingsBalance')}: ${formatCurrency(info.totalSavingsPaise, language)}`}
         actions={
-          <Button size="sm" variant="outline" onClick={() => exportToCsv('my_savings.csv', ['Date', 'Month', 'Type', 'Mode', 'Amount'], info.savings.map((s) => [s.entryDate, s.month, s.entryType, s.paymentMode, s.amountPaise / 100]))}>
-            <Download className="w-3.5 h-3.5" /> CSV
-          </Button>
+          canExport ? (
+            <Button size="sm" variant="outline" onClick={() => exportToCsv('my_savings.csv', ['Date', 'Month', 'Type', 'Mode', 'Amount'], info.savings.map((s) => [s.entryDate, s.month, s.entryType, s.paymentMode, s.amountPaise / 100]))}>
+              <Download className="w-3.5 h-3.5" /> CSV
+            </Button>
+          ) : undefined
         }
       />
       <Card>
@@ -133,7 +185,7 @@ export const MemberLoansPage: React.FC = () => {
   const { t } = useTranslation();
   const { language } = useApp();
   const info = useOwnMember();
-  if (!info) return null;
+  if (!info) return <MemberAccessRestricted />;
 
   return (
     <div className="space-y-4">
@@ -175,7 +227,7 @@ export const MemberRequestsPage: React.FC = () => {
   const [details, setDetails] = useState('');
   const [amount, setAmount] = useState('15000');
 
-  if (!info) return null;
+  if (!info) return <MemberAccessRestricted />;
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -257,7 +309,7 @@ export const MemberProfilePage: React.FC = () => {
   const { t } = useTranslation();
   const { language } = useApp();
   const info = useOwnMember();
-  if (!info) return null;
+  if (!info) return <MemberAccessRestricted />;
 
   return (
     <Card title={t('nav.memberProfile')} subtitle="Read-only verified record — use Requests tab to request updates.">

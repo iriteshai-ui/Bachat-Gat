@@ -12,7 +12,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { computeFormat3StockRegister, computePurchaseItemMetrics } from '../../domain/bazarEngine';
+import { bazarPackLabel, computeFormat3StockRegister, computePurchaseItemMetrics, deriveBazarAvailableQty, isBazarOrgWideRole } from '../../domain/bazarEngine';
 import type { BazarPurchaseBill, BazarStockMovement } from '../../domain/bazarTypes';
 import { formatCurrency, formatDate, fromPaise, toPaise, uid } from '../../domain/money';
 import { useApp } from '../../services/appContext';
@@ -20,6 +20,7 @@ import {
   approveOrRejectPurchaseBill,
   createPurchaseBill,
   recordBazarStockMovement,
+  submitBazarPurchaseBill,
 } from '../../services/bazarService';
 import { exportToCsv, exportToExcel } from '../../services/exportUtils';
 import {
@@ -39,7 +40,7 @@ import { BazarFormatsView } from '../../components/bazar/BazarFormatsView';
 
 export const BazarPurchaseInventoryPage: React.FC = () => {
   const { t } = useTranslation();
-  const { db, currentOrg, currentUser, currentMembership, can, mutateDb, notify } = useApp();
+  const { db, currentOrg, currentUser, currentMembership, session, can, mutateDb, notify } = useApp();
 
   const orgId = currentOrg?.id || '';
   const bazar = db.bazar;
@@ -108,14 +109,27 @@ export const BazarPurchaseInventoryPage: React.FC = () => {
   const canApprovePurchase = can('bazar_purchase', 'approve').allowed;
   const canCreateInventory = can('bazar_inventory', 'create').allowed;
 
+  const roleCodes = session.activeRoleCode ? [session.activeRoleCode] : currentMembership?.roleCodes || [];
   const actor = {
     userId: currentUser?.id || 'system',
     userName: currentUser?.name || 'System',
-    roleCode: currentMembership?.roleCodes[0] || 'bazar_purchase_dept',
+    roleCode: roleCodes[0] || 'bazar_purchase_dept',
+    roleCodes,
   };
+  const canExport =
+    can('bazar_purchase', 'export').allowed || can('bazar_inventory', 'export').allowed || can('bazar_reports', 'export').allowed;
+  const orgWidePurchase =
+    isBazarOrgWideRole(roleCodes) ||
+    roleCodes.some((r) => ['bazar_purchase_dept', 'bazar_inventory_mgr', 'accountant', 'treasurer'].includes(r));
+  const assignedShgs = currentMembership?.assignedShgIds || [];
+  const assignedClusters = currentMembership?.assignedClusterIds || [];
 
   const suppliers = (bazar?.suppliers || []).filter((s) => s.organizationId === orgId);
-  const orgProducts = (bazar?.products || []).filter((p) => p.organizationId === orgId);
+  const orgProducts = (bazar?.products || []).filter(
+    (p) =>
+      p.organizationId === orgId &&
+      (orgWidePurchase || assignedShgs.includes(p.sellerShgId) || assignedClusters.includes(p.sellerClusterId))
+  );
   const orgSellers = (bazar?.sellers || []).filter((s) => s.organizationId === orgId);
 
   const sellerNameMap = useMemo(() => {
@@ -129,6 +143,7 @@ export const BazarPurchaseInventoryPage: React.FC = () => {
       (bazar?.purchaseBills || []).filter(
         (b) =>
           b.organizationId === orgId &&
+          (orgWidePurchase || (b.shgId !== undefined && assignedShgs.includes(b.shgId)) || (b.clusterId !== undefined && assignedClusters.includes(b.clusterId))) &&
           (!fromDate || b.invoiceDate >= fromDate) &&
           (!toDate || b.invoiceDate <= toDate) &&
           (!supplierFilter || b.supplierId === supplierFilter)
@@ -258,11 +273,8 @@ export const BazarPurchaseInventoryPage: React.FC = () => {
 
   const handleSaveBill = (e: React.FormEvent) => {
     e.preventDefault();
-    let ok = false;
-    let msg = '';
-    mutateDb((prev) => {
-      const res = createPurchaseBill(
-        prev,
+    const res = createPurchaseBill(
+        db,
         {
           id: editingBillId,
           organizationId: orgId,
@@ -293,17 +305,14 @@ export const BazarPurchaseInventoryPage: React.FC = () => {
         },
         actor
       );
-      ok = res.ok;
-      msg = res.message;
-      return res.ok ? res.db : prev;
-    });
-    notify(ok ? 'success' : 'error', msg);
-    if (ok) setBillModalOpen(false);
+    if (res.ok) mutateDb(() => res.db);
+    notify(res.ok ? 'success' : 'error', res.message);
+    if (res.ok) setBillModalOpen(false);
   };
 
   const handleAddSupplier = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!supName.trim()) return;
+    if (!supName.trim()) { notify('error', 'Supplier name is required.'); return; }
     mutateDb((prev) => {
       if (!prev.bazar) return prev;
       return {
@@ -337,32 +346,26 @@ export const BazarPurchaseInventoryPage: React.FC = () => {
 
   const handleRecordStockMovement = (e: React.FormEvent) => {
     e.preventDefault();
-    let ok = false;
-    let msg = '';
-    mutateDb((prev) => {
-      const res = recordBazarStockMovement(
-        prev,
+    const res = recordBazarStockMovement(
+        db,
         {
           organizationId: orgId,
           productId: stockForm.productId,
           movementType: stockForm.movementType,
-          quantity: Number(stockForm.quantity) || 0,
+          quantity: Number(stockForm.quantity),
           date: stockForm.date,
           referenceNumber: stockForm.referenceNumber,
           partyName: stockForm.partyName || undefined,
           supplierId: stockForm.supplierId || undefined,
-          returnAmountPaise: toPaise(Number(stockForm.returnAmountRs) || 0),
+          returnAmountPaise: stockForm.returnAmountRs.trim() === '' ? 0 : toPaise(Number(stockForm.returnAmountRs)),
           targetProductId: stockForm.targetProductId || undefined,
           notes: stockForm.notes || undefined,
         },
         actor
       );
-      ok = res.ok;
-      msg = res.message;
-      return res.ok ? res.db : prev;
-    });
-    notify(ok ? 'success' : 'error', msg);
-    if (ok) setStockModalOpen(false);
+    if (res.ok) mutateDb(() => res.db);
+    notify(res.ok ? 'success' : 'error', res.message);
+    if (res.ok) setStockModalOpen(false);
   };
 
   const billCols: ColumnDef<BazarPurchaseBill, unknown>[] = [
@@ -411,17 +414,31 @@ export const BazarPurchaseInventoryPage: React.FC = () => {
         return (
           <div className="flex flex-wrap gap-1">
             <Button size="sm" variant="outline" onClick={() => setPreviewBill(b)}><FileText className="w-3 h-3" /> Bill / Print</Button>
-            {(b.approvalStatus === 'draft' || b.approvalStatus === 'submitted') && canApprovePurchase && (
+            {b.approvalStatus === 'draft' && canCreatePurchase && (
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => { const res = submitBazarPurchaseBill(db, b.id, actor); if (res.ok) mutateDb(() => res.db); notify(res.ok ? 'success' : 'error', res.message); }}
+              >
+                Submit for Approval
+              </Button>
+            )}
+            {b.approvalStatus === 'approved' && canApprovePurchase && (
+              <Button
+                size="sm"
+                variant="danger"
+                onClick={() => { const res = approveOrRejectPurchaseBill(db, b.id, 'rejected', actor, 'Rejected after approval — reversal'); if (res.ok) mutateDb(() => res.db); notify(res.ok ? 'success' : 'error', res.message); }}
+              >
+                <X className="w-3 h-3" /> Reject / Reverse
+              </Button>
+            )}
+            {(b.approvalStatus === 'submitted' || b.approvalStatus === 'under_review') && canApprovePurchase && (
               <>
                 <Button
                   size="sm"
                   variant="success"
                   onClick={() =>
-                    mutateDb((prev) => {
-                      const res = approveOrRejectPurchaseBill(prev, b.id, 'approved', actor);
-                      notify(res.ok ? 'success' : 'error', res.message);
-                      return res.ok ? res.db : prev;
-                    })
+                    { const res = approveOrRejectPurchaseBill(db, b.id, 'approved', actor); if (res.ok) mutateDb(() => res.db); notify(res.ok ? 'success' : 'error', res.message); }
                   }
                 >
                   <Check className="w-3 h-3" /> Approve
@@ -430,11 +447,7 @@ export const BazarPurchaseInventoryPage: React.FC = () => {
                   size="sm"
                   variant="danger"
                   onClick={() =>
-                    mutateDb((prev) => {
-                      const res = approveOrRejectPurchaseBill(prev, b.id, 'rejected', actor, 'Rate mismatch');
-                      notify(res.ok ? 'success' : 'error', res.message);
-                      return res.ok ? res.db : prev;
-                    })
+                    { const res = approveOrRejectPurchaseBill(db, b.id, 'rejected', actor, 'Rate mismatch'); if (res.ok) mutateDb(() => res.db); notify(res.ok ? 'success' : 'error', res.message); }
                   }
                 >
                   <X className="w-3 h-3" /> Reject
@@ -448,6 +461,10 @@ export const BazarPurchaseInventoryPage: React.FC = () => {
   ];
 
   const exportCurrentTab = (asExcel: boolean) => {
+    if (!canExport) {
+      notify('error', 'Your role does not have export permission.');
+      return;
+    }
     if (tab === 'format1') {
       const headers = [
         'Sr. No.', 'Invoice Number', 'Date', 'Name of Party', 'Category', 'Item Name / Product', 'Weight / Nos',
@@ -533,7 +550,8 @@ export const BazarPurchaseInventoryPage: React.FC = () => {
       {tab === 'stock_formats' && bazar && (
         <BazarFormatsView
           mode="stock"
-          bazar={bazar}
+          canExport={canExport}
+          bazar={orgWidePurchase ? bazar : { ...bazar, products: orgProducts, stockMovements: bazar.stockMovements.filter((m) => orgProducts.some((prod) => prod.id === m.productId)) }}
           organizationId={orgId}
           clusters={db.clusters.filter((c) => c.organizationId === orgId)}
           shgs={db.shgs.filter((s) => s.organizationId === orgId)}
@@ -869,8 +887,8 @@ export const BazarPurchaseInventoryPage: React.FC = () => {
                   <th className="px-2 py-2 w-20">Qty</th>
                   <th className="px-2 py-2 w-24">Rate (₹)</th>
                   <th className="px-2 py-2 w-24">Scheme (₹)</th>
-                  <th className="px-2 py-2 w-20">GST %</th>
-                  <th className="px-2 py-2 w-24">Direct Exp (₹)</th>
+                  <th className="px-2 py-2 w-20">GST % (0–28)</th>
+                  <th className="px-2 py-2 w-24">Direct Exp / unit (₹)</th>
                   <th className="px-2 py-2 w-24 text-right">Total</th>
                   <th className="px-2 py-2"></th>
                 </tr>
@@ -1071,7 +1089,7 @@ export const BazarPurchaseInventoryPage: React.FC = () => {
             <select className={inputCls} value={stockForm.productId} onChange={(e) => setStockForm({ ...stockForm, productId: e.target.value })} required>
               <option value="">-- Select Seller Product --</option>
               {orgProducts.map((p) => (
-                <option key={p.id} value={p.id}>{p.itemCode} — {p.nameEn} (Avail: {p.availableQty} {p.unit} • {sellerNameMap.get(p.sellerId)})</option>
+                <option key={p.id} value={p.id}>{p.itemCode} — {p.nameEn} (Avail: {deriveBazarAvailableQty(p, bazar?.stockMovements || [])} × {bazarPackLabel(p.weight, p.unit)} • {sellerNameMap.get(p.sellerId)})</option>
               ))}
             </select>
           </FormField>

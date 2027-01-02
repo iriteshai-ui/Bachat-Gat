@@ -13,7 +13,7 @@ import {
   Store,
   Trash2,
 } from 'lucide-react';
-import { getBazarSettingsForOrg } from '../../domain/bazarEngine';
+import { bazarPackLabel, deriveBazarAvailableQty, getBazarSettingsForOrg } from '../../domain/bazarEngine';
 import type { BazarOrder, BazarProduct } from '../../domain/bazarTypes';
 import { formatCurrency } from '../../domain/money';
 import { useApp } from '../../services/appContext';
@@ -32,7 +32,7 @@ import {
 export const BazarStorefrontPage: React.FC = () => {
   const { t } = useTranslation();
   const navigate = useNavigate();
-  const { db, currentOrg, currentUser, currentMembership, can, mutateDb, notify, language } = useApp();
+  const { db, currentOrg, currentUser, currentMembership, session, can, mutateDb, notify, language } = useApp();
 
   const orgId = currentOrg?.id || '';
   const bazar = db.bazar;
@@ -76,9 +76,11 @@ export const BazarStorefrontPage: React.FC = () => {
     can('bazar_admin', 'view').allowed ||
     roleCodes.some((r) => ['cluster_admin', 'bazar_cluster_rep', 'org_admin'].includes(r));
 
+  // Wholesale only for eligible SHG/cluster buyers; ticking "bulk" as an
+  // individual member keeps the retail rate.
   const showWholesale =
-    settings.allowWholesaleForShgAndCluster &&
-    (buyerType === 'shg' || buyerType === 'cluster' || isBulkOrder || can('bazar_admin', 'view').allowed);
+    settings.allowWholesaleForShgAndCluster && (buyerType === 'shg' || buyerType === 'cluster');
+  const stockOf = (p: BazarProduct) => deriveBazarAvailableQty(p, bazar?.stockMovements || []);
 
   const sellers = (bazar?.sellers || []).filter(
     (s) => s.organizationId === orgId && s.approvalStatus === 'approved' && s.active
@@ -115,7 +117,7 @@ export const BazarStorefrontPage: React.FC = () => {
     return [...list].sort((a, b) => {
       if (sortBy === 'price_asc') return getApplicablePrice(a) - getApplicablePrice(b);
       if (sortBy === 'price_desc') return getApplicablePrice(b) - getApplicablePrice(a);
-      if (sortBy === 'stock') return b.availableQty - a.availableQty;
+      if (sortBy === 'stock') return stockOf(b) - stockOf(a);
       return a.nameEn.localeCompare(b.nameEn);
     });
   }, [bazar, orgId, search, categoryId, sellerFilter, shgFilter, clusterFilter, maxPriceRs, sortBy, wishlist, wishlistOnly, showWholesale]);
@@ -125,15 +127,15 @@ export const BazarStorefrontPage: React.FC = () => {
   }
 
   const addToCart = (p: BazarProduct) => {
-    if (p.availableQty <= 0) {
+    if (stockOf(p) <= 0) {
       notify('error', `${p.nameEn} is currently out of stock.`);
       return;
     }
     setCart((prev) => {
       const existing = prev.find((c) => c.productId === p.id);
       if (existing) {
-        if (existing.quantity + 1 > p.availableQty) {
-          notify('error', `Maximum available stock is ${p.availableQty} ${p.unit}.`);
+        if (existing.quantity + 1 > stockOf(p)) {
+          notify('error', `Maximum available stock is ${stockOf(p)} × ${bazarPackLabel(p.weight, p.unit)}.`);
           return prev;
         }
         return prev.map((c) => (c.productId === p.id ? { ...c, quantity: c.quantity + 1 } : c));
@@ -150,8 +152,12 @@ export const BazarStorefrontPage: React.FC = () => {
       setCart((prev) => prev.filter((c) => c.productId !== productId));
       return;
     }
-    if (nextQty > p.availableQty) {
-      notify('error', `Cannot exceed available stock (${p.availableQty}).`);
+    if (!Number.isFinite(nextQty)) {
+      notify('error', 'Quantity must be a valid number.');
+      return;
+    }
+    if (nextQty > stockOf(p)) {
+      notify('error', `Cannot exceed available stock (${stockOf(p)} × ${bazarPackLabel(p.weight, p.unit)}).`);
       return;
     }
     setCart((prev) => prev.map((c) => (c.productId === productId ? { ...c, quantity: nextQty } : c)));
@@ -168,7 +174,7 @@ export const BazarStorefrontPage: React.FC = () => {
       const seller = sellers.find((s) => s.id === product.sellerId);
       const unitRate = getApplicablePrice(product);
       const lineSub = unitRate * ci.quantity;
-      const lineDisc = product.discountPaise * ci.quantity;
+      const lineDisc = Math.min(Math.max(0, product.discountPaise), unitRate) * ci.quantity;
       const taxable = Math.max(0, lineSub - lineDisc);
       const lineGst = Math.round((taxable * product.gstPercent) / 100);
       return { ...ci, product, seller, unitRate, lineSub, lineDisc, lineGst, lineTotal: taxable + lineGst };
@@ -199,9 +205,9 @@ export const BazarStorefrontPage: React.FC = () => {
     const myMember = currentMembership?.linkedMemberId
       ? db.members.find((m) => m.id === currentMembership.linkedMemberId)
       : undefined;
-    const myShgId = currentMembership?.assignedShgIds?.[0] || myMember?.shgId || shgs[0]?.id || '';
+    const myShgId = currentMembership?.assignedShgIds?.[0] || myMember?.shgId || '';
     const myShg = db.shgs.find((s) => s.id === myShgId);
-    const myClusterId = currentMembership?.assignedClusterIds?.[0] || myShg?.clusterId || clusters[0]?.id || '';
+    const myClusterId = currentMembership?.assignedClusterIds?.[0] || myShg?.clusterId || '';
     const myCluster = db.clusters.find((c) => c.id === myClusterId);
 
     const buyerName =
@@ -218,47 +224,43 @@ export const BazarStorefrontPage: React.FC = () => {
       bySeller.set(item.product.sellerId, arr);
     }
 
+    // Run the pure service synchronously so the toast reports the real
+    // order count / error (mutateDb updaters run later).
+    let nextDb = db;
     let createdCount = 0;
-    let lastError = '';
-    mutateDb((prev) => {
-      let nextDb = prev;
-      for (const [sId, items] of bySeller.entries()) {
-        const res = createBazarOrder(
-          nextDb,
-          {
-            organizationId: orgId,
-            buyerType,
-            buyerMemberId: buyerType === 'individual_member' ? myMember?.id || currentMembership?.linkedMemberId : undefined,
-            buyerShgId: myShgId,
-            buyerClusterId: myClusterId,
-            buyerName,
-            sellerId: sId,
-            deliveryDate,
-            deliveryAddress,
-            paymentMode,
-            isBulkOrder: isBulkOrder || buyerType !== 'individual_member',
-            cartItems: items.map((i) => ({ productId: i.productId, quantity: i.quantity })),
-          },
-          {
-            userId: currentUser?.id || 'system',
-            userName: currentUser?.name || 'System',
-            roleCode: roleCodes[0] || 'bazar_buyer',
-          }
-        );
-        if (!res.ok) {
-          lastError = res.message;
-          return prev;
+    for (const [sId, items] of bySeller.entries()) {
+      const res = createBazarOrder(
+        nextDb,
+        {
+          organizationId: orgId,
+          buyerType,
+          buyerMemberId: buyerType === 'individual_member' ? myMember?.id || currentMembership?.linkedMemberId : undefined,
+          buyerShgId: myShgId,
+          buyerClusterId: myClusterId,
+          buyerName,
+          sellerId: sId,
+          deliveryDate,
+          deliveryAddress,
+          paymentMode,
+          isBulkOrder: isBulkOrder || buyerType !== 'individual_member',
+          cartItems: items.map((i) => ({ productId: i.productId, quantity: i.quantity })),
+        },
+        {
+          userId: currentUser?.id || 'system',
+          userName: currentUser?.name || 'System',
+          roleCode: session.activeRoleCode || roleCodes[0] || 'bazar_buyer',
+          roleCodes: session.activeRoleCode ? [session.activeRoleCode] : roleCodes,
         }
-        nextDb = res.db;
-        createdCount += 1;
+      );
+      if (!res.ok) {
+        notify('error', res.message);
+        return;
       }
-      return nextDb;
-    });
-
-    if (lastError) {
-      notify('error', lastError);
-      return;
+      nextDb = res.db;
+      createdCount += 1;
     }
+    const finalDb = nextDb;
+    mutateDb(() => finalDb);
 
     setCart([]);
     setCartOpen(false);
@@ -392,7 +394,8 @@ export const BazarStorefrontPage: React.FC = () => {
             const pricePaise = getApplicablePrice(p);
             const inCart = cart.find((c) => c.productId === p.id);
             const isWished = wishlist.includes(p.id);
-            const lowStock = p.availableQty <= p.minimumStockQty;
+            const availableQty = stockOf(p);
+            const lowStock = availableQty <= p.minimumStockQty;
 
             return (
               <div key={p.id} className="bg-white rounded-xl border border-surface-border shadow-card overflow-hidden flex flex-col justify-between">
@@ -410,8 +413,8 @@ export const BazarStorefrontPage: React.FC = () => {
                     </div>
                     <div className="flex items-end justify-between">
                       <div className="text-[11px] font-mono text-navy-700">{p.itemCode}</div>
-                      <Badge tone={p.availableQty === 0 ? 'red' : lowStock ? 'amber' : 'green'}>
-                        {p.availableQty === 0 ? 'Out of stock' : `${p.availableQty} ${p.unit} left`}
+                      <Badge tone={availableQty <= 0 ? 'red' : lowStock ? 'amber' : 'green'}>
+                        {availableQty <= 0 ? 'Out of stock' : `${availableQty} × ${bazarPackLabel(p.weight, p.unit)} left`}
                       </Badge>
                     </div>
                   </div>
@@ -432,7 +435,7 @@ export const BazarStorefrontPage: React.FC = () => {
                     <div className="flex items-baseline justify-between pt-1">
                       <div>
                         <span className="text-base font-bold text-navy-900">{formatCurrency(pricePaise)}</span>
-                        <span className="text-[11px] text-slate-500 ml-1">/ {p.unit}</span>
+                        <span className="text-[11px] text-slate-500 ml-1">/ {bazarPackLabel(p.weight, p.unit)}</span>
                       </div>
                       <span className="text-[11px] text-slate-400 line-through">MRP {formatCurrency(p.mrpPaise)}</span>
                     </div>
@@ -455,7 +458,7 @@ export const BazarStorefrontPage: React.FC = () => {
                       <button type="button" onClick={() => updateCartQty(p.id, inCart.quantity + 1)} className="p-0.5 text-navy-800"><Plus className="w-3.5 h-3.5" /></button>
                     </div>
                   ) : (
-                    <Button size="sm" className="flex-1" disabled={p.availableQty <= 0} onClick={() => addToCart(p)}>
+                    <Button size="sm" className="flex-1" disabled={availableQty <= 0} onClick={() => addToCart(p)}>
                       <ShoppingCart className="w-3.5 h-3.5" /> {t('bazar.addToCart')}
                     </Button>
                   )}
@@ -481,9 +484,9 @@ export const BazarStorefrontPage: React.FC = () => {
                 <div><span className="text-slate-500">Category Group:</span> <strong>{detailProduct.groupCode}</strong></div>
                 <div><span className="text-slate-500">SKU / Barcode:</span> <strong>{detailProduct.sku}</strong></div>
                 <div><span className="text-slate-500">Pack Weight / Unit:</span> <strong>{detailProduct.weight} ({detailProduct.unit})</strong></div>
-                <div><span className="text-slate-500">Available Stock:</span> <strong>{detailProduct.availableQty} {detailProduct.unit}</strong></div>
-                <div><span className="text-slate-500">Retail Price:</span> <strong>{formatCurrency(detailProduct.retailRatePaise)}</strong></div>
-                {showWholesale && <div><span className="text-slate-500">Wholesale Price:</span> <strong>{formatCurrency(detailProduct.wholesaleRatePaise)}</strong></div>}
+                <div><span className="text-slate-500">Available Stock:</span> <strong>{stockOf(detailProduct)} × {bazarPackLabel(detailProduct.weight, detailProduct.unit)}</strong></div>
+                <div><span className="text-slate-500">Retail Price:</span> <strong>{formatCurrency(detailProduct.retailRatePaise)} / {bazarPackLabel(detailProduct.weight, detailProduct.unit)}</strong></div>
+                {showWholesale && <div><span className="text-slate-500">Wholesale Price:</span> <strong>{formatCurrency(detailProduct.wholesaleRatePaise)} / {bazarPackLabel(detailProduct.weight, detailProduct.unit)}</strong></div>}
                 <div><span className="text-slate-500">MRP:</span> <strong>{formatCurrency(detailProduct.mrpPaise)}</strong></div>
                 <div><span className="text-slate-500">GST Rate:</span> <strong>{detailProduct.gstPercent}%</strong></div>
               </div>
@@ -494,7 +497,7 @@ export const BazarStorefrontPage: React.FC = () => {
               </div>
               <div className="flex justify-end gap-2 pt-2">
                 <Button variant="outline" size="sm" onClick={() => setDetailProduct(null)}>Close</Button>
-                <Button size="sm" disabled={detailProduct.availableQty <= 0} onClick={() => { addToCart(detailProduct); setDetailProduct(null); }}>
+                <Button size="sm" disabled={stockOf(detailProduct) <= 0} onClick={() => { addToCart(detailProduct); setDetailProduct(null); }}>
                   <ShoppingCart className="w-4 h-4" /> {t('bazar.addToCart')}
                 </Button>
               </div>
@@ -516,7 +519,7 @@ export const BazarStorefrontPage: React.FC = () => {
                 <div key={item.productId} className="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-lg border border-surface-border">
                   <div className="min-w-0 flex-1">
                     <div className="text-xs font-semibold text-navy-900 truncate">{language === 'mr' ? item.product.nameMr : item.product.nameEn}</div>
-                    <div className="text-[11px] text-slate-500">Seller: {item.seller?.shopNameEn || item.seller?.memberNameEn} • {formatCurrency(item.unitRate)} + GST {item.product.gstPercent}%</div>
+                    <div className="text-[11px] text-slate-500">Seller: {item.seller?.shopNameEn || item.seller?.memberNameEn} • {formatCurrency(item.unitRate)} / {bazarPackLabel(item.product.weight, item.product.unit)} + GST {item.product.gstPercent}%</div>
                   </div>
                   <div className="flex items-center gap-2">
                     <button type="button" onClick={() => updateCartQty(item.productId, item.quantity - 1)} className="p-1 rounded border border-surface-border"><Minus className="w-3 h-3" /></button>
@@ -544,7 +547,7 @@ export const BazarStorefrontPage: React.FC = () => {
               <FormField label="Order Classification">
                 <label className="flex items-center gap-2 h-9 text-xs text-slate-700">
                   <input type="checkbox" checked={isBulkOrder} onChange={(e) => setIsBulkOrder(e.target.checked)} />
-                  <span>Mark as Bulk Order (Approval Queue)</span>
+                  <span>Mark as Bulk Order (Approval Queue; wholesale rate needs SHG/Cluster buyer)</span>
                 </label>
               </FormField>
             </div>

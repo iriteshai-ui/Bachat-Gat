@@ -22,7 +22,7 @@ import {
 
 export const BazarCreditorsReportsPage: React.FC = () => {
   const { t } = useTranslation();
-  const { db, currentOrg, currentUser, currentMembership, can, mutateDb, notify } = useApp();
+  const { db, currentOrg, currentUser, currentMembership, session, can, mutateDb, notify } = useApp();
 
   const orgId = currentOrg?.id || '';
   const bazar = db.bazar;
@@ -49,11 +49,14 @@ export const BazarCreditorsReportsPage: React.FC = () => {
 
   const canView = can('bazar_purchase', 'view').allowed || can('bazar_reports', 'view').allowed;
   const canCreatePay = can('bazar_purchase', 'create').allowed;
+  const canExport = can('bazar_purchase', 'export').allowed || can('bazar_reports', 'export').allowed;
 
+  const roleCodes = session.activeRoleCode ? [session.activeRoleCode] : currentMembership?.roleCodes || [];
   const actor = {
     userId: currentUser?.id || 'system',
     userName: currentUser?.name || 'System',
-    roleCode: currentMembership?.roleCodes[0] || 'bazar_purchase_dept',
+    roleCode: roleCodes[0] || 'bazar_purchase_dept',
+    roleCodes,
   };
 
   const format4Rows = useMemo(
@@ -70,8 +73,9 @@ export const BazarCreditorsReportsPage: React.FC = () => {
   const format4Totals = useMemo(() => {
     const totalDebit = format4Rows.reduce((s, r) => s + r.debitPaise, 0);
     const totalCredit = format4Rows.reduce((s, r) => s + r.creditPaise, 0);
-    return { totalDebit, totalCredit, outstandingPayable: Math.max(0, totalCredit - totalDebit) };
-  }, [format4Rows]);
+    const opening = suppliers.reduce((sum, sup) => sum + sup.openingBalancePaise, 0);
+    return { totalDebit, totalCredit, outstandingPayable: opening + totalCredit - totalDebit };
+  }, [format4Rows, suppliers]);
 
   const activeSupplier = suppliers.find((s) => s.id === selectedSupplierId) || suppliers[0];
   const format5Ledger = useMemo(() => {
@@ -117,12 +121,13 @@ export const BazarCreditorsReportsPage: React.FC = () => {
   const handleRecordSupplierPayment = (e: React.FormEvent) => {
     e.preventDefault();
     const sup = suppliers.find((s) => s.id === payForm.supplierId);
-    if (!sup) return;
-    let ok = false;
-    let msg = '';
-    mutateDb((prev) => {
-      const res = recordBazarPayment(
-        prev,
+    if (!sup) { notify('error', 'Select a supplier.'); return; }
+    if (payForm.amountRs.trim() === '' || !Number.isFinite(Number(payForm.amountRs))) {
+      notify('error', 'Payment amount must be a valid number greater than ₹0.');
+      return;
+    }
+    const res = recordBazarPayment(
+        db,
         {
           organizationId: orgId,
           transactionDate: payForm.transactionDate,
@@ -131,22 +136,23 @@ export const BazarCreditorsReportsPage: React.FC = () => {
           supplierId: sup.id,
           payer: currentOrg?.nameEn || 'Organization',
           payee: sup.name,
-          amountPaise: toPaise(Number(payForm.amountRs) || 0),
+          amountPaise: toPaise(Number(payForm.amountRs)),
           paymentMode: payForm.paymentMode,
           referenceNumber: payForm.referenceNumber,
           remarks: payForm.remarks,
         },
         actor
       );
-      ok = res.ok;
-      msg = res.message;
-      return res.ok ? res.db : prev;
-    });
-    notify(ok ? 'success' : 'error', msg);
-    if (ok) setPayModalOpen(false);
+    if (res.ok) mutateDb(() => res.db);
+    notify(res.ok ? 'success' : 'error', res.message);
+    if (res.ok) setPayModalOpen(false);
   };
 
   const exportTab = (asExcel: boolean) => {
+    if (!canExport) {
+      notify('error', 'Your role does not have export permission.');
+      return;
+    }
     if (tab === 'format4') {
       const headers = ['Sr. No.', 'Date', 'Invoice Number', 'Name of Party', 'Purchase Return / Credit Note', 'Payment Transaction Details', 'Amount Debit', 'Amount Credit'];
       const rows = format4Rows.map((r, i) => [i + 1, r.date, r.invoiceNumber, r.partyName, r.purchaseReturnOrCreditNote || '-', r.paymentDetails || '-', fromPaise(r.debitPaise), fromPaise(r.creditPaise)]);

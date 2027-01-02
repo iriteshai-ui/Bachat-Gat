@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { ColumnDef } from '@tanstack/react-table';
 import { Check, Edit3, PackagePlus, Plus, Store, Tag, X } from 'lucide-react';
+import { bazarPackLabel, deriveBazarAvailableQty } from '../../domain/bazarEngine';
 import type { BazarProduct, BazarSeller } from '../../domain/bazarTypes';
 import { formatCurrency, fromPaise, toPaise, uid } from '../../domain/money';
 import { useApp } from '../../services/appContext';
@@ -27,7 +28,7 @@ import { DataTable } from '../../components/ui/DataTable';
 
 export const BazarSellersProductsPage: React.FC = () => {
   const { t } = useTranslation();
-  const { db, currentOrg, currentUser, currentMembership, can, mutateDb, notify, language } = useApp();
+  const { db, currentOrg, currentUser, currentMembership, session, can, mutateDb, notify, language } = useApp();
 
   const orgId = currentOrg?.id || '';
   const bazar = db.bazar;
@@ -81,10 +82,12 @@ export const BazarSellersProductsPage: React.FC = () => {
   const assignedShgs = currentMembership?.assignedShgIds || [];
   const linkedMemberId = currentMembership?.linkedMemberId;
 
+  const roleCodes = session.activeRoleCode ? [session.activeRoleCode] : currentMembership?.roleCodes || [];
   const actor = {
     userId: currentUser?.id || 'system',
     userName: currentUser?.name || 'System',
-    roleCode: currentMembership?.roleCodes[0] || 'bazar_seller',
+    roleCode: roleCodes[0] || 'bazar_seller',
+    roleCodes,
   };
 
   const orgSellers = useMemo(
@@ -139,11 +142,8 @@ export const BazarSellersProductsPage: React.FC = () => {
 
   const handleRegisterSeller = (e: React.FormEvent) => {
     e.preventDefault();
-    let msg = '';
-    let ok = false;
-    mutateDb((prev) => {
-      const res = registerBazarSeller(
-        prev,
+    const res = registerBazarSeller(
+        db,
         {
           organizationId: orgId,
           memberId: selMemberId,
@@ -153,12 +153,9 @@ export const BazarSellersProductsPage: React.FC = () => {
         },
         actor
       );
-      ok = res.ok;
-      msg = res.message;
-      return res.ok ? res.db : prev;
-    });
-    notify(ok ? 'success' : 'error', msg);
-    if (ok) {
+    if (res.ok) mutateDb(() => res.db);
+    notify(res.ok ? 'success' : 'error', res.message);
+    if (res.ok) {
       setSellerModalOpen(false);
       setSelMemberId('');
       setSelShopEn('');
@@ -233,11 +230,24 @@ export const BazarSellersProductsPage: React.FC = () => {
       return;
     }
 
-    let ok = false;
-    let msg = '';
-    mutateDb((prev) => {
-      const res = createOrUpdateBazarProduct(
-        prev,
+    const numericFields: Array<[string, string]> = [
+      ['Purchase rate', prodForm.purchaseRateRs],
+      ['Direct expense', prodForm.directExpenseRs],
+      ['Wholesale rate', prodForm.wholesaleRateRs],
+      ['Retail rate', prodForm.retailRateRs],
+      ['MRP', prodForm.mrpRs],
+      ['GST percent', prodForm.gstPercent],
+      ['Discount', prodForm.discountRs],
+      ['Opening stock', prodForm.openingStockQty],
+      ['Minimum stock', prodForm.minimumStockQty],
+    ];
+    const badField = numericFields.find(([, v]) => v.trim() === '' || !Number.isFinite(Number(v)));
+    if (badField) {
+      notify('error', `${badField[0]} must be a valid number.`);
+      return;
+    }
+    const res = createOrUpdateBazarProduct(
+        db,
         {
           id: editingProd?.id,
           organizationId: orgId,
@@ -253,15 +263,15 @@ export const BazarSellersProductsPage: React.FC = () => {
           weight: prodForm.weight.trim(),
           sku: prodForm.sku.trim(),
           barcode: prodForm.barcode.trim() || undefined,
-          purchaseRatePaise: toPaise(Number(prodForm.purchaseRateRs) || 0),
-          directExpensePaise: toPaise(Number(prodForm.directExpenseRs) || 0),
-          wholesaleRatePaise: toPaise(Number(prodForm.wholesaleRateRs) || 0),
-          retailRatePaise: toPaise(Number(prodForm.retailRateRs) || 0),
-          mrpPaise: toPaise(Number(prodForm.mrpRs) || 0),
-          gstPercent: Number(prodForm.gstPercent) || 0,
-          discountPaise: toPaise(Number(prodForm.discountRs) || 0),
-          openingStockQty: Number(prodForm.openingStockQty) || 0,
-          minimumStockQty: Number(prodForm.minimumStockQty) || 0,
+          purchaseRatePaise: toPaise(Number(prodForm.purchaseRateRs)),
+          directExpensePaise: toPaise(Number(prodForm.directExpenseRs)),
+          wholesaleRatePaise: toPaise(Number(prodForm.wholesaleRateRs)),
+          retailRatePaise: toPaise(Number(prodForm.retailRateRs)),
+          mrpPaise: toPaise(Number(prodForm.mrpRs)),
+          gstPercent: Number(prodForm.gstPercent),
+          discountPaise: toPaise(Number(prodForm.discountRs)),
+          openingStockQty: Number(prodForm.openingStockQty),
+          minimumStockQty: Number(prodForm.minimumStockQty),
           sellerId: seller.id,
           sellerMemberId: seller.memberId,
           sellerShgId: seller.shgId,
@@ -271,17 +281,14 @@ export const BazarSellersProductsPage: React.FC = () => {
         },
         actor
       );
-      ok = res.ok;
-      msg = res.message;
-      return res.ok ? res.db : prev;
-    });
-    notify(ok ? 'success' : 'error', msg);
-    if (ok) setProdModalOpen(false);
+    if (res.ok) mutateDb(() => res.db);
+    notify(res.ok ? 'success' : 'error', res.message);
+    if (res.ok) setProdModalOpen(false);
   };
 
   const handleAddCategory = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!catCode.trim() || !catNameEn.trim()) return;
+    if (!catCode.trim() || !catNameEn.trim()) { notify('error', 'Category code and name are required.'); return; }
     const now = new Date().toISOString().slice(0, 10);
     mutateDb((prev) => {
       if (!prev.bazar) return prev;
@@ -319,7 +326,7 @@ export const BazarSellersProductsPage: React.FC = () => {
 
   const handleAddUnit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!unitCode.trim() || !unitNameEn.trim()) return;
+    if (!unitCode.trim() || !unitNameEn.trim()) { notify('error', 'Unit code and name are required.'); return; }
     mutateDb((prev) => {
       if (!prev.bazar) return prev;
       return {
@@ -398,11 +405,7 @@ export const BazarSellersProductsPage: React.FC = () => {
                 size="sm"
                 variant="outline"
                 onClick={() =>
-                  mutateDb((prev) => {
-                    const res = transitionBazarSellerStatus(prev, s.id, 'submitted', actor);
-                    notify(res.ok ? 'success' : 'error', res.message);
-                    return res.ok ? res.db : prev;
-                  })
+                  { const res = transitionBazarSellerStatus(db, s.id, 'submitted', actor); if (res.ok) mutateDb(() => res.db); notify(res.ok ? 'success' : 'error', res.message); }
                 }
               >
                 Submit
@@ -415,11 +418,7 @@ export const BazarSellersProductsPage: React.FC = () => {
                     size="sm"
                     variant="outline"
                     onClick={() =>
-                      mutateDb((prev) => {
-                        const res = transitionBazarSellerStatus(prev, s.id, 'under_review', actor);
-                        notify(res.ok ? 'success' : 'error', res.message);
-                        return res.ok ? res.db : prev;
-                      })
+                      { const res = transitionBazarSellerStatus(db, s.id, 'under_review', actor); if (res.ok) mutateDb(() => res.db); notify(res.ok ? 'success' : 'error', res.message); }
                     }
                   >
                     Review
@@ -429,11 +428,7 @@ export const BazarSellersProductsPage: React.FC = () => {
                   size="sm"
                   variant="success"
                   onClick={() =>
-                    mutateDb((prev) => {
-                      const res = transitionBazarSellerStatus(prev, s.id, 'approved', actor);
-                      notify(res.ok ? 'success' : 'error', res.message);
-                      return res.ok ? res.db : prev;
-                    })
+                    { const res = transitionBazarSellerStatus(db, s.id, 'approved', actor); if (res.ok) mutateDb(() => res.db); notify(res.ok ? 'success' : 'error', res.message); }
                   }
                 >
                   <Check className="w-3 h-3" /> Approve
@@ -442,11 +437,7 @@ export const BazarSellersProductsPage: React.FC = () => {
                   size="sm"
                   variant="danger"
                   onClick={() =>
-                    mutateDb((prev) => {
-                      const res = transitionBazarSellerStatus(prev, s.id, 'rejected', actor, 'Incomplete KYC');
-                      notify(res.ok ? 'success' : 'error', res.message);
-                      return res.ok ? res.db : prev;
-                    })
+                    { const res = transitionBazarSellerStatus(db, s.id, 'rejected', actor, 'Incomplete KYC'); if (res.ok) mutateDb(() => res.db); notify(res.ok ? 'success' : 'error', res.message); }
                   }
                 >
                   <X className="w-3 h-3" /> Reject
@@ -505,7 +496,7 @@ export const BazarSellersProductsPage: React.FC = () => {
         return (
           <div className="text-[11px] space-y-0.5">
             <div>Landed: <strong>{formatCurrency(p.landedCostPaise)}</strong></div>
-            <div>Whl: {formatCurrency(p.wholesaleRatePaise)} • Ret: {formatCurrency(p.retailRatePaise)}</div>
+            <div>Whl: {formatCurrency(p.wholesaleRatePaise)} • Ret: {formatCurrency(p.retailRatePaise)} / {bazarPackLabel(p.weight, p.unit)}</div>
           </div>
         );
       },
@@ -515,9 +506,10 @@ export const BazarSellersProductsPage: React.FC = () => {
       header: 'Stock',
       cell: ({ row }) => {
         const p = row.original;
+        const availableQty = deriveBazarAvailableQty(p, bazar?.stockMovements || []);
         return (
-          <Badge tone={p.availableQty <= p.minimumStockQty ? 'red' : 'green'}>
-            {p.availableQty} / min {p.minimumStockQty}
+          <Badge tone={availableQty <= p.minimumStockQty ? 'red' : 'green'}>
+            {availableQty} × {bazarPackLabel(p.weight, p.unit)} / min {p.minimumStockQty}
           </Badge>
         );
       },
@@ -538,11 +530,7 @@ export const BazarSellersProductsPage: React.FC = () => {
                 size="sm"
                 variant="outline"
                 onClick={() =>
-                  mutateDb((prev) => {
-                    const res = transitionBazarProductApproval(prev, p.id, 'submitted', actor);
-                    notify(res.ok ? 'success' : 'error', res.message);
-                    return res.ok ? res.db : prev;
-                  })
+                  { const res = transitionBazarProductApproval(db, p.id, 'submitted', actor); if (res.ok) mutateDb(() => res.db); notify(res.ok ? 'success' : 'error', res.message); }
                 }
               >
                 Submit
@@ -554,11 +542,7 @@ export const BazarSellersProductsPage: React.FC = () => {
                   size="sm"
                   variant="success"
                   onClick={() =>
-                    mutateDb((prev) => {
-                      const res = transitionBazarProductApproval(prev, p.id, 'approved', actor);
-                      notify(res.ok ? 'success' : 'error', res.message);
-                      return res.ok ? res.db : prev;
-                    })
+                    { const res = transitionBazarProductApproval(db, p.id, 'approved', actor); if (res.ok) mutateDb(() => res.db); notify(res.ok ? 'success' : 'error', res.message); }
                   }
                 >
                   Approve
@@ -567,11 +551,7 @@ export const BazarSellersProductsPage: React.FC = () => {
                   size="sm"
                   variant="danger"
                   onClick={() =>
-                    mutateDb((prev) => {
-                      const res = transitionBazarProductApproval(prev, p.id, 'rejected', actor, 'Review failed');
-                      notify(res.ok ? 'success' : 'error', res.message);
-                      return res.ok ? res.db : prev;
-                    })
+                    { const res = transitionBazarProductApproval(db, p.id, 'rejected', actor, 'Review failed'); if (res.ok) mutateDb(() => res.db); notify(res.ok ? 'success' : 'error', res.message); }
                   }
                 >
                   Reject
@@ -757,7 +737,7 @@ export const BazarSellersProductsPage: React.FC = () => {
             <FormField label="Purchase Rate (₹)" required><input type="number" step="0.01" className={inputCls} value={prodForm.purchaseRateRs} onChange={(e) => setProdForm({ ...prodForm, purchaseRateRs: e.target.value })} required /></FormField>
             <FormField label="Direct Expense (₹)"><input type="number" step="0.01" className={inputCls} value={prodForm.directExpenseRs} onChange={(e) => setProdForm({ ...prodForm, directExpenseRs: e.target.value })} /></FormField>
             <FormField label="Landed Cost (Auto)"><div className="h-9 flex items-center px-3 rounded-lg bg-white border border-surface-border text-xs font-bold text-navy-900">₹{previewLandedCostRs.toFixed(2)}</div></FormField>
-            <FormField label="GST %"><input type="number" step="0.5" className={inputCls} value={prodForm.gstPercent} onChange={(e) => setProdForm({ ...prodForm, gstPercent: e.target.value })} /></FormField>
+            <FormField label="GST % (0–28)"><input type="number" step="0.5" className={inputCls} value={prodForm.gstPercent} onChange={(e) => setProdForm({ ...prodForm, gstPercent: e.target.value })} /></FormField>
             <FormField label="Wholesale Rate (₹)" required><input type="number" step="0.01" className={inputCls} value={prodForm.wholesaleRateRs} onChange={(e) => setProdForm({ ...prodForm, wholesaleRateRs: e.target.value })} required /></FormField>
             <FormField label="Retail Rate (₹)" required><input type="number" step="0.01" className={inputCls} value={prodForm.retailRateRs} onChange={(e) => setProdForm({ ...prodForm, retailRateRs: e.target.value })} required /></FormField>
             <FormField label="MRP (₹)" required><input type="number" step="0.01" className={inputCls} value={prodForm.mrpRs} onChange={(e) => setProdForm({ ...prodForm, mrpRs: e.target.value })} required /></FormField>

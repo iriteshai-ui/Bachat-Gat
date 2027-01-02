@@ -15,7 +15,7 @@ import {
   inputCls,
 } from '../../components/ui';
 import { DEFAULT_ID_CONFIG, getOrgIdConfig } from '../../domain/idGenerator';
-import { formatCurrency, formatDateTime, uid } from '../../domain/money';
+import { formatCurrency, formatDateTime, parseNumericInput, uid, validateNonNegativeAmount, validatePercentRange } from '../../domain/money';
 import type {
   CustomFieldDefinition,
   CustomFieldEntity,
@@ -23,22 +23,41 @@ import type {
   PermissionAction,
   PermissionResource,
   RoleDefinition,
+  WorkflowEntityType,
 } from '../../domain/types';
 
 // ============================================================
 // 1. Maker-Checker Approval Workflows Queue
 // ============================================================
 export const ApprovalsPage: React.FC = () => {
-  const { db, currentOrg, currentUser, session, can, mutateDb, notify, language } = useApp();
+  const { db, currentOrg, currentUser, currentMembership, session, can, mutateDb, notify, language } = useApp();
   const { t } = useTranslation();
   const viewPerm = can('approvals', 'view');
 
   if (!currentOrg || !viewPerm.allowed) return <AccessRestricted reason={viewPerm.reason} />;
   const requests = db.approvalRequests.filter((a) => a.organizationId === currentOrg.id);
 
+  // Underlying resource whose 'approve' permission designates a checker
+  // for each workflow entity (treasurer/org-admin/cluster-admin for loans,
+  // treasurer/org-admin for vouchers, secretary for member onboarding...).
+  const checkerResourceFor = (entityType: WorkflowEntityType): PermissionResource => {
+    switch (entityType) {
+      case 'loan': return 'loans';
+      case 'expense': return 'expenses';
+      case 'member_registration':
+      case 'profile_update': return 'members';
+      case 'shg_registration': return 'shgs';
+      default: return 'transactions';
+    }
+  };
+
   const actOnRequest = (reqId: string, decision: 'approved' | 'rejected') => {
     const req = requests.find((r) => r.id === reqId);
     if (!req) return;
+    if (req.status !== 'pending') {
+      notify('error', `This request was already ${req.status}.`);
+      return;
+    }
     const perm = can('approvals', decision === 'approved' ? 'approve' : 'reject', {
       targetClusterId: req.clusterId,
       targetShgId: req.shgId,
@@ -47,6 +66,37 @@ export const ApprovalsPage: React.FC = () => {
     });
     if (!perm.allowed) {
       notify('error', perm.reason || t('finance.selfApprovalBlocked'));
+      return;
+    }
+    // Checker-role enforcement: holding approvals:approve is not enough.
+    // The actor must be the designated checker role for this request, an
+    // org/platform admin, or hold 'approve' on the underlying resource
+    // (which also enforces scope + role amount limit + no self-approval).
+    // This stops e.g. an Accountant or Secretary approving a loan.
+    const effectiveRoleCodes = session.activeRoleCode
+      ? [session.activeRoleCode]
+      : currentMembership?.roleCodes || [];
+    const isDesignatedChecker =
+      effectiveRoleCodes.includes(req.requiredRoleCode) ||
+      effectiveRoleCodes.includes('org_admin') ||
+      effectiveRoleCodes.includes('platform_super_admin');
+    const checkerPerm = can(checkerResourceFor(req.entityType), 'approve', {
+      targetClusterId: req.clusterId,
+      targetShgId: req.shgId,
+      amountPaise: req.amountPaise,
+      createdByUserId: req.requestedByUserId,
+    });
+    if (!isDesignatedChecker && !checkerPerm.allowed) {
+      notify(
+        'error',
+        checkerPerm.reason === 'Exceeds role approval amount limit'
+          ? `Approval blocked: amount exceeds your role approval limit${checkerPerm.maxApprovalAmountPaise ? ` of ${formatCurrency(checkerPerm.maxApprovalAmountPaise, language)}` : ''}.`
+          : `Approval blocked: this request needs a designated checker (${req.requiredRoleCode.replace(/_/g, ' ')}). Your role cannot approve it.`
+      );
+      return;
+    }
+    if (isDesignatedChecker && !checkerPerm.allowed && checkerPerm.reason === 'Exceeds role approval amount limit') {
+      notify('error', `Approval blocked: amount exceeds your role approval limit${checkerPerm.maxApprovalAmountPaise ? ` of ${formatCurrency(checkerPerm.maxApprovalAmountPaise, language)}` : ''}.`);
       return;
     }
 
@@ -149,6 +199,22 @@ export const ApprovalsPage: React.FC = () => {
                     : tx
                 )
               : [...extraTx, ...prev.transactions],
+          savingsEntries:
+            req.entityType === 'transaction'
+              ? prev.savingsEntries.map((se) =>
+                  se.transactionId === req.entityId
+                    ? { ...se, status: decision === 'approved' ? ('posted' as const) : ('rejected' as const) }
+                    : se
+                )
+              : prev.savingsEntries,
+          expenses:
+            req.entityType === 'transaction' || req.entityType === 'expense'
+              ? prev.expenses.map((ex) =>
+                  ex.transactionId === req.entityId || ex.id === req.entityId
+                    ? { ...ex, status: decision === 'approved' ? ('posted' as const) : ('rejected' as const) }
+                    : ex
+                )
+              : prev.expenses,
           loans:
             req.entityType === 'loan'
               ? prev.loans.map((l) =>
@@ -200,7 +266,7 @@ export const ApprovalsPage: React.FC = () => {
                     </div>
                     <p className="text-xs text-slate-600">{r.summary}</p>
                     <p className="text-[11px] text-slate-500">
-                      Maker: <strong>{r.requestedByName}</strong> • {formatDateTime(r.createdAt, language)}
+                      Maker: <strong>{r.requestedByName}</strong> • Checker: <strong>{r.requiredRoleCode.replace(/_/g, ' ')}</strong> • {formatDateTime(r.createdAt, language)}
                       {r.amountPaise ? ` • Amount: ${formatCurrency(r.amountPaise, language)}` : ''}
                     </p>
                     {selfBlocked && r.status === 'pending' && (
@@ -247,10 +313,23 @@ export const UsersRolesPage: React.FC = () => {
 
   const handleAddRole = (e: React.FormEvent) => {
     e.preventDefault();
+    const code = newRole.code.trim().toLowerCase().replace(/\s+/g, '_');
+    if (!code || !newRole.nameEn.trim()) {
+      notify('error', 'Role code and name are required.');
+      return;
+    }
+    if (!/^[a-z][a-z0-9_]*$/.test(code)) {
+      notify('error', 'Role code must start with a letter and use only lowercase letters, numbers and underscores.');
+      return;
+    }
+    if (db.roles.some((r) => r.code === code && (r.organizationId === null || r.organizationId === currentOrg.id))) {
+      notify('error', `Duplicate role code "${code}" already exists.`);
+      return;
+    }
     const role: RoleDefinition = {
       id: uid('role'),
       organizationId: currentOrg.id,
-      code: newRole.code.trim().toLowerCase().replace(/\s+/g, '_'),
+      code,
       nameEn: newRole.nameEn.trim(),
       nameMr: newRole.nameMr.trim() || newRole.nameEn.trim(),
       description: newRole.description,
@@ -360,12 +439,25 @@ export const CustomizationPage: React.FC = () => {
 
   const handleAddField = (e: React.FormEvent) => {
     e.preventDefault();
+    const key = form.key.trim().toLowerCase().replace(/[^a-z0-9_]/g, '_');
+    if (!key || !form.labelEn.trim()) {
+      notify('error', 'Field key and English label are required.');
+      return;
+    }
+    if (fields.some((f) => f.entityType === form.entityType && f.key === key)) {
+      notify('error', `Duplicate custom field key "${key}" for ${form.entityType}.`);
+      return;
+    }
+    if (form.fieldType === 'dropdown' && !form.optionsText.split(',').some((o) => o.trim())) {
+      notify('error', 'Dropdown fields need at least one option.');
+      return;
+    }
     const cf: CustomFieldDefinition = {
       id: uid('cf'),
       organizationId: currentOrg.id,
       entityType: form.entityType,
       section: 'Custom',
-      key: form.key.trim().toLowerCase().replace(/[^a-z0-9_]/g, '_'),
+      key,
       labelEn: form.labelEn.trim(),
       labelMr: form.labelMr.trim() || form.labelEn.trim(),
       fieldType: form.fieldType,
@@ -665,6 +757,21 @@ export const SettingsPage: React.FC = () => {
           <div className="flex justify-end pt-4">
             <Button
               onClick={() => {
+                const rateError = validatePercentRange(form.defaultInterestRateAnnual, 'Default loan interest rate', 0, 60);
+                if (rateError) { notify('error', rateError); return; }
+                const targetError = validateNonNegativeAmount(form.monthlySavingsTarget, 'Monthly savings target');
+                if (targetError) { notify('error', targetError); return; }
+                const seq = parseNumericInput(form.idConfig.clusterStartSeq);
+                const alphaLen = parseNumericInput(form.idConfig.shgAlphaLength);
+                const padding = parseNumericInput(form.idConfig.memberPadding);
+                if (!form.idConfig.clusterPrefix.trim() || seq === null || !Number.isInteger(seq) || seq < 1) {
+                  notify('error', 'Cluster prefix is required and start sequence must be a positive whole number.');
+                  return;
+                }
+                if (alphaLen === null || alphaLen < 2 || alphaLen > 6 || padding === null || padding < 2 || padding > 5) {
+                  notify('error', 'SHG alpha length must be 2-6 and member padding must be 2-5.');
+                  return;
+                }
                 mutateDb(
                   (prev) => ({
                     ...prev,

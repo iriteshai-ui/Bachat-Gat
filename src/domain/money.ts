@@ -99,3 +99,132 @@ export const FY_MONTHS = [
 export function uid(prefix: string): string {
   return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
 }
+
+// ============================================================
+// Input validation helpers (shared by master / money forms)
+// Every helper returns an error message string, or null when
+// valid, so callers can surface it via a visible error toast
+// instead of silently ignoring the submit.
+// ============================================================
+
+/** Strict numeric parse: rejects '', 'abc', '1,00,000', NaN, Infinity. */
+export function parseNumericInput(raw: string | number): number | null {
+  if (typeof raw === 'number') return Number.isFinite(raw) ? raw : null;
+  const trimmed = raw.trim();
+  if (!trimmed || !/^-?\d+(\.\d+)?$/.test(trimmed)) return null;
+  const value = Number(trimmed);
+  return Number.isFinite(value) ? value : null;
+}
+
+export function validatePositiveAmount(raw: string | number, label: string): string | null {
+  const value = parseNumericInput(raw);
+  if (value === null) return `${label} must be a valid number.`;
+  if (value <= 0) return `${label} must be greater than zero.`;
+  return null;
+}
+
+export function validateNonNegativeAmount(raw: string | number, label: string): string | null {
+  const value = parseNumericInput(raw);
+  if (value === null) return `${label} must be a valid number.`;
+  if (value < 0) return `${label} cannot be negative.`;
+  return null;
+}
+
+export function validatePercentRange(
+  raw: string | number,
+  label: string,
+  min: number,
+  max: number
+): string | null {
+  const value = parseNumericInput(raw);
+  if (value === null) return `${label} must be a valid number.`;
+  if (value < min || value > max) return `${label} must be between ${min}% and ${max}%.`;
+  return null;
+}
+
+/** Tenure in whole months, 1..360. */
+export function validateTenureMonths(raw: string | number): string | null {
+  const value = parseNumericInput(raw);
+  if (value === null || !Number.isInteger(value) || value <= 0) {
+    return 'Tenure must be a whole number of months greater than zero.';
+  }
+  if (value > 360) return 'Tenure cannot exceed 360 months.';
+  return null;
+}
+
+/** Strip spaces/dashes and an optional +91 / 0 prefix, leaving the 10-digit mobile. */
+export function normalizeMobile(raw: string): string {
+  let digits = raw.replace(/[\s-]/g, '');
+  if (digits.startsWith('+91')) digits = digits.slice(3);
+  else if (/^91\d{10}$/.test(digits)) digits = digits.slice(2);
+  else if (/^0\d{10}$/.test(digits)) digits = digits.slice(1);
+  return digits;
+}
+
+export function isValidMobile(raw: string): boolean {
+  return /^\d{10}$/.test(normalizeMobile(raw));
+}
+
+export function isValidPinCode(raw: string): boolean {
+  return /^\d{6}$/.test(raw.trim());
+}
+
+export const IFSC_PATTERN = /^[A-Z]{4}0[A-Z0-9]{6}$/;
+
+export function isValidIfsc(raw: string): boolean {
+  return IFSC_PATTERN.test(raw.trim().toUpperCase());
+}
+
+export function isValidEmail(raw: string): boolean {
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(raw.trim());
+}
+
+/** Mask a bank account number for lists/exports, keeping only the last 4 digits. */
+export function maskAccountNumber(accountNumber: string | null | undefined): string {
+  const raw = (accountNumber || '').replace(/[\s-]/g, '');
+  if (!raw) return '';
+  if (raw.length <= 4) return '••••';
+  return `••••${raw.slice(-4)}`;
+}
+
+/**
+ * Split totalPaise across weights so the parts sum EXACTLY to the total
+ * (largest-remainder method, integer paise). Zero/negative weights get
+ * nothing; if every weight is zero the split is equal.
+ */
+export function allocateByLargestRemainder(totalPaise: number, weights: number[]): number[] {
+  const total = Math.round(totalPaise);
+  if (weights.length === 0) return [];
+  const clean = weights.map((w) => (Number.isFinite(w) && w > 0 ? w : 0));
+  const weightSum = clean.reduce((a, b) => a + b, 0);
+  const effective = weightSum > 0 ? clean : weights.map(() => 1);
+  const effectiveSum = effective.reduce((a, b) => a + b, 0);
+  const exact = effective.map((w) => (total * w) / effectiveSum);
+  const parts = exact.map((v) => Math.floor(v));
+  let remainder = total - parts.reduce((a, b) => a + b, 0);
+  const order = exact
+    .map((v, i) => ({ frac: v - Math.floor(v), i }))
+    .sort((a, b) => b.frac - a.frac || a.i - b.i);
+  for (let k = 0; remainder > 0 && order.length > 0; k += 1) {
+    parts[order[k % order.length].i] += 1;
+    remainder -= 1;
+  }
+  return parts;
+}
+
+/**
+ * FY month + financial year (Apr–Mar) derived from an entry date,
+ * e.g. '2027-01-02' -> { month: 1, financialYear: '2026-27' }.
+ */
+export function fyMonthFromDate(isoDate: string): { month: number; financialYear: string } | null {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(isoDate || '');
+  if (!m) return null;
+  const year = Number(m[1]);
+  const month = Number(m[2]);
+  if (month < 1 || month > 12) return null;
+  const startYear = month >= 4 ? year : year - 1;
+  return {
+    month,
+    financialYear: `${startYear}-${String((startYear + 1) % 100).padStart(2, '0')}`,
+  };
+}

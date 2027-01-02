@@ -4,6 +4,8 @@ import { useTranslation } from 'react-i18next';
 import { AlertTriangle, KeyRound, ShieldCheck } from 'lucide-react';
 import { useApp } from '../services/appContext';
 import { Button, Card, FormField, LanguageToggle, inputCls } from '../components/ui';
+import { isPlatformAdmin, landingRouteForRoles, preferredRoleForRoute } from '../domain/rbac';
+import type { AppUser } from '../domain/types';
 
 export const LoginPage: React.FC = () => {
   const { t } = useTranslation();
@@ -13,17 +15,34 @@ export const LoginPage: React.FC = () => {
   const [password, setPassword] = useState('demo123');
   const [error, setError] = useState('');
 
+  // Landing is decided by assigned roles/membership, never by email pattern.
+  const landingForUser = (user: AppUser) => {
+    const membership = db.memberships.find((m) => m.userId === user.id && m.active);
+    const roleCodes = membership?.roleCodes ?? [];
+    const route = landingRouteForRoles(roleCodes, db.roles, {
+      isPlatformAdmin: isPlatformAdmin(user),
+      hasLinkedMember: Boolean(membership?.linkedMemberId),
+    });
+    return { route, roleCodes, preferredRole: preferredRoleForRoute(route, roleCodes) };
+  };
+
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
-    const res = loginWithCredentials(email, password);
-    if (!res.ok) {
+    const candidate = db.users.find(
+      (u) => u.email.toLowerCase() === email.trim().toLowerCase() && u.active
+    );
+    const landing = candidate ? landingForUser(candidate) : null;
+    const res = loginWithCredentials(
+      email,
+      password,
+      landing?.preferredRole ? [landing.preferredRole] : undefined
+    );
+    if (!res.ok || !res.user) {
       setError(res.error || 'Login failed');
       return;
     }
-    if (res.user?.isPlatformUser) navigate('/app/platform');
-    else if (res.user?.email.startsWith('member@')) navigate('/member');
-    else navigate('/app');
+    navigate(landingForUser(res.user).route);
   };
 
   return (
@@ -94,7 +113,7 @@ export const LoginPage: React.FC = () => {
           >
             <div className="space-y-1.5 max-h-[340px] overflow-y-auto pr-1">
               {db.users.map((u) => {
-                const membership = db.memberships.find((m) => m.userId === u.id);
+                const membership = db.memberships.find((m) => m.userId === u.id && m.active);
                 const org = membership ? db.organizations.find((o) => o.id === membership.organizationId) : null;
                 const roleLabel = u.isPlatformUser
                   ? u.platformRoleCode
@@ -104,10 +123,9 @@ export const LoginPage: React.FC = () => {
                     key={u.id}
                     type="button"
                     onClick={() => {
-                      loginAsUser(u.id);
-                      if (u.isPlatformUser) navigate('/app/platform');
-                      else if (roleLabel === 'member') navigate('/member');
-                      else navigate('/app');
+                      const landing = landingForUser(u);
+                      loginAsUser(u.id, undefined, landing.preferredRole);
+                      navigate(landing.route);
                     }}
                     className="w-full flex items-center justify-between gap-2 px-3 py-2 rounded-lg border border-surface-border hover:border-navy-500 hover:bg-navy-50/50 transition-colors text-left"
                   >

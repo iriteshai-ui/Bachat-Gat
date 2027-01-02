@@ -33,11 +33,12 @@ import {
   computeAccountLedgerHistory,
   detectDuplicateTransaction,
   isDateInClosedPeriod,
+  isSubledgerAccountHead,
   validateDoubleEntry,
 } from '../../domain/accounting';
-import { formatCurrency, formatDate, toPaise, uid } from '../../domain/money';
+import { formatCurrency, formatDate, fyMonthFromDate, toPaise, uid, validatePositiveAmount } from '../../domain/money';
 import { canAccessScopeRecord } from '../../domain/rbac';
-import { exportToCsv, exportToExcel } from '../../services/exportUtils';
+import { exportToCsv as rawExportToCsv, exportToExcel as rawExportToExcel } from '../../services/exportUtils';
 import type {
   AccountCategory,
   AccountHead,
@@ -57,6 +58,14 @@ export const TransactionsPage: React.FC<{ defaultTab?: string }> = ({ defaultTab
   const approvePerm = can('transactions', 'approve');
   const configPerm = can('customization', 'configure');
   const reconcilePerm = can('banking', 'edit');
+  const exportToCsv: typeof rawExportToCsv = (...args) => {
+    if (!can('transactions', 'export').allowed) { notify('error', 'Your role does not have export permission for transactions.'); return; }
+    rawExportToCsv(...args);
+  };
+  const exportToExcel: typeof rawExportToExcel = (...args) => {
+    if (!can('transactions', 'export').allowed) { notify('error', 'Your role does not have export permission for transactions.'); return; }
+    rawExportToExcel(...args);
+  };
 
   const [tab, setTab] = useState(defaultTab);
   const [txModal, setTxModal] = useState(false);
@@ -235,8 +244,21 @@ export const TransactionsPage: React.FC<{ defaultTab?: string }> = ({ defaultTab
 
   const handleCreateTx = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!previewValidation.valid || amountPaise <= 0) {
-      notify('error', t('validation.positiveAmount'));
+    const amountError = validatePositiveAmount(txForm.amount, 'Voucher amount');
+    if (amountError) {
+      notify('error', amountError);
+      return;
+    }
+    if (!previewValidation.valid) {
+      notify('error', previewValidation.error || t('validation.positiveAmount'));
+      return;
+    }
+    if (!txForm.transactionDate || !fyMonthFromDate(txForm.transactionDate)) {
+      notify('error', 'Enter a valid transaction date.');
+      return;
+    }
+    if (!txForm.narration.trim()) {
+      notify('error', 'Narration is required for a manual voucher.');
       return;
     }
     if (!txForm.debitAccountHeadId || !txForm.creditAccountHeadId) {
@@ -262,11 +284,25 @@ export const TransactionsPage: React.FC<{ defaultTab?: string }> = ({ defaultTab
       return;
     }
 
-    // Member requirement check for member-specific accounts
     const drHead = accountHeads.find((a) => a.id === txForm.debitAccountHeadId);
     const crHead = accountHeads.find((a) => a.id === txForm.creditAccountHeadId);
+    if (!drHead || !crHead) {
+      notify('error', 'Select valid Debit and Credit accounts.');
+      return;
+    }
+    // Block manual entries straight to subledger heads (2001 member
+    // savings, 1004 member loans, 4001 loan interest, incl. sub-accounts):
+    // they would move the GL without a savings/loan subledger record.
+    const subledgerHead = [drHead, crHead].find((h) => isSubledgerAccountHead(h, accountHeads));
+    if (subledgerHead) {
+      notify(
+        'error',
+        `Manual voucher blocked: account ${subledgerHead.code} (${subledgerHead.nameEn}) is a member subledger head. Record it from the ${subledgerHead.code === '2001' ? 'Savings' : 'Loans'} screen so the member balance updates too.`
+      );
+      return;
+    }
     const needsMember = [drHead?.microBankCategory, crHead?.microBankCategory].some(
-      (cat) => cat === 'member_saving' || cat === 'member_loan' || cat === 'member_loan_interest' || cat === 'members_dividend'
+      (cat) => cat === 'members_dividend'
     );
     if (needsMember && !txForm.memberId && entryMode !== 'adjustment') {
       notify('error', 'Please select a Member for member-level account heads.');
@@ -403,6 +439,20 @@ export const TransactionsPage: React.FC<{ defaultTab?: string }> = ({ defaultTab
   };
 
   const handleReverse = (tx: FinancialTransaction) => {
+    if (tx.status !== 'posted' || tx.type === 'reversal') {
+      notify('error', 'Only a posted voucher can be reversed.');
+      return;
+    }
+    // Reversing a subledger voucher here would reverse the GL only and
+    // desync member savings/loan/FD/dividend records.
+    const subledgerTypes: FinancialTransaction['type'][] = [
+      'savings_deposit', 'savings_withdrawal', 'loan_disbursement', 'loan_repayment',
+      'fd_open', 'fd_mature', 'dividend_payout',
+    ];
+    if (subledgerTypes.includes(tx.type)) {
+      notify('error', `Reversal blocked: ${tx.voucherNumber} is a ${tx.type.replace(/_/g, ' ')} voucher linked to a member subledger. Correct it from the Savings / Loans / Treasury screen instead.`);
+      return;
+    }
     if (!window.confirm(t('finance.reverseConfirm'))) return;
     const revId = uid('tx');
     const today = new Date().toISOString().slice(0, 10);
@@ -478,7 +528,15 @@ export const TransactionsPage: React.FC<{ defaultTab?: string }> = ({ defaultTab
 
   const handleAddAccountHead = (e: React.FormEvent) => {
     e.preventDefault();
-    if (accountHeads.some((a) => a.code === acctForm.code.trim())) {
+    if (!acctForm.code.trim() || !acctForm.nameEn.trim()) {
+      notify('error', 'Account head code and name are required.');
+      return;
+    }
+    if (!/^[A-Za-z0-9-]+$/.test(acctForm.code.trim())) {
+      notify('error', 'Account head code can use only letters, numbers and hyphens.');
+      return;
+    }
+    if (accountHeads.some((a) => a.code.toLowerCase() === acctForm.code.trim().toLowerCase())) {
       notify('error', 'Account head code must be unique.');
       return;
     }
@@ -659,7 +717,7 @@ export const TransactionsPage: React.FC<{ defaultTab?: string }> = ({ defaultTab
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-5 gap-3 mt-4 pt-4 border-t border-surface-border">
-              <FormField label="Account Head">
+              <FormField label="Account Head" hint="Member savings/loan subledger heads (2001/1004/4001) are recorded from Savings/Loans screens.">
                 <select className={inputCls} value={activeLedgerHead.id} onChange={(e) => setSelectedHeadId(e.target.value)}>
                   {accountHeads.map((a) => (
                     <option key={a.id} value={a.id}>{a.code} — {language === 'mr' ? a.nameMr : a.nameEn}</option>
@@ -920,7 +978,7 @@ export const TransactionsPage: React.FC<{ defaultTab?: string }> = ({ defaultTab
 
       {/* Enhanced Micro-Bank Transaction Entry Modal */}
       <Modal open={txModal} onClose={() => setTxModal(false)} title={t('finance.newTransaction')} subtitle="Generates balanced double-entry journal vouchers automatically." size="lg">
-        <form onSubmit={handleCreateTx} className="space-y-4">
+        <form onSubmit={handleCreateTx} className="space-y-4" noValidate>
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <FormField label="Transaction Type">
               <select
@@ -1001,7 +1059,7 @@ export const TransactionsPage: React.FC<{ defaultTab?: string }> = ({ defaultTab
                 value={txForm.accountHeadId}
                 onChange={(e) => syncAccountsForMode(entryMode, e.target.value, txForm.paymentMode)}
               >
-                {accountHeads.map((ah) => (
+                {accountHeads.filter((ah) => !isSubledgerAccountHead(ah, accountHeads)).map((ah) => (
                   <option key={ah.id} value={ah.id}>{ah.code} — {language === 'mr' ? ah.nameMr : ah.nameEn}</option>
                 ))}
               </select>
@@ -1010,7 +1068,6 @@ export const TransactionsPage: React.FC<{ defaultTab?: string }> = ({ defaultTab
               <input
                 type="number"
                 step="0.01"
-                min="0.01"
                 className={inputCls}
                 value={txForm.amount}
                 onChange={(e) => setTxForm({ ...txForm, amount: e.target.value })}
@@ -1035,7 +1092,7 @@ export const TransactionsPage: React.FC<{ defaultTab?: string }> = ({ defaultTab
                 value={txForm.debitAccountHeadId}
                 onChange={(e) => setTxForm({ ...txForm, debitAccountHeadId: e.target.value })}
               >
-                {accountHeads.map((ah) => (
+                {accountHeads.filter((ah) => !isSubledgerAccountHead(ah, accountHeads)).map((ah) => (
                   <option key={ah.id} value={ah.id}>{ah.code} — {language === 'mr' ? ah.nameMr : ah.nameEn}</option>
                 ))}
               </select>
@@ -1046,7 +1103,7 @@ export const TransactionsPage: React.FC<{ defaultTab?: string }> = ({ defaultTab
                 value={txForm.creditAccountHeadId}
                 onChange={(e) => setTxForm({ ...txForm, creditAccountHeadId: e.target.value })}
               >
-                {accountHeads.map((ah) => (
+                {accountHeads.filter((ah) => !isSubledgerAccountHead(ah, accountHeads)).map((ah) => (
                   <option key={ah.id} value={ah.id}>{ah.code} — {language === 'mr' ? ah.nameMr : ah.nameEn}</option>
                 ))}
               </select>
@@ -1124,7 +1181,7 @@ export const TransactionsPage: React.FC<{ defaultTab?: string }> = ({ defaultTab
 
       {/* Add Custom Account Head / Subaccount Modal */}
       <Modal open={acctModal} onClose={() => setAcctModal(false)} title="Add Account Head / Subaccount">
-        <form onSubmit={handleAddAccountHead} className="space-y-3">
+        <form onSubmit={handleAddAccountHead} className="space-y-3" noValidate>
           <FormField label="Parent Account (Optional — creates a Subaccount)">
             <select
               className={inputCls}

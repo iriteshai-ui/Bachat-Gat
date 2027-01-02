@@ -17,6 +17,7 @@ import type {
   BazarPurchaseBill,
   BazarPurchaseRegisterRow,
   BazarSalesInvoice,
+  BazarSalesReturn,
   BazarSettings,
   BazarStockMovement,
   BazarSupplier,
@@ -177,6 +178,54 @@ export function getBazarSettingsForOrg(
   };
 }
 
+
+// ---------- Shared validation / stock / label helpers ----------
+export const BAZAR_ORG_WIDE_ROLES = ['platform_super_admin', 'platform_admin', 'org_admin', 'bazar_admin', 'bazar_manager'] as const;
+
+export function isBazarOrgWideRole(roleCodes: string[]): boolean {
+  return roleCodes.some((r) => (BAZAR_ORG_WIDE_ROLES as readonly string[]).includes(r));
+}
+
+/** Canonical stock: openingStockQty (base) + approved non-opening movements.
+ *  An 'opening' movement only documents the base and must not double-count it.
+ *  Result is NOT clamped: a negative value surfaces overselling instead of hiding it. */
+export function deriveBazarAvailableQty(
+  product: Pick<BazarProduct, 'id' | 'sellerId' | 'openingStockQty'>,
+  movements: BazarStockMovement[]
+): number {
+  let qty = Number.isFinite(product.openingStockQty) ? product.openingStockQty : 0;
+  for (const m of movements) {
+    if (m.productId !== product.id || m.sellerId !== product.sellerId || m.approvalStatus !== 'approved') continue;
+    if (m.movementType === 'opening') continue;
+    const inbound =
+      m.movementType === 'purchase' ||
+      m.movementType === 'sale_return' ||
+      m.movementType === 'adjustment_in' ||
+      m.movementType === 'transfer_in';
+    qty += inbound ? m.quantity : -m.quantity;
+  }
+  return qty;
+}
+
+/** Price/stock are per pack: a 500 ml pack priced ₹720 is "₹720 / 500 ml pack", never "₹720 / Litre". */
+export function bazarPackLabel(weight: string, unit: string): string {
+  const w = (weight || '').trim();
+  if (!w) return unit || 'unit';
+  if (/^(1\s*)?(pc|pcs|piece|pieces|nos?\.?)$/i.test(w)) return unit || 'Piece';
+  return `${w} pack`;
+}
+
+export function maskBankAccountNumber(accountNumber?: string | null): string {
+  const digits = (accountNumber || '').replace(/\D/g, '');
+  if (!digits) return '—';
+  if (digits.length <= 4) return '••••';
+  return `•••• ${digits.slice(-4)}`;
+}
+
+export function isValidGstPercent(gstPercent: number): boolean {
+  return Number.isFinite(gstPercent) && gstPercent >= 0 && gstPercent <= 28;
+}
+
 export function computePurchaseItemMetrics(params: {
   quantity: number;
   purchaseRatePaise: number;
@@ -192,12 +241,15 @@ export function computePurchaseItemMetrics(params: {
   landedCostPerUnitPaise: number;
   profitMarginPercent: number;
 } {
-  const qty = Math.max(0, params.quantity);
+  // Inputs are validated by the service layer; do not silently clamp invalid
+  // values here or previews would hide negative/oversized entries.
+  // directExpensePaise is per unit, exactly as on the product master.
+  const qty = params.quantity;
   const grossLine = Math.round(qty * params.purchaseRatePaise);
-  const netAmountPaise = Math.max(0, grossLine - Math.max(0, params.discountOrSchemePaise));
-  const gstAmountPaise = mulPercentPaise(netAmountPaise, Math.max(0, params.gstPercent));
+  const netAmountPaise = grossLine - params.discountOrSchemePaise;
+  const gstAmountPaise = mulPercentPaise(netAmountPaise, params.gstPercent);
   const totalAmountPaise = netAmountPaise + gstAmountPaise;
-  const landedCostTotalPaise = netAmountPaise + Math.max(0, params.directExpensePaise);
+  const landedCostTotalPaise = netAmountPaise + Math.round(params.directExpensePaise * qty);
   const landedCostPerUnitPaise = qty > 0 ? Math.round(landedCostTotalPaise / qty) : 0;
   const profitMarginPercent =
     landedCostPerUnitPaise > 0
@@ -280,7 +332,7 @@ export function computeFormat3StockRegister(
       const beforeStart = Boolean(filters?.fromDate && mv.date < filters.fromDate);
 
       if (mv.movementType === 'opening') {
-        openingFromMoves += mv.quantity;
+        // Documents openingStockQty; adding it again would double-count.
         continue;
       }
 
@@ -348,7 +400,7 @@ export function computeFormat3StockRegister(
       adjustmentNetQty,
       closingStockQty,
       minimumStockQty: p.minimumStockQty,
-      valuationPaise: Math.max(0, closingStockQty) * p.landedCostPaise,
+      valuationPaise: closingStockQty * p.landedCostPaise,
       lowStock: closingStockQty <= p.minimumStockQty,
     };
   });
@@ -501,10 +553,22 @@ export function computeBazarDashboardMetrics(params: {
   organizationId: string;
   clusterId?: string;
   shgId?: string;
+  /** Actor scope: when set (non-org-wide actor), aggregates are restricted to it. */
+  assignedClusterIds?: string[];
+  assignedShgIds?: string[];
+  linkedMemberId?: string;
   fromDate?: string;
   toDate?: string;
 }): BazarDashboardMetrics {
-  const { bazar, organizationId, clusterId, shgId, fromDate, toDate } = params;
+  const { bazar, organizationId, clusterId, shgId, assignedClusterIds, assignedShgIds, linkedMemberId, fromDate, toDate } = params;
+  const scoped = Boolean(linkedMemberId || assignedShgIds?.length || assignedClusterIds?.length);
+  const inScope = (rec: { clusterIds: (string | undefined)[]; shgIds: (string | undefined)[]; memberIds?: (string | undefined)[] }) => {
+    if (!scoped) return true;
+    if (linkedMemberId && rec.memberIds?.includes(linkedMemberId)) return true;
+    if (assignedShgIds?.length && rec.shgIds.some((id) => id && assignedShgIds.includes(id))) return true;
+    if (assignedClusterIds?.length && rec.clusterIds.some((id) => id && assignedClusterIds.includes(id))) return true;
+    return false;
+  };
   const inRange = (dt: string) => (!fromDate || dt >= fromDate) && (!toDate || dt <= toDate);
 
   const sellers = bazar.sellers.filter(
@@ -513,7 +577,8 @@ export function computeBazarDashboardMetrics(params: {
       s.approvalStatus === 'approved' &&
       s.active &&
       (!clusterId || s.clusterId === clusterId) &&
-      (!shgId || s.shgId === shgId)
+      (!shgId || s.shgId === shgId) &&
+      inScope({ clusterIds: [s.clusterId], shgIds: [s.shgId], memberIds: [s.memberId] })
   );
 
   const products = bazar.products.filter(
@@ -522,7 +587,8 @@ export function computeBazarDashboardMetrics(params: {
       p.approvalStatus === 'approved' &&
       p.active &&
       (!clusterId || p.sellerClusterId === clusterId) &&
-      (!shgId || p.sellerShgId === shgId)
+      (!shgId || p.sellerShgId === shgId) &&
+      inScope({ clusterIds: [p.sellerClusterId], shgIds: [p.sellerShgId], memberIds: [p.sellerMemberId] })
   );
 
   const categories = bazar.categories.filter((c) => c.organizationId === organizationId && c.active);
@@ -532,6 +598,7 @@ export function computeBazarDashboardMetrics(params: {
       o.buyerOrganizationId === organizationId &&
       (!clusterId || o.sellerClusterId === clusterId || o.buyerClusterId === clusterId) &&
       (!shgId || o.sellerShgId === shgId || o.buyerShgId === shgId) &&
+      inScope({ clusterIds: [o.sellerClusterId, o.buyerClusterId], shgIds: [o.sellerShgId, o.buyerShgId], memberIds: [o.sellerMemberId, o.buyerMemberId] }) &&
       inRange(o.orderDate)
   );
 
@@ -541,6 +608,7 @@ export function computeBazarDashboardMetrics(params: {
       pb.approvalStatus === 'approved' &&
       (!clusterId || pb.clusterId === clusterId) &&
       (!shgId || pb.shgId === shgId) &&
+      (!scoped || inScope({ clusterIds: [pb.clusterId], shgIds: [pb.shgId] })) &&
       inRange(pb.invoiceDate)
   );
 
@@ -549,18 +617,44 @@ export function computeBazarDashboardMetrics(params: {
       inv.organizationId === organizationId &&
       (!clusterId || inv.sellerClusterId === clusterId || inv.buyerClusterId === clusterId) &&
       (!shgId || inv.sellerShgId === shgId || inv.buyerShgId === shgId) &&
+      inScope({ clusterIds: [inv.sellerClusterId, inv.buyerClusterId], shgIds: [inv.sellerShgId, inv.buyerShgId], memberIds: [inv.sellerMemberId, inv.buyerMemberId] }) &&
       inRange(inv.invoiceDate)
   );
 
   const suppliers = bazar.suppliers.filter((s) => s.organizationId === organizationId);
   const creditorTxs = bazar.creditorTransactions.filter((t) => t.organizationId === organizationId);
-  const outstandingSupplierPaymentsPaise = suppliers.reduce((sum, sup) => {
-    const ledger = computeCreditorIndividualLedger(sup, creditorTxs, undefined, toDate);
-    return sum + Math.max(0, ledger.closingBalancePaise);
-  }, 0);
+  const scopedBillIds = new Set(purchases.map((b) => b.id));
+  const outstandingSupplierPaymentsPaise = scoped
+    ? creditorTxs
+        .filter((t) => t.purchaseBillId && scopedBillIds.has(t.purchaseBillId) && (!toDate || t.date <= toDate))
+        .reduce((sum, t) => sum + t.creditPaise - t.debitPaise, 0)
+    : suppliers.reduce((sum, sup) => {
+        const ledger = computeCreditorIndividualLedger(sup, creditorTxs, undefined, toDate);
+        return sum + ledger.closingBalancePaise;
+      }, 0);
 
+  const approvedReturnPaiseByInvoice = new Map<string, number>();
+  for (const r of bazar.salesReturns) {
+    if (r.organizationId === organizationId && r.approvalStatus === 'approved') {
+      approvedReturnPaiseByInvoice.set(r.salesInvoiceId, (approvedReturnPaiseByInvoice.get(r.salesInvoiceId) || 0) + r.refundAmountPaise);
+    }
+  }
+  const refundPaidByInvoice = new Map<string, number>();
+  for (const pay of bazar.payments) {
+    if (pay.organizationId === organizationId && pay.direction === 'customer_refund' && pay.salesInvoiceId) {
+      refundPaidByInvoice.set(pay.salesInvoiceId, (refundPaidByInvoice.get(pay.salesInvoiceId) || 0) + pay.amountPaise);
+    }
+  }
   const pendingCustomerPaymentsPaise = invoices.reduce(
-    (sum, inv) => sum + Math.max(0, inv.grossAmountPaise - inv.paidAmountPaise),
+    (sum, inv) =>
+      sum +
+      Math.max(
+        0,
+        inv.grossAmountPaise -
+          (approvedReturnPaiseByInvoice.get(inv.id) || 0) -
+          inv.paidAmountPaise +
+          (refundPaidByInvoice.get(inv.id) || 0)
+      ),
     0
   );
 
@@ -568,7 +662,7 @@ export function computeBazarDashboardMetrics(params: {
     totalRegisteredSellers: sellers.length,
     totalActiveProducts: products.length,
     totalCategories: categories.length,
-    totalAvailableStock: products.reduce((a, p) => a + Math.max(0, p.availableQty), 0),
+    totalAvailableStock: products.reduce((a, p) => a + deriveBazarAvailableQty(p, bazar.stockMovements), 0),
     pendingBuyerOrders: orders.filter(
       (o) => o.orderStatus !== 'completed' && o.orderStatus !== 'rejected' && o.orderStatus !== 'cancelled'
     ).length,
@@ -583,7 +677,7 @@ export function computeBazarDashboardMetrics(params: {
     totalSalesValuePaise: addPaise(...invoices.map((i) => i.grossAmountPaise)),
     pendingCustomerPaymentsPaise,
     outstandingSupplierPaymentsPaise,
-    lowStockProducts: products.filter((p) => p.availableQty <= p.minimumStockQty),
+    lowStockProducts: products.filter((p) => deriveBazarAvailableQty(p, bazar.stockMovements) <= p.minimumStockQty),
   };
 }
 
@@ -605,7 +699,7 @@ export function buildBazarPurchaseVoucher(params: {
   // Prevent duplicate posting
   if (
     existingTransactions.some(
-      (t) => t.referenceEntityType === 'bazar_purchase_bill' && t.referenceEntityId === bill.id && t.status !== 'rejected'
+      (t) => t.referenceEntityType === 'bazar_purchase_bill' && t.referenceEntityId === bill.id && t.status !== 'rejected' && t.status !== 'reversed'
     )
   ) {
     return null;
@@ -699,19 +793,17 @@ export function buildBazarSalesVoucher(params: {
   const { organizationId, invoice, settings, existingTransactions, actorUserId, actorName } = params;
   if (
     existingTransactions.some(
-      (t) => t.referenceEntityType === 'bazar_sales_invoice' && t.referenceEntityId === invoice.id && t.status !== 'rejected'
+      (t) => t.referenceEntityType === 'bazar_sales_invoice' && t.referenceEntityId === invoice.id && t.status !== 'rejected' && t.status !== 'reversed'
     )
   ) {
     return null;
   }
 
   const txId = uid('tx');
-  const debitHead =
-    invoice.paymentMode === 'cash'
-      ? `ah_${organizationId}_1001`
-      : invoice.paymentMode === 'bank' || invoice.paymentMode === 'upi'
-        ? `ah_${organizationId}_1002`
-        : `ah_${organizationId}_${settings.receivableAccountCode}`;
+  // Invoice is raised unpaid: always debit Receivables. The receipt voucher
+  // (Dr Cash/Bank, Cr Receivables) settles it — debiting cash here as well
+  // would double-count the same money.
+  const debitHead = `ah_${organizationId}_${settings.receivableAccountCode}`;
 
   const entries: LedgerEntry[] = [
     {
@@ -770,8 +862,8 @@ export function buildBazarSalesVoucher(params: {
     transactionDate: invoice.invoiceDate,
     financialYear: invoice.invoiceDate >= '2026-04-01' ? '2026-27' : '2025-26',
     type: 'other_receipt',
-    voucherCategory: invoice.paymentMode === 'credit' ? 'adjustment' : 'receipt',
-    paymentMode: invoice.paymentMode === 'credit' ? 'journal' : invoice.paymentMode,
+    voucherCategory: 'adjustment',
+    paymentMode: 'journal',
     amountPaise: invoice.grossAmountPaise,
     narration: `Bazar Sales Invoice ${invoice.invoiceNumber} — ${invoice.buyerName}`,
     status: 'posted',
@@ -799,7 +891,7 @@ export function buildBazarPaymentVoucher(params: {
   if (
     payment.paymentMode === 'credit' ||
     existingTransactions.some(
-      (t) => t.referenceEntityType === 'bazar_payment' && t.referenceEntityId === payment.id && t.status !== 'rejected'
+      (t) => t.referenceEntityType === 'bazar_payment' && t.referenceEntityId === payment.id && t.status !== 'rejected' && t.status !== 'reversed'
     )
   ) {
     return null;
@@ -809,11 +901,11 @@ export function buildBazarPaymentVoucher(params: {
   const liquidHead = payment.paymentMode === 'cash' ? `ah_${organizationId}_1001` : `ah_${organizationId}_1002`;
   const isSupplierPay = payment.direction === 'supplier_payment';
   const isRefund = payment.direction === 'customer_refund';
+  // Refund settles the credit balance the sales-return voucher created on
+  // Receivables; debiting Sales Return again would double-count the return.
   const counterpartHead = isSupplierPay
     ? `ah_${organizationId}_${settings.creditorAccountCode}`
-    : isRefund
-      ? `ah_${organizationId}_${settings.salesReturnAccountCode}`
-      : `ah_${organizationId}_${settings.receivableAccountCode}`;
+    : `ah_${organizationId}_${settings.receivableAccountCode}`;
 
   const entries: LedgerEntry[] = isSupplierPay || isRefund
     ? [
@@ -844,6 +936,131 @@ export function buildBazarPaymentVoucher(params: {
     referenceEntityType: 'bazar_payment',
     referenceEntityId: payment.id,
     entries,
+    createdByUserId: actorUserId,
+    createdByName: actorName,
+    approvedByUserId: actorUserId,
+    approvedByName: actorName,
+    createdAt: new Date().toISOString(),
+    postedAt: new Date().toISOString(),
+  };
+}
+
+
+export function buildBazarSalesReturnVoucher(params: {
+  organizationId: string;
+  salesReturn: BazarSalesReturn;
+  invoice: BazarSalesInvoice;
+  netReversalPaise: number;
+  gstReversalPaise: number;
+  settings: BazarSettings;
+  existingTransactions: FinancialTransaction[];
+  actorUserId: string;
+  actorName: string;
+}): FinancialTransaction | null {
+  const { organizationId, salesReturn, invoice, netReversalPaise, gstReversalPaise, settings, existingTransactions, actorUserId, actorName } = params;
+  if (
+    existingTransactions.some(
+      (t) => t.referenceEntityType === 'bazar_sales_return' && t.referenceEntityId === salesReturn.id && t.status !== 'rejected' && t.status !== 'reversed'
+    )
+  ) {
+    return null;
+  }
+  const grossPaise = netReversalPaise + gstReversalPaise;
+  if (grossPaise <= 0) return null;
+  const txId = uid('tx');
+  const base = {
+    transactionId: txId,
+    organizationId,
+    clusterId: invoice.sellerClusterId,
+    shgId: invoice.sellerShgId,
+    memberId: invoice.sellerMemberId,
+    postingDate: salesReturn.returnDate,
+  };
+  const entries: LedgerEntry[] = [
+    ...(netReversalPaise > 0
+      ? [{ ...base, id: uid('le'), accountHeadId: `ah_${organizationId}_${settings.salesReturnAccountCode}`, debitPaise: netReversalPaise, creditPaise: 0, description: `Sales return ${salesReturn.returnNumber} against ${invoice.invoiceNumber}` }]
+      : []),
+    ...(gstReversalPaise > 0
+      ? [{ ...base, id: uid('le'), accountHeadId: `ah_${organizationId}_${settings.gstOutputAccountCode}`, debitPaise: gstReversalPaise, creditPaise: 0, description: `GST output reversal on ${salesReturn.returnNumber}` }]
+      : []),
+    { ...base, id: uid('le'), accountHeadId: `ah_${organizationId}_${settings.receivableAccountCode}`, debitPaise: 0, creditPaise: grossPaise, description: `Receivable reduced / refund payable: ${invoice.buyerName} (${salesReturn.returnNumber})` },
+  ];
+  return {
+    id: txId,
+    organizationId,
+    clusterId: invoice.sellerClusterId,
+    shgId: invoice.sellerShgId,
+    memberId: invoice.sellerMemberId,
+    voucherNumber: `BZSR-${salesReturn.returnDate.slice(2, 4)}${salesReturn.returnDate.slice(5, 7)}-${String(existingTransactions.length + 1).padStart(3, '0')}`,
+    referenceNumber: salesReturn.returnNumber,
+    transactionDate: salesReturn.returnDate,
+    financialYear: salesReturn.returnDate >= '2026-04-01' ? '2026-27' : '2025-26',
+    type: 'expense',
+    voucherCategory: 'adjustment',
+    paymentMode: 'journal',
+    amountPaise: grossPaise,
+    narration: `Bazar Sales Return ${salesReturn.returnNumber} — ${invoice.invoiceNumber} (${invoice.buyerName})`,
+    status: 'posted',
+    referenceEntityType: 'bazar_sales_return',
+    referenceEntityId: salesReturn.id,
+    entries,
+    createdByUserId: actorUserId,
+    createdByName: actorName,
+    approvedByUserId: actorUserId,
+    approvedByName: actorName,
+    createdAt: new Date().toISOString(),
+    postedAt: new Date().toISOString(),
+  };
+}
+
+/** Balanced reversal of an existing posted voucher (Dr/Cr swapped). */
+export function buildBazarReversalVoucher(params: {
+  original: FinancialTransaction;
+  referenceEntityType: string;
+  referenceEntityId: string;
+  narration: string;
+  date: string;
+  existingTransactions: FinancialTransaction[];
+  actorUserId: string;
+  actorName: string;
+}): FinancialTransaction | null {
+  const { original, referenceEntityType, referenceEntityId, narration, date, existingTransactions, actorUserId, actorName } = params;
+  if (
+    existingTransactions.some(
+      (t) => t.referenceEntityType === referenceEntityType && t.referenceEntityId === referenceEntityId && t.status !== 'rejected' && t.status !== 'reversed'
+    )
+  ) {
+    return null;
+  }
+  const txId = uid('tx');
+  return {
+    id: txId,
+    organizationId: original.organizationId,
+    clusterId: original.clusterId,
+    shgId: original.shgId,
+    memberId: original.memberId,
+    voucherNumber: `BZREV-${date.slice(2, 4)}${date.slice(5, 7)}-${String(existingTransactions.length + 1).padStart(3, '0')}`,
+    referenceNumber: original.referenceNumber,
+    transactionDate: date,
+    financialYear: date >= '2026-04-01' ? '2026-27' : '2025-26',
+    type: original.type,
+    voucherCategory: 'adjustment',
+    paymentMode: 'journal',
+    amountPaise: original.amountPaise,
+    narration,
+    status: 'posted',
+    referenceEntityType,
+    referenceEntityId,
+    reversesTransactionId: original.id,
+    entries: original.entries.map((e) => ({
+      ...e,
+      id: uid('le'),
+      transactionId: txId,
+      debitPaise: e.creditPaise,
+      creditPaise: e.debitPaise,
+      description: `Reversal: ${e.description}`,
+      postingDate: date,
+    })),
     createdByUserId: actorUserId,
     createdByName: actorName,
     approvedByUserId: actorUserId,

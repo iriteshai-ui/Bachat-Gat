@@ -2,7 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { ColumnDef } from '@tanstack/react-table';
 import { Check, Download, Printer, ShieldCheck, X } from 'lucide-react';
-import { computeCreditorIndividualLedger, getBazarSettingsForOrg } from '../../domain/bazarEngine';
+import { computeCreditorIndividualLedger, getBazarSettingsForOrg, isBazarOrgWideRole, isValidGstPercent } from '../../domain/bazarEngine';
 import type { BazarApproval, BazarAuditLog } from '../../domain/bazarTypes';
 import { formatCurrency, formatDateTime } from '../../domain/money';
 import { useApp } from '../../services/appContext';
@@ -42,7 +42,7 @@ type ReportKind =
 
 export const BazarReportsAuditPage: React.FC = () => {
   const { t } = useTranslation();
-  const { db, currentOrg, currentUser, currentMembership, can, mutateDb, notify } = useApp();
+  const { db, currentOrg, currentUser, currentMembership, session, can, mutateDb, notify } = useApp();
 
   const orgId = currentOrg?.id || '';
   const bazar = db.bazar;
@@ -59,11 +59,23 @@ export const BazarReportsAuditPage: React.FC = () => {
   const canView = can('bazar_reports', 'view').allowed || can('bazar_admin', 'view').allowed;
   const canApproveAdmin = can('bazar_admin', 'approve').allowed;
   const canConfigureAdmin = can('bazar_admin', 'configure').allowed;
+  const canExport = can('bazar_reports', 'export').allowed || can('bazar_admin', 'export').allowed;
+  const roleCodes = session.activeRoleCode ? [session.activeRoleCode] : currentMembership?.roleCodes || [];
+  const isOrgWide = isBazarOrgWideRole(roleCodes) || roleCodes.some((r) => ['accountant', 'treasurer', 'auditor'].includes(r));
+  const assignedShgs = currentMembership?.assignedShgIds || [];
+  const assignedClusters = currentMembership?.assignedClusterIds || [];
+  const linkedMemberId = currentMembership?.linkedMemberId;
+  const inScope = (clusterIds: (string | undefined)[], shgIds: (string | undefined)[], memberIds: (string | undefined)[] = []) =>
+    isOrgWide ||
+    (linkedMemberId !== undefined && memberIds.includes(linkedMemberId)) ||
+    shgIds.some((id) => id !== undefined && assignedShgs.includes(id)) ||
+    clusterIds.some((id) => id !== undefined && assignedClusters.includes(id));
 
   const actor = {
     userId: currentUser?.id || 'system',
     userName: currentUser?.name || 'System',
-    roleCode: currentMembership?.roleCodes[0] || 'bazar_admin',
+    roleCode: roleCodes[0] || 'bazar_admin',
+    roleCodes,
   };
 
   const invoices = useMemo(
@@ -74,9 +86,11 @@ export const BazarReportsAuditPage: React.FC = () => {
           (!fromDate || i.invoiceDate >= fromDate) &&
           (!toDate || i.invoiceDate <= toDate) &&
           (!clusterFilter || i.sellerClusterId === clusterFilter || i.buyerClusterId === clusterFilter) &&
-          (!shgFilter || i.sellerShgId === shgFilter || i.buyerShgId === shgFilter)
+          (!shgFilter || i.sellerShgId === shgFilter || i.buyerShgId === shgFilter) &&
+          inScope([i.sellerClusterId, i.buyerClusterId], [i.sellerShgId, i.buyerShgId], [i.sellerMemberId, i.buyerMemberId])
       ),
-    [bazar, orgId, fromDate, toDate, clusterFilter, shgFilter]
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [bazar, orgId, fromDate, toDate, clusterFilter, shgFilter, isOrgWide, assignedShgs, assignedClusters, linkedMemberId]
   );
 
   const bills = useMemo(
@@ -86,9 +100,11 @@ export const BazarReportsAuditPage: React.FC = () => {
           b.organizationId === orgId &&
           b.approvalStatus === 'approved' &&
           (!fromDate || b.invoiceDate >= fromDate) &&
-          (!toDate || b.invoiceDate <= toDate)
+          (!toDate || b.invoiceDate <= toDate) &&
+          inScope([b.clusterId], [b.shgId])
       ),
-    [bazar, orgId, fromDate, toDate]
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [bazar, orgId, fromDate, toDate, isOrgWide, assignedShgs, assignedClusters]
   );
 
   const reportData = useMemo(() => {
@@ -102,7 +118,10 @@ export const BazarReportsAuditPage: React.FC = () => {
         cur.gstPaise += inv.gstAmountPaise;
         cur.grossPaise += inv.grossAmountPaise;
         cur.paidPaise += inv.paidAmountPaise;
-        cur.duePaise += Math.max(0, inv.grossAmountPaise - inv.paidAmountPaise);
+        const returnedPaise = (bazar?.salesReturns || [])
+          .filter((r) => r.salesInvoiceId === inv.id && r.approvalStatus === 'approved')
+          .reduce((sum, r) => sum + r.refundAmountPaise, 0);
+        cur.duePaise += Math.max(0, inv.grossAmountPaise - returnedPaise - inv.paidAmountPaise);
         m.set(k, cur);
       });
       return Array.from(m.values());
@@ -233,13 +252,24 @@ export const BazarReportsAuditPage: React.FC = () => {
   }, [reportKind, invoices, bills, bazar, orgId, db.members, db.shgs, db.clusters, toDate]);
 
   const orgApprovals = useMemo(
-    () => (bazar?.approvals || []).filter((a) => a.organizationId === orgId),
-    [bazar, orgId]
+    () =>
+      (bazar?.approvals || []).filter(
+        (a) => a.organizationId === orgId && (isOrgWide || a.requestedByUserId === currentUser?.id)
+      ),
+    [bazar, orgId, isOrgWide, currentUser]
   );
 
   const orgAuditLogs = useMemo(
-    () => (bazar?.auditLogs || []).filter((l) => l.organizationId === orgId),
-    [bazar, orgId]
+    () =>
+      (bazar?.auditLogs || []).filter(
+        (l) =>
+          l.organizationId === orgId &&
+          (isOrgWide ||
+            l.actorUserId === currentUser?.id ||
+            (l.shgId !== undefined && assignedShgs.includes(l.shgId)) ||
+            (l.clusterId !== undefined && assignedClusters.includes(l.clusterId)))
+      ),
+    [bazar, orgId, isOrgWide, currentUser, assignedShgs, assignedClusters]
   );
 
   if (!canView) {
@@ -247,28 +277,23 @@ export const BazarReportsAuditPage: React.FC = () => {
   }
 
   const handleApprovalAction = (ap: BazarApproval, decision: 'approved' | 'rejected') => {
-    let ok = false;
-    let msg = '';
-    mutateDb((prev) => {
-      let res;
-      if (ap.entityType === 'seller_registration') {
-        res = transitionBazarSellerStatus(prev, ap.entityId, decision, actor, decision === 'rejected' ? 'Rejected by Bazar Admin' : undefined);
-      } else if (ap.entityType === 'product_listing') {
-        res = transitionBazarProductApproval(prev, ap.entityId, decision, actor, decision === 'rejected' ? 'Rejected by Bazar Admin' : undefined);
-      } else if (ap.entityType === 'purchase_bill') {
-        res = approveOrRejectPurchaseBill(prev, ap.entityId, decision, actor, decision === 'rejected' ? 'Rejected by checker' : undefined);
-      } else if (ap.entityType === 'bulk_order') {
-        res = transitionBazarOrderStatus(prev, ap.entityId, decision === 'approved' ? 'accepted' : 'rejected', actor, { rejectionReason: 'Rejected in approval queue' });
-      } else if (ap.entityType === 'sales_return') {
-        res = createOrApproveSalesReturn(prev, { mode: decision === 'approved' ? 'approve' : 'reject', returnId: ap.entityId }, actor);
-      } else {
-        return prev;
-      }
-      ok = res.ok;
-      msg = res.message;
-      return res.ok ? res.db : prev;
-    });
-    notify(ok ? 'success' : 'error', msg);
+    let res;
+    if (ap.entityType === 'seller_registration') {
+      res = transitionBazarSellerStatus(db, ap.entityId, decision, actor, decision === 'rejected' ? 'Rejected by Bazar Admin' : undefined);
+    } else if (ap.entityType === 'product_listing') {
+      res = transitionBazarProductApproval(db, ap.entityId, decision, actor, decision === 'rejected' ? 'Rejected by Bazar Admin' : undefined);
+    } else if (ap.entityType === 'purchase_bill') {
+      res = approveOrRejectPurchaseBill(db, ap.entityId, decision, actor, decision === 'rejected' ? 'Rejected by checker' : undefined);
+    } else if (ap.entityType === 'bulk_order') {
+      res = transitionBazarOrderStatus(db, ap.entityId, decision === 'approved' ? 'accepted' : 'rejected', actor, { rejectionReason: 'Rejected in approval queue' });
+    } else if (ap.entityType === 'sales_return') {
+      res = createOrApproveSalesReturn(db, { mode: decision === 'approved' ? 'approve' : 'reject', returnId: ap.entityId }, actor);
+    } else {
+      notify('error', 'Unknown approval type.');
+      return;
+    }
+    if (res.ok) mutateDb(() => res.db);
+    notify(res.ok ? 'success' : 'error', res.message);
   };
 
   const approvalCols: ColumnDef<BazarApproval, unknown>[] = [
@@ -312,6 +337,19 @@ export const BazarReportsAuditPage: React.FC = () => {
 
   const handleSaveSettings = (e: React.FormEvent) => {
     e.preventDefault();
+    if (!canConfigureAdmin) {
+      notify('error', 'Your role does not have Bazar settings permission.');
+      return;
+    }
+    if (!isValidGstPercent(settingsForm.defaultGstPercent)) {
+      notify('error', 'Default GST percent must be between 0% and 28%.');
+      return;
+    }
+    const devFund = settingsForm.shgDevelopFundPercent ?? 0;
+    if (!Number.isFinite(devFund) || devFund < 0 || devFund > 100) {
+      notify('error', 'SHG Development Fund percent must be between 0% and 100%.');
+      return;
+    }
     mutateDb((prev) => {
       if (!prev.bazar) return prev;
       const exists = prev.bazar.settings.some((s) => s.organizationId === orgId);
@@ -346,7 +384,8 @@ export const BazarReportsAuditPage: React.FC = () => {
       {tab === 'sale_formats' && bazar && (
         <BazarFormatsView
           mode="sale"
-          bazar={bazar}
+          canExport={canExport}
+          bazar={{ ...bazar, salesInvoices: invoices, salesReturns: bazar.salesReturns.filter((r) => invoices.some((inv) => inv.id === r.salesInvoiceId)) }}
           organizationId={orgId}
           clusters={db.clusters.filter((c) => c.organizationId === orgId)}
           shgs={db.shgs.filter((s) => s.organizationId === orgId)}
@@ -359,7 +398,8 @@ export const BazarReportsAuditPage: React.FC = () => {
       {tab === 'stock_formats' && bazar && (
         <BazarFormatsView
           mode="stock"
-          bazar={bazar}
+          canExport={canExport}
+          bazar={isOrgWide ? bazar : { ...bazar, products: bazar.products.filter((prod) => inScope([prod.sellerClusterId], [prod.sellerShgId], [prod.sellerMemberId])), stockMovements: bazar.stockMovements.filter((m) => inScope([m.clusterId], [m.shgId])) }}
           organizationId={orgId}
           clusters={db.clusters.filter((c) => c.organizationId === orgId)}
           shgs={db.shgs.filter((s) => s.organizationId === orgId)}
@@ -396,19 +436,19 @@ export const BazarReportsAuditPage: React.FC = () => {
                 <label className="block text-[11px] text-slate-500 mb-1">Cluster</label>
                 <select className={inputCls} value={clusterFilter} onChange={(e) => setClusterFilter(e.target.value)}>
                   <option value="">All Clusters</option>
-                  {db.clusters.filter((c) => c.organizationId === orgId).map((c) => <option key={c.id} value={c.id}>{c.nameEn}</option>)}
+                  {db.clusters.filter((c) => c.organizationId === orgId && (isOrgWide || assignedClusters.includes(c.id))).map((c) => <option key={c.id} value={c.id}>{c.nameEn}</option>)}
                 </select>
               </div>
               <div>
                 <label className="block text-[11px] text-slate-500 mb-1">SHG</label>
                 <select className={inputCls} value={shgFilter} onChange={(e) => setShgFilter(e.target.value)}>
                   <option value="">All SHGs</option>
-                  {db.shgs.filter((s) => s.organizationId === orgId).map((s) => <option key={s.id} value={s.id}>{s.nameEn}</option>)}
+                  {db.shgs.filter((s) => s.organizationId === orgId && (isOrgWide || assignedShgs.includes(s.id))).map((s) => <option key={s.id} value={s.id}>{s.nameEn}</option>)}
                 </select>
               </div>
               <div className="flex gap-1.5">
-                <Button size="sm" variant="outline" onClick={() => exportToCsv(`Bazar-${reportKind}.csv`, reportData.headers, reportData.rows)}><Download className="w-3.5 h-3.5" /> CSV</Button>
-                <Button size="sm" variant="outline" onClick={() => exportToExcel(`Bazar-${reportKind}.xls`, `Bazar ${reportKind}`, reportData.headers, reportData.rows)}><Download className="w-3.5 h-3.5" /> Excel</Button>
+                <Button size="sm" variant="outline" onClick={() => (canExport ? exportToCsv(`Bazar-${reportKind}.csv`, reportData.headers, reportData.rows) : notify('error', 'Your role does not have export permission.'))}><Download className="w-3.5 h-3.5" /> CSV</Button>
+                <Button size="sm" variant="outline" onClick={() => (canExport ? exportToExcel(`Bazar-${reportKind}.xls`, `Bazar ${reportKind}`, reportData.headers, reportData.rows) : notify('error', 'Your role does not have export permission.'))}><Download className="w-3.5 h-3.5" /> Excel</Button>
                 <Button size="sm" variant="outline" onClick={() => window.print()}><Printer className="w-3.5 h-3.5" /> Print</Button>
               </div>
             </div>

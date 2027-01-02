@@ -15,7 +15,19 @@ import {
   inputCls,
 } from '../../components/ui';
 import { calculateFdMaturityPaise } from '../../domain/accounting';
-import { formatCurrency, formatDate, toPaise, uid } from '../../domain/money';
+import {
+  allocateByLargestRemainder,
+  formatCurrency,
+  formatDate,
+  isValidIfsc,
+  maskAccountNumber,
+  parseNumericInput,
+  toPaise,
+  uid,
+  validateNonNegativeAmount,
+  validatePercentRange,
+  validatePositiveAmount,
+} from '../../domain/money';
 import type { DividendDistribution, ExpenseRecord, FixedDeposit, OtherReceipt } from '../../domain/types';
 
 export const BankingPage: React.FC = () => {
@@ -31,16 +43,38 @@ export const BankingPage: React.FC = () => {
 
   const handleAdd = (e: React.FormEvent) => {
     e.preventDefault();
+    if (!form.accountName.trim() || !form.bankName.trim()) {
+      notify('error', 'Account name and bank name are required.');
+      return;
+    }
+    const accountDigits = form.accountNumber.replace(/[\s-]/g, '');
+    if (!/^\d{9,18}$/.test(accountDigits)) {
+      notify('error', 'Bank account number must be 9 to 18 digits.');
+      return;
+    }
+    if (accounts.some((b) => b.accountNumber.replace(/[\s-]/g, '') === accountDigits)) {
+      notify('error', `Bank account ${maskAccountNumber(accountDigits)} already exists in this organization.`);
+      return;
+    }
+    if (!isValidIfsc(form.ifscCode)) {
+      notify('error', 'IFSC code must match the format ABCD0123456 (4 letters, 0, then 6 letters/digits).');
+      return;
+    }
+    const balanceError = validateNonNegativeAmount(form.openingBalance, 'Opening balance');
+    if (balanceError) {
+      notify('error', balanceError);
+      return;
+    }
     const bal = toPaise(form.openingBalance);
     mutateDb(
       (prev) => ({
         ...prev,
         bankAccounts: [
           ...prev.bankAccounts,
-          { id: uid('bk'), organizationId: currentOrg.id, accountName: form.accountName, bankName: form.bankName, branch: form.branch, accountNumber: form.accountNumber, ifscCode: form.ifscCode.toUpperCase(), accountType: form.accountType, openingBalancePaise: bal, currentBalancePaise: bal, status: 'active' },
+          { id: uid('bk'), organizationId: currentOrg.id, accountName: form.accountName, bankName: form.bankName, branch: form.branch, accountNumber: accountDigits, ifscCode: form.ifscCode.toUpperCase(), accountType: form.accountType, openingBalancePaise: bal, currentBalancePaise: bal, status: 'active' },
         ],
       }),
-      { action: 'BANK_ADDED', resource: 'banking', details: `Added bank account ${form.bankName} (${form.accountNumber})` }
+      { action: 'BANK_ADDED', resource: 'banking', details: `Added bank account ${form.bankName} (${maskAccountNumber(accountDigits)})` }
     );
     notify('success', 'Bank account added.');
     setOpen(false);
@@ -59,13 +93,13 @@ export const BankingPage: React.FC = () => {
               </div>
               <StatusBadge status={b.status} />
             </div>
-            <p className="font-mono text-xs text-slate-600 mt-3">A/c: {b.accountNumber} | IFSC: {b.ifscCode}</p>
+            <p className="font-mono text-xs text-slate-600 mt-3">A/c: {maskAccountNumber(b.accountNumber)} | IFSC: {b.ifscCode}</p>
             <p className="text-2xl font-bold text-navy-900 mt-2 tabular-nums">{formatCurrency(b.currentBalancePaise, language)}</p>
           </Card>
         ))}
       </div>
       <Modal open={open} onClose={() => setOpen(false)} title={t('finance.newBank')}>
-        <form onSubmit={handleAdd} className="space-y-3">
+        <form onSubmit={handleAdd} className="space-y-3" noValidate>
           <FormField label="Account Name" required><input className={inputCls} value={form.accountName} onChange={(e) => setForm({ ...form, accountName: e.target.value })} required /></FormField>
           <div className="grid grid-cols-2 gap-3">
             <FormField label="Bank Name" required><input className={inputCls} value={form.bankName} onChange={(e) => setForm({ ...form, bankName: e.target.value })} required /></FormField>
@@ -97,8 +131,29 @@ export const FixedDepositsPage: React.FC = () => {
 
   const handleCreate = (e: React.FormEvent) => {
     e.preventDefault();
+    if (!form.bankName.trim() || !form.fdNumber.trim()) {
+      notify('error', 'Bank name and FD number are required.');
+      return;
+    }
+    if (fds.some((f) => f.fdNumber.trim().toLowerCase() === form.fdNumber.trim().toLowerCase())) {
+      notify('error', `FD number "${form.fdNumber.trim()}" already exists in this organization.`);
+      return;
+    }
+    const principalError = validatePositiveAmount(form.principal, 'FD principal');
+    if (principalError) {
+      notify('error', principalError);
+      return;
+    }
+    const rateError = validatePercentRange(form.rate, 'FD interest rate', 0, 20);
+    if (rateError) {
+      notify('error', rateError);
+      return;
+    }
+    if (!form.startDate || !form.maturityDate || form.maturityDate <= form.startDate) {
+      notify('error', 'Maturity date must be after the start date.');
+      return;
+    }
     const principalPaise = toPaise(form.principal);
-    if (principalPaise <= 0) return;
     const selectedShg = shgs.find((s) => s.id === form.shgId);
     const txId = uid('tx');
     const today = form.startDate || new Date().toISOString().slice(0, 10);
@@ -160,7 +215,7 @@ export const FixedDepositsPage: React.FC = () => {
         </div>
       </Card>
       <Modal open={open} onClose={() => setOpen(false)} title={t('finance.newFd')}>
-        <form onSubmit={handleCreate} className="space-y-3">
+        <form onSubmit={handleCreate} className="space-y-3" noValidate>
           <div className="grid grid-cols-2 gap-3">
             <FormField label="Bank Name" required><input className={inputCls} value={form.bankName} onChange={(e) => setForm({ ...form, bankName: e.target.value })} required /></FormField>
             <FormField label="FD Number" required><input className={inputCls} value={form.fdNumber} onChange={(e) => setForm({ ...form, fdNumber: e.target.value })} required /></FormField>
@@ -229,10 +284,18 @@ export const ExpensesReceiptsPage: React.FC = () => {
       </Card>
 
       <Modal open={expModal} onClose={() => setExpModal(false)} title={t('finance.newExpense')}>
-        <form onSubmit={(e) => {
+        <form noValidate onSubmit={(e) => {
           e.preventDefault();
+          if (!expForm.category.trim() || !expForm.vendorName.trim()) {
+            notify('error', 'Expense category and vendor name are required.');
+            return;
+          }
+          const expAmountError = validatePositiveAmount(expForm.amount, 'Expense amount');
+          if (expAmountError) {
+            notify('error', expAmountError);
+            return;
+          }
           const amtPaise = toPaise(expForm.amount);
-          if (amtPaise <= 0) return;
           const today = new Date().toISOString().slice(0, 10);
           const selectedShg = shgs.find((s) => s.id === expForm.shgId);
           const txId = uid('tx');
@@ -281,10 +344,18 @@ export const ExpensesReceiptsPage: React.FC = () => {
       </Modal>
 
       <Modal open={recModal} onClose={() => setRecModal(false)} title={t('finance.newReceipt')}>
-        <form onSubmit={(e) => {
+        <form noValidate onSubmit={(e) => {
           e.preventDefault();
+          if (!recForm.receivedFrom.trim()) {
+            notify('error', 'Received-from name is required.');
+            return;
+          }
+          const recAmountError = validatePositiveAmount(recForm.amount, 'Receipt amount');
+          if (recAmountError) {
+            notify('error', recAmountError);
+            return;
+          }
           const amtPaise = toPaise(recForm.amount);
-          if (amtPaise <= 0) return;
           const today = new Date().toISOString().slice(0, 10);
           const selectedShg = shgs.find((s) => s.id === recForm.shgId);
           const txId = uid('tx');
@@ -347,11 +418,55 @@ export const DividendsPage: React.FC = () => {
   const handleCompute = (e: React.FormEvent) => {
     e.preventDefault();
     const shgId = form.shgId || shgs[0]?.id;
-    const shgMembers = db.members.filter((m) => m.shgId === shgId);
-    if (!shgId || shgMembers.length === 0) return;
+    if (!shgId) {
+      notify('error', 'Select an SHG for the dividend distribution.');
+      return;
+    }
+    const surplusError = validatePositiveAmount(form.surplus, 'Surplus amount');
+    if (surplusError) {
+      notify('error', surplusError);
+      return;
+    }
+    const percent = parseNumericInput(form.percent);
+    if (percent === null || percent <= 0 || percent > 100) {
+      notify('error', 'Distribution percent must be greater than 0 and at most 100.');
+      return;
+    }
+    if (dividends.some((d) => d.shgId === shgId && d.financialYear === form.fy)) {
+      notify('error', `Dividend for this SHG in FY ${form.fy} has already been distributed. Repeat distribution is blocked.`);
+      return;
+    }
+    // Active members only; basis is each member's savings balance
+    // (opening + posted savings entries), falling back to an equal
+    // split when no member has a positive balance.
+    const shgMembers = db.members.filter((m) => m.shgId === shgId && m.status === 'active');
+    if (shgMembers.length === 0) {
+      notify('error', 'This SHG has no active members to receive a dividend.');
+      return;
+    }
+    const savingsBalancePaise = (memberId: string, openingPaise: number) =>
+      openingPaise +
+      db.savingsEntries
+        .filter((se) => se.memberId === memberId && se.status === 'posted')
+        .reduce((sum, se) => sum + (se.entryType === 'withdrawal' ? -se.amountPaise : se.amountPaise), 0);
+    const balances = shgMembers.map((m) => savingsBalancePaise(m.id, m.openingSavingsPaise));
     const totalSurplusPaise = toPaise(form.surplus);
-    const totalDistributedPaise = Math.round((totalSurplusPaise * Number(form.percent)) / 100);
-    const perMember = Math.round(totalDistributedPaise / shgMembers.length);
+    const totalDistributedPaise = Math.round((totalSurplusPaise * percent) / 100);
+    if (totalDistributedPaise <= 0) {
+      notify('error', 'Distributed amount works out to zero. Increase the surplus or percent.');
+      return;
+    }
+    // Retained reserve can never go negative (percent is capped at 100).
+    const retainedReservePaise = totalSurplusPaise - totalDistributedPaise;
+    if (retainedReservePaise < 0) {
+      notify('error', 'Distribution exceeds the surplus; retained reserve cannot be negative.');
+      return;
+    }
+    // Largest-remainder split: payouts sum EXACTLY to the distributed total.
+    const payoutAmounts = allocateByLargestRemainder(
+      totalDistributedPaise,
+      balances.map((b) => Math.max(0, b))
+    );
 
     const shgObj = shgs.find((s) => s.id === shgId);
     const today = new Date().toISOString().slice(0, 10);
@@ -359,9 +474,10 @@ export const DividendsPage: React.FC = () => {
     const div: DividendDistribution = {
       id: uid('div'), organizationId: currentOrg.id, clusterId: shgObj?.clusterId, shgId, financialYear: form.fy,
       distributionDate: today, totalSurplusPaise,
-      distributionPercent: Number(form.percent), totalDistributedPaise, memberCount: shgMembers.length,
+      distributionPercent: percent, totalDistributedPaise, memberCount: shgMembers.length,
       status: 'distributed',
-      payouts: shgMembers.map((m) => ({ memberId: m.id, memberName: m.fullNameEn, savingsPaise: m.openingSavingsPaise, dividendPaise: perMember })),
+      notes: `Savings-balance basis; retained reserve ${formatCurrency(retainedReservePaise, 'en')}`,
+      payouts: shgMembers.map((m, i) => ({ memberId: m.id, memberName: m.fullNameEn, savingsPaise: balances[i], dividendPaise: payoutAmounts[i] })),
     };
     mutateDb(
       (prev) => ({
@@ -385,7 +501,7 @@ export const DividendsPage: React.FC = () => {
       }),
       { action: 'DIVIDEND_DISTRIBUTED', resource: 'dividends', entityId: div.id, details: `Distributed ${formatCurrency(totalDistributedPaise, 'en')} across ${shgMembers.length} members & posted ledger` }
     );
-    notify('success', 'Dividend distribution computed and posted to ledger.');
+    notify('success', `Dividend of ${formatCurrency(totalDistributedPaise, language)} distributed to ${shgMembers.length} active members (payouts sum exactly to the total) and posted to ledger.`);
     setOpen(false);
   };
 
@@ -413,12 +529,20 @@ export const DividendsPage: React.FC = () => {
       </div>
 
       <Modal open={open} onClose={() => setOpen(false)} title={t('finance.newDividend')}>
-        <form onSubmit={handleCompute} className="space-y-3">
+        <form onSubmit={handleCompute} className="space-y-3" noValidate>
           <FormField label="SHG"><select className={inputCls} value={form.shgId || shgs[0]?.id || ''} onChange={(e) => setForm({ ...form, shgId: e.target.value })}>{shgs.map((s) => <option key={s.id} value={s.id}>{language === 'mr' ? s.nameMr : s.nameEn}</option>)}</select></FormField>
-          <div className="grid grid-cols-2 gap-3">
-            <FormField label="Surplus Amount (₹)"><input type="number" className={inputCls} value={form.surplus} onChange={(e) => setForm({ ...form, surplus: e.target.value })} /></FormField>
-            <FormField label="Distribute (%)"><input type="number" className={inputCls} value={form.percent} onChange={(e) => setForm({ ...form, percent: e.target.value })} /></FormField>
+          <div className="grid grid-cols-3 gap-3">
+            <FormField label="Financial Year">
+              <select className={inputCls} value={form.fy} onChange={(e) => setForm({ ...form, fy: e.target.value })}>
+                <option value="2026-27">2026-27</option>
+                <option value="2025-26">2025-26</option>
+                <option value="2027-28">2027-28</option>
+              </select>
+            </FormField>
+            <FormField label="Surplus Amount (₹)" required><input type="number" step="0.01" className={inputCls} value={form.surplus} onChange={(e) => setForm({ ...form, surplus: e.target.value })} /></FormField>
+            <FormField label="Distribute (%)" required><input type="number" step="0.01" className={inputCls} value={form.percent} onChange={(e) => setForm({ ...form, percent: e.target.value })} /></FormField>
           </div>
+          <p className="text-[11px] text-slate-500">Paid to active members in proportion to savings balance; payouts sum exactly to the distributed total. One distribution per SHG per financial year.</p>
           <div className="flex justify-end gap-2"><Button variant="outline" type="button" onClick={() => setOpen(false)}>{t('app.cancel')}</Button><Button type="submit">{t('app.save')}</Button></div>
         </form>
       </Modal>

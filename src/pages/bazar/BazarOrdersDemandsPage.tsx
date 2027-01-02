@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { ColumnDef } from '@tanstack/react-table';
 import { ArrowRightCircle, Check, ClipboardList, Download, FileText, Plus, Printer, X } from 'lucide-react';
+import { bazarPackLabel, isBazarOrgWideRole } from '../../domain/bazarEngine';
 import type { BazarDemandForm, BazarDemandLineItem, BazarOrder } from '../../domain/bazarTypes';
 import { formatCurrency, formatDate, uid } from '../../domain/money';
 import { useApp } from '../../services/appContext';
@@ -38,7 +39,7 @@ function buildInitialDemandRows(count = 13): BazarDemandLineItem[] {
 
 export const BazarOrdersDemandsPage: React.FC = () => {
   const { t } = useTranslation();
-  const { db, currentOrg, currentUser, currentMembership, can, mutateDb, notify } = useApp();
+  const { db, currentOrg, currentUser, currentMembership, session, can, mutateDb, notify } = useApp();
 
   const orgId = currentOrg?.id || '';
   const bazar = db.bazar;
@@ -70,7 +71,11 @@ export const BazarOrdersDemandsPage: React.FC = () => {
     can('bazar_storefront', 'view').allowed ||
     can('bazar_demands', 'view').allowed ||
     can('bazar_seller', 'view').allowed;
-  const isAdminOrMgr = can('bazar_admin', 'view').allowed || can('bazar_sales', 'view').allowed;
+  const roleCodes = session.activeRoleCode ? [session.activeRoleCode] : currentMembership?.roleCodes || [];
+  const isAdminOrMgr = isBazarOrgWideRole(roleCodes);
+  const isShgScoped = roleCodes.some((r) => ['bazar_shg_rep', 'shg_admin', 'secretary', 'accountant'].includes(r));
+  const isClusterScoped = roleCodes.some((r) => ['cluster_admin', 'bazar_cluster_rep'].includes(r));
+  const canExport = can('bazar_demands', 'export').allowed || can('bazar_reports', 'export').allowed;
   const canApproveSellerOrders = can('bazar_seller', 'approve').allowed || can('bazar_admin', 'approve').allowed;
   const canApproveDemands = can('bazar_demands', 'approve').allowed || can('bazar_admin', 'approve').allowed;
   const canCreateOrders = can('bazar_storefront', 'create').allowed || can('bazar_admin', 'approve').allowed;
@@ -78,11 +83,23 @@ export const BazarOrdersDemandsPage: React.FC = () => {
   const actor = {
     userId: currentUser?.id || 'system',
     userName: currentUser?.name || 'System',
-    roleCode: currentMembership?.roleCodes[0] || 'bazar_buyer',
+    roleCode: roleCodes[0] || 'bazar_buyer',
+    roleCodes,
   };
+  const canManageOrder = (o: BazarOrder) =>
+    isAdminOrMgr ||
+    (linkedMemberId !== undefined && o.sellerMemberId === linkedMemberId) ||
+    (isShgScoped && assignedShgs.includes(o.sellerShgId)) ||
+    (isClusterScoped && assignedClusters.includes(o.sellerClusterId));
+  const canCancelOrder = (o: BazarOrder) =>
+    canManageOrder(o) ||
+    o.createdByUserId === currentUser?.id ||
+    (linkedMemberId !== undefined && o.buyerMemberId === linkedMemberId) ||
+    (isShgScoped && assignedShgs.includes(o.buyerShgId || '')) ||
+    (isClusterScoped && assignedClusters.includes(o.buyerClusterId || ''));
 
-  const clusters = db.clusters.filter((c) => c.organizationId === orgId);
-  const shgs = db.shgs.filter((s) => s.organizationId === orgId && (!demandClusterId || s.clusterId === demandClusterId));
+  const clusters = db.clusters.filter((c) => c.organizationId === orgId && (isAdminOrMgr || assignedClusters.length === 0 || assignedClusters.includes(c.id)));
+  const shgs = db.shgs.filter((s) => s.organizationId === orgId && (!demandClusterId || s.clusterId === demandClusterId) && (isAdminOrMgr || assignedShgs.length === 0 || assignedShgs.includes(s.id)));
   const members = db.members.filter((m) => m.organizationId === orgId && (!demandShgId || m.shgId === demandShgId));
   const orgProducts = (bazar?.products || []).filter((p) => p.organizationId === orgId && p.approvalStatus === 'approved' && p.active);
 
@@ -91,32 +108,25 @@ export const BazarOrdersDemandsPage: React.FC = () => {
       if (o.buyerOrganizationId !== orgId) return false;
       if (statusFilter && o.orderStatus !== statusFilter) return false;
       if (isAdminOrMgr) return true;
-      if (linkedMemberId) {
-        return (
-          o.buyerMemberId === linkedMemberId ||
-          o.sellerMemberId === linkedMemberId ||
-          (assignedShgs.length > 0 && (assignedShgs.includes(o.buyerShgId || '') || assignedShgs.includes(o.sellerShgId)))
-        );
-      }
-      if (assignedShgs.length > 0) {
-        return assignedShgs.includes(o.buyerShgId || '') || assignedShgs.includes(o.sellerShgId);
-      }
-      if (assignedClusters.length > 0) {
-        return assignedClusters.includes(o.buyerClusterId || '') || assignedClusters.includes(o.sellerClusterId);
-      }
-      return true;
+      if (linkedMemberId && (o.buyerMemberId === linkedMemberId || o.sellerMemberId === linkedMemberId)) return true;
+      if (o.createdByUserId === currentUser?.id) return true;
+      if (isShgScoped && assignedShgs.length > 0 && (assignedShgs.includes(o.buyerShgId || '') || assignedShgs.includes(o.sellerShgId))) return true;
+      if (isClusterScoped && assignedClusters.length > 0 && (assignedClusters.includes(o.buyerClusterId || '') || assignedClusters.includes(o.sellerClusterId))) return true;
+      return false;
     });
-  }, [bazar, orgId, statusFilter, assignedClusters, assignedShgs, linkedMemberId, isAdminOrMgr]);
+  }, [bazar, orgId, statusFilter, assignedClusters, assignedShgs, linkedMemberId, isAdminOrMgr, isShgScoped, isClusterScoped, currentUser]);
 
   const visibleDemands = useMemo(
     () =>
       (bazar?.demands || []).filter(
         (d) =>
           d.organizationId === orgId &&
-          (assignedShgs.length === 0 || assignedShgs.includes(d.shgId)) &&
-          (assignedClusters.length === 0 || assignedClusters.includes(d.clusterId))
+          (isAdminOrMgr ||
+            (linkedMemberId !== undefined && d.memberId === linkedMemberId) ||
+            (isShgScoped && assignedShgs.includes(d.shgId)) ||
+            (isClusterScoped && assignedClusters.includes(d.clusterId)))
       ),
-    [bazar, orgId, assignedShgs, assignedClusters]
+    [bazar, orgId, assignedShgs, assignedClusters, isAdminOrMgr, isShgScoped, isClusterScoped, linkedMemberId]
   );
 
   if (!canView) {
@@ -127,7 +137,8 @@ export const BazarOrdersDemandsPage: React.FC = () => {
     setSelectedOrder(o);
     const map: Record<string, number> = {};
     o.items.forEach((it) => {
-      map[it.id] = it.fulfilledQty > 0 ? it.fulfilledQty : it.quantity;
+      map[it.id] =
+        o.orderStatus === 'order_submitted' || o.orderStatus === 'seller_review' ? it.quantity : it.fulfilledQty;
     });
     setPartialMap(map);
   };
@@ -137,16 +148,10 @@ export const BazarOrdersDemandsPage: React.FC = () => {
     nextStatus: BazarOrder['orderStatus'],
     opts?: { rejectionReason?: string; fulfilledQtyByItemId?: Record<string, number> }
   ) => {
-    let ok = false;
-    let msg = '';
-    mutateDb((prev) => {
-      const res = transitionBazarOrderStatus(prev, orderId, nextStatus, actor, opts);
-      ok = res.ok;
-      msg = res.message;
-      return res.ok ? res.db : prev;
-    });
-    notify(ok ? 'success' : 'error', msg);
-    if (ok) setSelectedOrder(null);
+    const res = transitionBazarOrderStatus(db, orderId, nextStatus, actor, opts);
+    if (res.ok) mutateDb(() => res.db);
+    notify(res.ok ? 'success' : 'error', res.message);
+    if (res.ok) setSelectedOrder(null);
   };
 
   const openNewDemandModal = () => {
@@ -184,11 +189,8 @@ export const BazarOrdersDemandsPage: React.FC = () => {
   };
 
   const saveDemand = (submitImmediately: boolean) => {
-    let ok = false;
-    let msg = '';
-    mutateDb((prev) => {
-      const res = createOrUpdateDemandForm(
-        prev,
+    const res = createOrUpdateDemandForm(
+        db,
         {
           id: editingDemand?.id,
           organizationId: orgId,
@@ -206,12 +208,9 @@ export const BazarOrdersDemandsPage: React.FC = () => {
         },
         actor
       );
-      ok = res.ok;
-      msg = res.message;
-      return res.ok ? res.db : prev;
-    });
-    notify(ok ? 'success' : 'error', msg);
-    if (ok) setDemandModalOpen(false);
+    if (res.ok) mutateDb(() => res.db);
+    notify(res.ok ? 'success' : 'error', res.message);
+    if (res.ok) setDemandModalOpen(false);
   };
 
   const orderCols: ColumnDef<BazarOrder, unknown>[] = [
@@ -267,10 +266,10 @@ export const BazarOrdersDemandsPage: React.FC = () => {
         return (
           <div className="flex flex-wrap gap-1">
             <Button size="sm" variant="outline" onClick={() => openOrderDetail(o)}>Manage</Button>
-            {(o.orderStatus === 'order_submitted' || o.orderStatus === 'seller_review') && canApproveSellerOrders && (
+            {(o.orderStatus === 'order_submitted' || o.orderStatus === 'seller_review') && canApproveSellerOrders && canManageOrder(o) && (
               <Button size="sm" variant="success" onClick={() => runOrderTransition(o.id, 'accepted')}><Check className="w-3 h-3" /> Accept</Button>
             )}
-            {o.orderStatus === 'accepted' && (
+            {o.orderStatus === 'accepted' && canManageOrder(o) && (
               <Button size="sm" onClick={() => runOrderTransition(o.id, 'confirmed')}>Confirm & Invoice</Button>
             )}
           </div>
@@ -341,11 +340,7 @@ export const BazarOrdersDemandsPage: React.FC = () => {
                   size="sm"
                   variant="success"
                   onClick={() =>
-                    mutateDb((prev) => {
-                      const res = transitionDemandFormStatus(prev, d.id, 'approved', actor);
-                      notify(res.ok ? 'success' : 'error', res.message);
-                      return res.ok ? res.db : prev;
-                    })
+{ const res = transitionDemandFormStatus(db, d.id, 'approved', actor); if (res.ok) mutateDb(() => res.db); notify(res.ok ? 'success' : 'error', res.message); }
                   }
                 >
                   Approve
@@ -354,11 +349,7 @@ export const BazarOrdersDemandsPage: React.FC = () => {
                   size="sm"
                   variant="danger"
                   onClick={() =>
-                    mutateDb((prev) => {
-                      const res = transitionDemandFormStatus(prev, d.id, 'rejected', actor, 'Out of cycle');
-                      notify(res.ok ? 'success' : 'error', res.message);
-                      return res.ok ? res.db : prev;
-                    })
+{ const res = transitionDemandFormStatus(db, d.id, 'rejected', actor, 'Out of cycle'); if (res.ok) mutateDb(() => res.db); notify(res.ok ? 'success' : 'error', res.message); }
                   }
                 >
                   Reject
@@ -369,11 +360,7 @@ export const BazarOrdersDemandsPage: React.FC = () => {
               <Button
                 size="sm"
                 onClick={() =>
-                  mutateDb((prev) => {
-                    const res = convertApprovedDemandToOrders(prev, d.id, actor);
-                    notify(res.ok ? 'success' : 'error', res.message);
-                    return res.ok ? res.db : prev;
-                  })
+{ const res = convertApprovedDemandToOrders(db, d.id, actor); if (res.ok) mutateDb(() => res.db); notify(res.ok ? 'success' : 'error', res.message); }
                 }
               >
                 <ArrowRightCircle className="w-3 h-3" /> Convert to Order
@@ -386,6 +373,10 @@ export const BazarOrdersDemandsPage: React.FC = () => {
   ];
 
   const exportDemandRows = (d: BazarDemandForm, asExcel: boolean) => {
+    if (!canExport) {
+      notify('error', 'Your role does not have export permission.');
+      return;
+    }
     const headers = ['Sr. No.', 'Category', 'Item Name', 'Weight', 'Quantity'];
     const rows = d.items.map((r) => [r.serialNumber, r.category, r.itemName, r.weight, r.quantity]);
     if (asExcel) exportToExcel(`Demand-${d.serialNumber}.xls`, `Goods Demand ${d.serialNumber} (NOT FOR ACCOUNTING)`, headers, rows);
@@ -474,7 +465,7 @@ export const BazarOrdersDemandsPage: React.FC = () => {
                   {selectedOrder.items.map((it) => (
                     <tr key={it.id}>
                       <td className="px-3 py-2 font-medium">{it.itemCode} — {it.itemName}</td>
-                      <td className="px-3 py-2">{it.quantity} {it.unit}</td>
+                      <td className="px-3 py-2">{it.quantity} × {bazarPackLabel(it.weight, it.unit)}</td>
                       <td className="px-3 py-2">
                         <input
                           type="number"
@@ -485,7 +476,7 @@ export const BazarOrdersDemandsPage: React.FC = () => {
                           onChange={(e) => setPartialMap((prev) => ({ ...prev, [it.id]: Math.min(it.quantity, Math.max(0, Number(e.target.value))) }))}
                         />
                       </td>
-                      <td className="px-3 py-2 text-right">{formatCurrency(it.unitPricePaise)}</td>
+                      <td className="px-3 py-2 text-right">{formatCurrency(it.unitPricePaise)} / {bazarPackLabel(it.weight, it.unit)}</td>
                       <td className="px-3 py-2 text-right font-semibold">{formatCurrency(it.totalPaise)}</td>
                     </tr>
                   ))}
@@ -494,22 +485,22 @@ export const BazarOrdersDemandsPage: React.FC = () => {
             </div>
 
             <div className="flex flex-wrap gap-2 pt-2 border-t border-surface-border">
-              {(selectedOrder.orderStatus === 'order_submitted' || selectedOrder.orderStatus === 'seller_review') && (
+              {(selectedOrder.orderStatus === 'order_submitted' || selectedOrder.orderStatus === 'seller_review') && canManageOrder(selectedOrder) && (
                 <>
                   <Button size="sm" variant="success" onClick={() => runOrderTransition(selectedOrder.id, 'accepted', { fulfilledQtyByItemId: partialMap })}><Check className="w-4 h-4" /> Accept Full / Approved Qty</Button>
                   <Button size="sm" variant="outline" onClick={() => runOrderTransition(selectedOrder.id, 'partially_fulfilled', { fulfilledQtyByItemId: partialMap })}>Partial Fulfil</Button>
                   <Button size="sm" variant="danger" onClick={() => runOrderTransition(selectedOrder.id, 'rejected', { rejectionReason: 'Insufficient inventory' })}><X className="w-4 h-4" /> Reject Order</Button>
                 </>
               )}
-              {(selectedOrder.orderStatus === 'accepted' || selectedOrder.orderStatus === 'partially_fulfilled') && (
+              {(selectedOrder.orderStatus === 'accepted' || selectedOrder.orderStatus === 'partially_fulfilled') && canManageOrder(selectedOrder) && (
                 <Button size="sm" onClick={() => runOrderTransition(selectedOrder.id, 'confirmed')}>Confirm Order & Generate Sales Invoice</Button>
               )}
-              {selectedOrder.orderStatus === 'confirmed' && <Button size="sm" onClick={() => runOrderTransition(selectedOrder.id, 'processing')}>Move to Processing</Button>}
-              {selectedOrder.orderStatus === 'processing' && <Button size="sm" onClick={() => runOrderTransition(selectedOrder.id, 'ready_for_delivery')}>Mark Ready for Delivery</Button>}
-              {selectedOrder.orderStatus === 'ready_for_delivery' && <Button size="sm" onClick={() => runOrderTransition(selectedOrder.id, 'dispatched')}>Mark Dispatched</Button>}
-              {selectedOrder.orderStatus === 'dispatched' && <Button size="sm" variant="success" onClick={() => runOrderTransition(selectedOrder.id, 'delivered')}>Mark Delivered</Button>}
-              {selectedOrder.orderStatus === 'delivered' && <Button size="sm" variant="success" onClick={() => runOrderTransition(selectedOrder.id, 'completed')}>Mark Completed</Button>}
-              {selectedOrder.orderStatus !== 'completed' && selectedOrder.orderStatus !== 'cancelled' && selectedOrder.orderStatus !== 'rejected' && (
+              {selectedOrder.orderStatus === 'confirmed' && canManageOrder(selectedOrder) && <Button size="sm" onClick={() => runOrderTransition(selectedOrder.id, 'processing')}>Move to Processing</Button>}
+              {selectedOrder.orderStatus === 'processing' && canManageOrder(selectedOrder) && <Button size="sm" onClick={() => runOrderTransition(selectedOrder.id, 'ready_for_delivery')}>Mark Ready for Delivery</Button>}
+              {selectedOrder.orderStatus === 'ready_for_delivery' && canManageOrder(selectedOrder) && <Button size="sm" onClick={() => runOrderTransition(selectedOrder.id, 'dispatched')}>Mark Dispatched</Button>}
+              {selectedOrder.orderStatus === 'dispatched' && canManageOrder(selectedOrder) && <Button size="sm" variant="success" onClick={() => runOrderTransition(selectedOrder.id, 'delivered')}>Mark Delivered</Button>}
+              {selectedOrder.orderStatus === 'delivered' && canManageOrder(selectedOrder) && <Button size="sm" variant="success" onClick={() => runOrderTransition(selectedOrder.id, 'completed')}>Mark Completed</Button>}
+              {selectedOrder.orderStatus !== 'completed' && selectedOrder.orderStatus !== 'cancelled' && selectedOrder.orderStatus !== 'rejected' && !selectedOrder.salesInvoiceId && canCancelOrder(selectedOrder) && (
                 <Button size="sm" variant="outline" onClick={() => runOrderTransition(selectedOrder.id, 'cancelled')}>Cancel Order</Button>
               )}
             </div>

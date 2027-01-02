@@ -32,7 +32,21 @@ Open `http://localhost:5173` in your browser.
 | Treasurer (Checker) | `treasurer@sahyadribachat.demo` | Reviews & approves maker-checker items |
 | Secretary | `secretary@sahyadribachat.demo` | SHG/member onboarding & profile approvals |
 | Auditor (Read-Only) | `auditor@sahyadribachat.demo` | Statements, ledger, reports & audit logs |
-| Member Self-Service | `member@sahyadribachat.demo` | Pooja Bhosale (`MBR-SAH-1`) — own data only |
+| Organization Admin (Org C) | `admin@konkanshg.demo` | Konkan Sahyadri Mahila Bachat Sangh, Ratnagiri |
+| Member Self-Service | `member@sahyadribachat.demo` | Pooja Bhosale (`M-101-01`) — own data only |
+
+### Bachat Gat Bazar Demo Accounts (Password: `demo123`, route `/bazar/login`)
+
+| Role | Email | Scope / Tenant |
+| --- | --- | --- |
+| Bazar Administrator | `bazar@sahyadribachat.demo` | Full Bazar admin & approvals (Sahyadri) |
+| Bazar Manager / Checker | `bazar.checker@sahyadribachat.demo` | Approves/rejects purchase bills created by Purchase Department |
+| Purchase Department (Maker) | `purchase@sahyadribachat.demo` | Creates purchase bills, suppliers & creditor ledger |
+| Inventory Manager | `inventory@sahyadribachat.demo` | Stock registers, adjustments & transfers |
+| Registered Member Seller | `shg@sahyadribachat.demo` | Sunita Jadhav — Pragati Spices & Masala seller (`bsel_2`) |
+| SHG Representative | `accountant@sahyadribachat.demo` | Pragati SHG bulk orders & demands |
+| Cluster Representative | `cluster@sahyadribachat.demo` | Haveli Cluster bulk orders |
+| Registered Member Buyer | `member@sahyadribachat.demo` | Pooja Bhosale (`M-101-01`) — storefront & cart |
 
 ## Sample Public Tracking References
 

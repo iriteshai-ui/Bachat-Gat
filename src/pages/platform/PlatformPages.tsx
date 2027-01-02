@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import { useApp } from '../../services/appContext';
 import {
+  AccessRestricted,
   Badge,
   Button,
   Card,
@@ -26,7 +27,10 @@ import { formatCurrency, formatDate, uid } from '../../domain/money';
 import type { SubscriptionPlanId } from '../../domain/types';
 
 export const PlatformDashboard: React.FC = () => {
-  const { db, language } = useApp();
+  const { db, language, isPlatformAdmin } = useApp();
+  if (!isPlatformAdmin) {
+    return <AccessRestricted reason="Platform administration is restricted to Platform Admin users." />;
+  }
   const activeOrgs = db.organizations.filter((o) => o.status === 'active').length;
   const pendingApps = db.organizationApplications.filter(
     (a) => a.status === 'submitted' || a.status === 'under_review'
@@ -95,16 +99,23 @@ export const PlatformDashboard: React.FC = () => {
               <p className="text-sky-700 mt-1">Tenant Financial Isolation Enforced</p>
             </div>
           </div>
+          {/* Platform-scope activity only: action/resource/status, never tenant
+              financial details or amounts from audit log free text. */}
           <div className="space-y-2 max-h-48 overflow-y-auto">
-            {db.auditLogs.slice(0, 6).map((log) => (
-              <div key={log.id} className="text-xs p-2.5 rounded-lg bg-surface-muted border border-surface-border">
-                <div className="flex justify-between gap-2">
-                  <span className="font-semibold text-navy-900">{log.action}</span>
-                  <span className="text-[10px] text-slate-400">{formatDate(log.timestamp, language)}</span>
+            {db.auditLogs
+              .filter((log) => log.organizationId === null)
+              .slice(0, 6)
+              .map((log) => (
+                <div key={log.id} className="text-xs p-2.5 rounded-lg bg-surface-muted border border-surface-border">
+                  <div className="flex justify-between gap-2">
+                    <span className="font-semibold text-navy-900">{log.action}</span>
+                    <span className="text-[10px] text-slate-400">{formatDate(log.timestamp, language)}</span>
+                  </div>
+                  <p className="text-slate-600 mt-0.5">
+                    {log.resource} • {log.actorRole} • {log.severity}
+                  </p>
                 </div>
-                <p className="text-slate-600 mt-0.5">{log.details}</p>
-              </div>
-            ))}
+              ))}
           </div>
         </Card>
       </div>
@@ -113,9 +124,10 @@ export const PlatformDashboard: React.FC = () => {
 };
 
 export const PlatformOrgsPage: React.FC = () => {
-  const { db, mutateDb, notify, language, currentUser, switchOrganization } = useApp();
+  const { db, mutateDb, notify, language, currentUser, isPlatformAdmin } = useApp();
 
   const approveApplication = (appId: string) => {
+    if (!isPlatformAdmin) return;
     const app = db.organizationApplications.find((a) => a.id === appId);
     if (!app) return;
     const newOrgId = uid('org');
@@ -203,6 +215,7 @@ export const PlatformOrgsPage: React.FC = () => {
   };
 
   const rejectApplication = (appId: string) => {
+    if (!isPlatformAdmin) return;
     const app = db.organizationApplications.find((a) => a.id === appId);
     if (!app) return;
     mutateDb(
@@ -226,6 +239,7 @@ export const PlatformOrgsPage: React.FC = () => {
   };
 
   const toggleOrgStatus = (orgId: string) => {
+    if (!isPlatformAdmin) return;
     const org = db.organizations.find((o) => o.id === orgId);
     if (!org) return;
     const nextStatus = org.status === 'active' ? 'suspended' : 'active';
@@ -249,6 +263,7 @@ export const PlatformOrgsPage: React.FC = () => {
   };
 
   const changePlan = (orgId: string, planId: SubscriptionPlanId) => {
+    if (!isPlatformAdmin) return;
     mutateDb(
       (prev) => ({
         ...prev,
@@ -258,6 +273,10 @@ export const PlatformOrgsPage: React.FC = () => {
     );
     notify('success', `Subscription plan updated to ${planId.toUpperCase()}.`);
   };
+
+  if (!isPlatformAdmin) {
+    return <AccessRestricted reason="Platform administration is restricted to Platform Admin users." />;
+  }
 
   return (
     <div className="space-y-5">
@@ -306,6 +325,7 @@ export const PlatformOrgsPage: React.FC = () => {
                 <th className="px-3 py-2.5">Code / Name</th>
                 <th className="px-3 py-2.5">District</th>
                 <th className="px-3 py-2.5">Subscription Plan</th>
+                <th className="px-3 py-2.5">Clusters / SHGs / Members</th>
                 <th className="px-3 py-2.5">Status</th>
                 <th className="px-3 py-2.5 text-right">Actions</th>
               </tr>
@@ -329,11 +349,13 @@ export const PlatformOrgsPage: React.FC = () => {
                       ))}
                     </select>
                   </td>
+                  <td className="px-3 py-3 tabular-nums">
+                    {db.clusters.filter((c) => c.organizationId === org.id).length} /{' '}
+                    {db.shgs.filter((shg) => shg.organizationId === org.id).length} /{' '}
+                    {db.members.filter((m) => m.organizationId === org.id).length}
+                  </td>
                   <td className="px-3 py-3"><StatusBadge status={org.status} /></td>
                   <td className="px-3 py-3 text-right space-x-2">
-                    <Button size="sm" variant="outline" onClick={() => switchOrganization(org.id)}>
-                      Support View
-                    </Button>
                     <Button
                       size="sm"
                       variant={org.status === 'active' ? 'danger' : 'success'}
@@ -353,7 +375,10 @@ export const PlatformOrgsPage: React.FC = () => {
 };
 
 export const PlatformPlansPage: React.FC = () => {
-  const { db, language } = useApp();
+  const { db, language, isPlatformAdmin } = useApp();
+  if (!isPlatformAdmin) {
+    return <AccessRestricted reason="Platform administration is restricted to Platform Admin users." />;
+  }
   return (
     <div className="space-y-5">
       <PageHeader
@@ -396,9 +421,13 @@ export const PlatformPlansPage: React.FC = () => {
 };
 
 export const PlatformSettingsPage: React.FC = () => {
-  const { db, mutateDb, notify } = useApp();
+  const { db, mutateDb, notify, isPlatformAdmin } = useApp();
   const [form, setForm] = useState(db.platformSettings);
   const { t } = useTranslation();
+
+  if (!isPlatformAdmin) {
+    return <AccessRestricted reason="Platform administration is restricted to Platform Admin users." />;
+  }
 
   return (
     <div className="space-y-5 max-w-3xl">
@@ -445,6 +474,7 @@ export const PlatformSettingsPage: React.FC = () => {
         <div className="mt-5">
           <Button
             onClick={() => {
+              if (!isPlatformAdmin) return;
               mutateDb((prev) => ({ ...prev, platformSettings: form }), {
                 action: 'PLATFORM_SETTINGS_UPDATED',
                 resource: 'platform_settings',

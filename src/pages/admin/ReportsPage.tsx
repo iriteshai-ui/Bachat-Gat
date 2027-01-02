@@ -30,7 +30,7 @@ import {
 } from '../../domain/accounting';
 import { FY_MONTHS, formatCurrency, formatDate, uid } from '../../domain/money';
 import { canAccessScopeRecord } from '../../domain/rbac';
-import { exportToCsv, exportToExcel } from '../../services/exportUtils';
+import { exportToCsv as rawExportToCsv, exportToExcel as rawExportToExcel } from '../../services/exportUtils';
 import type { CustomReportTemplate } from '../../domain/types';
 
 type PeriodMode = 'financial_year' | 'monthly' | 'yearly' | 'periodical';
@@ -68,6 +68,14 @@ export const ReportsPage: React.FC<{ defaultTab?: string; defaultReport?: Report
   const { db, currentOrg, currentMembership, can, mutateDb, notify, language, currentUser } = useApp();
   const { t } = useTranslation();
   const viewPerm = can('reports', 'view');
+  const exportToCsv: typeof rawExportToCsv = (...args) => {
+    if (!can('reports', 'export').allowed) { notify('error', 'Your role does not have export permission for reports.'); return; }
+    rawExportToCsv(...args);
+  };
+  const exportToExcel: typeof rawExportToExcel = (...args) => {
+    if (!can('reports', 'export').allowed) { notify('error', 'Your role does not have export permission for reports.'); return; }
+    rawExportToExcel(...args);
+  };
 
   const [tab, setTab] = useState(defaultTab);
   const [selectedReport, setSelectedReport] = useState<ReportCode>(defaultReport);
@@ -843,6 +851,8 @@ export const ReportsPage: React.FC<{ defaultTab?: string; defaultReport?: Report
           toDate={effectiveRange.toDate}
           language={language}
           bilingual={bilingual}
+          canExport={can('reports', 'export').allowed}
+          onExportDenied={() => notify('error', 'Your role does not have export permission for reports.')}
         />
       )}
 

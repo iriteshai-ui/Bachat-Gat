@@ -82,10 +82,9 @@ export function computeBazarStockFormat1General(params: {
       mv.movementType === 'sale_return' ||
       mv.movementType === 'adjustment_in' ||
       mv.movementType === 'transfer_in';
+    // No clamping: negative closing stock must stay visible (oversell signal).
     const nextQty =
-      mv.movementType === 'opening'
-        ? prevQty
-        : Math.max(0, isInbound ? prevQty + mv.quantity : prevQty - mv.quantity);
+      mv.movementType === 'opening' ? prevQty : isInbound ? prevQty + mv.quantity : prevQty - mv.quantity;
     runningByProd.set(prod.id, nextQty);
 
     if (fromDate && mv.date < fromDate) continue;
@@ -93,7 +92,7 @@ export function computeBazarStockFormat1General(params: {
 
     const pRate = prod.purchaseRatePaise;
     const sRate = prod.retailRatePaise;
-    const isPurch = mv.movementType === 'purchase' || mv.movementType === 'opening' || mv.movementType === 'adjustment_in' || mv.movementType === 'transfer_in';
+    const isPurch = mv.movementType === 'purchase' || mv.movementType === 'adjustment_in' || mv.movementType === 'transfer_in';
     const isPurchRet = mv.movementType === 'purchase_return';
     const isSale = mv.movementType === 'sale' || mv.movementType === 'adjustment_out' || mv.movementType === 'transfer_out';
     const isSaleRet = mv.movementType === 'sale_return';
@@ -174,7 +173,7 @@ export function computeBazarStockFormat2GroupWise(params: {
 
   const rows: BazarGroupStockRow[] = products.map((p) => {
     const moves = bazar.stockMovements.filter(
-      (m) => m.organizationId === organizationId && m.productId === p.id && m.approvalStatus === 'approved'
+      (m) => m.organizationId === organizationId && m.productId === p.id && m.sellerId === p.sellerId && m.approvalStatus === 'approved'
     );
     let open = p.openingStockQty;
     let purch = 0;
@@ -187,11 +186,11 @@ export function computeBazarStockFormat2GroupWise(params: {
       const before = Boolean(fromDate && mv.date < fromDate);
       const isIn = ['opening', 'purchase', 'sale_return', 'adjustment_in', 'transfer_in'].includes(mv.movementType);
       if (mv.movementType === 'opening') {
-        open += mv.quantity;
+        // Documents openingStockQty; do not add it a second time.
         continue;
       }
       if (before) {
-        open = Math.max(0, isIn ? open + mv.quantity : open - mv.quantity);
+        open = isIn ? open + mv.quantity : open - mv.quantity;
         continue;
       }
       if (mv.date > latestDate) latestDate = mv.date;
@@ -208,7 +207,7 @@ export function computeBazarStockFormat2GroupWise(params: {
       }
     }
 
-    const closingQty = Math.max(0, open + purch - sale - scrap);
+    const closingQty = open + purch - sale - scrap;
     return {
       itemGroup: p.groupCode,
       date: latestDate,
@@ -272,7 +271,7 @@ export function computeBazarStockFormat3Itemwise(params: {
   if (!prod) return { product: null, rows: [], closingQty: 0, closingAmountPaise: 0 };
 
   const moves = bazar.stockMovements
-    .filter((m) => m.organizationId === organizationId && m.productId === prod.id && m.approvalStatus === 'approved')
+    .filter((m) => m.organizationId === organizationId && m.productId === prod.id && m.sellerId === prod.sellerId && m.approvalStatus === 'approved')
     .sort((a, b) => a.date.localeCompare(b.date) || a.createdAt.localeCompare(b.createdAt));
 
   let running = prod.openingStockQty;
@@ -282,7 +281,7 @@ export function computeBazarStockFormat3Itemwise(params: {
     if (toDate && mv.date > toDate) continue;
     const isIn = ['opening', 'purchase', 'sale_return', 'adjustment_in', 'transfer_in'].includes(mv.movementType);
     const prev = running;
-    running = mv.movementType === 'opening' ? running : Math.max(0, isIn ? running + mv.quantity : running - mv.quantity);
+    running = mv.movementType === 'opening' ? running : isIn ? running + mv.quantity : running - mv.quantity;
     if (fromDate && mv.date < fromDate) continue;
 
     const isP = mv.movementType === 'purchase' || mv.movementType === 'adjustment_in' || mv.movementType === 'transfer_in';
@@ -461,6 +460,14 @@ export function computeBazarSaleFormats1To7(params: {
   const approvedReturns = bazar.salesReturns.filter(
     (sr) => sr.organizationId === organizationId && sr.approvalStatus === 'approved'
   );
+  const returnPaiseFor = (invoiceId: string) =>
+    approvedReturns.filter((r) => r.salesInvoiceId === invoiceId).reduce((sum, r) => sum + r.refundAmountPaise, 0);
+  const refundPaidFor = (invoiceId: string) =>
+    bazar.payments
+      .filter((pay) => pay.organizationId === organizationId && pay.direction === 'customer_refund' && pay.salesInvoiceId === invoiceId)
+      .reduce((sum, pay) => sum + pay.amountPaise, 0);
+  const dueFor = (inv: (typeof invoices)[number]) =>
+    Math.max(0, inv.grossAmountPaise - returnPaiseFor(inv.id) - inv.paidAmountPaise + refundPaidFor(inv.id));
 
   // Format 1: Goods SALE Register (line-by-line across invoices)
   const format1Rows: BazarSaleFormat1Row[] = [];
@@ -468,7 +475,8 @@ export function computeBazarSaleFormats1To7(params: {
     const buyerShg = inv.buyerShgId ? shgMap.get(inv.buyerShgId) : shgMap.get(inv.sellerShgId);
     const buyerClu = inv.buyerClusterId ? clusterMap.get(inv.buyerClusterId) : clusterMap.get(inv.sellerClusterId);
     const buyerMbr = inv.buyerMemberId ? memberMap.get(inv.buyerMemberId) : memberMap.get(inv.sellerMemberId);
-    const paidRatio = inv.grossAmountPaise > 0 ? Math.min(1, inv.paidAmountPaise / inv.grossAmountPaise) : 0;
+    const collectiblePaise = Math.max(0, inv.grossAmountPaise - returnPaiseFor(inv.id));
+    const paidRatio = collectiblePaise > 0 ? Math.min(1, Math.max(0, inv.paidAmountPaise - refundPaidFor(inv.id)) / collectiblePaise) : 0;
 
     for (const it of inv.items) {
       const prod = prodMap.get(it.productId);
@@ -528,7 +536,8 @@ export function computeBazarSaleFormats1To7(params: {
         });
         return {
           invoiceId: targetInv.id,
-          gstin: bShg?.bankAccountNumber ? `27SHG${bShg.code.replace(/[^A-Z0-9]/gi, '')}Z1` : 'UNREGISTERED',
+          // Never fabricate a GSTIN (and never derive one from a bank account number).
+          gstin: 'UNREGISTERED',
           billNo: targetInv.invoiceNumber,
           date: targetInv.invoiceDate,
           paymentMode: targetInv.paymentMode.toUpperCase(),
@@ -554,7 +563,7 @@ export function computeBazarSaleFormats1To7(params: {
   const format3Rows: BazarSaleFormat3ShgRow[] = f3Invoices.map((inv, idx) => {
     const mbr = inv.buyerMemberId ? memberMap.get(inv.buyerMemberId) : memberMap.get(inv.sellerMemberId);
     const debitPaise = inv.paidAmountPaise;
-    const creditPaise = Math.max(0, inv.grossAmountPaise - inv.paidAmountPaise);
+    const creditPaise = dueFor(inv);
     return {
       srNo: idx + 1,
       date: inv.invoiceDate,
@@ -585,7 +594,7 @@ export function computeBazarSaleFormats1To7(params: {
       memberCode: bMbr?.memberCode || '-',
       customerName: inv.buyerName,
       debitPaise: inv.paidAmountPaise,
-      creditPaise: Math.max(0, inv.grossAmountPaise - inv.paidAmountPaise),
+      creditPaise: dueFor(inv),
       shgDevelopFundPaise: mulPercentPaise(inv.netAmountPaise, devFundPct),
       payMode: inv.paymentMode.toUpperCase(),
     };
@@ -597,7 +606,7 @@ export function computeBazarSaleFormats1To7(params: {
   const format5Rows: BazarSaleFormat5ClusterRow[] = cluShgs.map((shg, idx) => {
     const shgInvs = invoices.filter((i) => i.sellerShgId === shg.id || i.buyerShgId === shg.id);
     const debitPaise = shgInvs.reduce((s, i) => s + i.paidAmountPaise, 0);
-    const creditPaise = shgInvs.reduce((s, i) => s + Math.max(0, i.grossAmountPaise - i.paidAmountPaise), 0);
+    const creditPaise = shgInvs.reduce((s, i) => s + dueFor(i), 0);
     const devFundCredit = shgInvs.reduce((s, i) => s + mulPercentPaise(i.netAmountPaise, devFundPct), 0);
     return {
       srNo: idx + 1,

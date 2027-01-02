@@ -15,7 +15,7 @@ import {
   Store,
   Truck,
 } from 'lucide-react';
-import { computeBazarDashboardMetrics } from '../../domain/bazarEngine';
+import { bazarPackLabel, computeBazarDashboardMetrics, deriveBazarAvailableQty, isBazarOrgWideRole } from '../../domain/bazarEngine';
 import { formatCurrency, formatDate } from '../../domain/money';
 import { useApp } from '../../services/appContext';
 import {
@@ -32,10 +32,16 @@ import {
 export const BazarDashboardPage: React.FC = () => {
   const { t } = useTranslation();
   const navigate = useNavigate();
-  const { db, currentOrg, currentMembership, can, language } = useApp();
+  const { db, currentOrg, currentMembership, session, can, language } = useApp();
 
-  const assignedClusterId = currentMembership?.assignedClusterIds?.[0] || '';
-  const assignedShgId = currentMembership?.assignedShgIds?.[0] || '';
+  const roleCodes = session.activeRoleCode ? [session.activeRoleCode] : currentMembership?.roleCodes || [];
+  const isOrgWide =
+    isBazarOrgWideRole(roleCodes) ||
+    roleCodes.some((r) => ['bazar_purchase_dept', 'bazar_inventory_mgr', 'accountant', 'treasurer', 'auditor'].includes(r));
+  const assignedClusterIds = isOrgWide ? [] : currentMembership?.assignedClusterIds || [];
+  const assignedShgIds = isOrgWide ? [] : currentMembership?.assignedShgIds || [];
+  const assignedClusterId = assignedClusterIds[0] || '';
+  const assignedShgId = assignedShgIds[0] || '';
   const [clusterId, setClusterId] = useState(assignedClusterId);
   const [shgId, setShgId] = useState(assignedShgId);
   const [fromDate, setFromDate] = useState('2026-04-01');
@@ -93,10 +99,13 @@ export const BazarDashboardPage: React.FC = () => {
       organizationId: orgId,
       clusterId: clusterId || undefined,
       shgId: shgId || undefined,
+      assignedClusterIds: assignedClusterIds.length ? assignedClusterIds : undefined,
+      assignedShgIds: assignedShgIds.length ? assignedShgIds : undefined,
+      linkedMemberId: isOrgWide ? undefined : currentMembership?.linkedMemberId,
       fromDate: fromDate || undefined,
       toDate: toDate || undefined,
     });
-  }, [db.bazar, orgId, clusterId, shgId, fromDate, toDate]);
+  }, [db.bazar, orgId, clusterId, shgId, fromDate, toDate, assignedClusterIds, assignedShgIds, isOrgWide, currentMembership]);
 
   const recentOrders = useMemo(
     () =>
@@ -106,24 +115,46 @@ export const BazarDashboardPage: React.FC = () => {
             o.buyerOrganizationId === orgId &&
             (!clusterId || o.sellerClusterId === clusterId || o.buyerClusterId === clusterId) &&
             (!shgId || o.sellerShgId === shgId || o.buyerShgId === shgId) &&
+            (isOrgWide ||
+              (currentMembership?.linkedMemberId !== undefined &&
+                (o.buyerMemberId === currentMembership.linkedMemberId || o.sellerMemberId === currentMembership.linkedMemberId)) ||
+              assignedShgIds.includes(o.sellerShgId) ||
+              assignedShgIds.includes(o.buyerShgId || '') ||
+              assignedClusterIds.includes(o.sellerClusterId) ||
+              assignedClusterIds.includes(o.buyerClusterId || '')) &&
             (!fromDate || o.orderDate >= fromDate) &&
             (!toDate || o.orderDate <= toDate)
         )
         .slice(0, 6),
-    [db.bazar, orgId, clusterId, shgId, fromDate, toDate]
+    [db.bazar, orgId, clusterId, shgId, fromDate, toDate, isOrgWide, assignedShgIds, assignedClusterIds, currentMembership]
   );
 
   const recentPayments = useMemo(
     () =>
       (db.bazar?.payments || [])
-        .filter(
-          (p) =>
-            p.organizationId === orgId &&
-            (!fromDate || p.transactionDate >= fromDate) &&
-            (!toDate || p.transactionDate <= toDate)
-        )
+        .filter((p) => {
+          if (p.organizationId !== orgId) return false;
+          if (fromDate && p.transactionDate < fromDate) return false;
+          if (toDate && p.transactionDate > toDate) return false;
+          if (isOrgWide) return true;
+          if (p.shgId && assignedShgIds.includes(p.shgId)) return true;
+          if (p.clusterId && assignedClusterIds.includes(p.clusterId)) return true;
+          const inv = p.salesInvoiceId
+            ? db.bazar?.salesInvoices.find((i) => i.id === p.salesInvoiceId)
+            : undefined;
+          return Boolean(
+            inv &&
+              ((currentMembership?.linkedMemberId !== undefined &&
+                (inv.buyerMemberId === currentMembership.linkedMemberId ||
+                  inv.sellerMemberId === currentMembership.linkedMemberId)) ||
+                assignedShgIds.includes(inv.sellerShgId) ||
+                assignedShgIds.includes(inv.buyerShgId || '') ||
+                assignedClusterIds.includes(inv.sellerClusterId) ||
+                assignedClusterIds.includes(inv.buyerClusterId || ''))
+          );
+        })
         .slice(0, 6),
-    [db.bazar, orgId, fromDate, toDate]
+    [db.bazar, orgId, fromDate, toDate, isOrgWide, assignedShgIds, assignedClusterIds, currentMembership]
   );
 
   if (!allowedView) {
@@ -274,7 +305,7 @@ export const BazarDashboardPage: React.FC = () => {
                       </div>
                     </div>
                     <Badge tone="red">
-                      {p.availableQty} / min {p.minimumStockQty} {p.unit}
+                      {deriveBazarAvailableQty(p, db.bazar?.stockMovements || [])} × {bazarPackLabel(p.weight, p.unit)} / min {p.minimumStockQty}
                     </Badge>
                   </div>
                 );

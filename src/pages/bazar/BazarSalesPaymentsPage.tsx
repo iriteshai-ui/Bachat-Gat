@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { ColumnDef } from '@tanstack/react-table';
 import { Check, Download, FileText, IndianRupee, Printer, RotateCcw, X } from 'lucide-react';
+import { isBazarOrgWideRole } from '../../domain/bazarEngine';
 import type { BazarPayment, BazarSalesInvoice, BazarSalesReturn } from '../../domain/bazarTypes';
 import { formatCurrency, formatDate, fromPaise, toPaise } from '../../domain/money';
 import { useApp } from '../../services/appContext';
@@ -24,7 +25,7 @@ import { BazarFormatsView } from '../../components/bazar/BazarFormatsView';
 
 export const BazarSalesPaymentsPage: React.FC = () => {
   const { t } = useTranslation();
-  const { db, currentOrg, currentUser, currentMembership, can, mutateDb, notify } = useApp();
+  const { db, currentOrg, currentUser, currentMembership, session, can, mutateDb, notify } = useApp();
 
   const orgId = currentOrg?.id || '';
   const bazar = db.bazar;
@@ -60,18 +61,31 @@ export const BazarSalesPaymentsPage: React.FC = () => {
     can('bazar_sales', 'view').allowed ||
     can('bazar_seller', 'view').allowed ||
     can('bazar_storefront', 'view').allowed;
-  const isPrivileged = can('bazar_admin', 'view').allowed || can('bazar_sales', 'view').allowed;
+  const roleCodes = session.activeRoleCode ? [session.activeRoleCode] : currentMembership?.roleCodes || [];
+  // Org-wide only for Bazar Admin/Manager/Org Admin — a scoped bazar_sales
+  // viewer (SHG/cluster rep) must not see every invoice.
+  const isPrivileged = isBazarOrgWideRole(roleCodes) || roleCodes.some((r) => ['accountant', 'treasurer'].includes(r));
+  const isShgScoped = roleCodes.some((r) => ['bazar_shg_rep', 'shg_admin', 'secretary', 'accountant'].includes(r));
+  const isClusterScoped = roleCodes.some((r) => ['cluster_admin', 'bazar_cluster_rep'].includes(r));
+  const canExport = can('bazar_sales', 'export').allowed || can('bazar_reports', 'export').allowed;
   const canCreatePay = can('bazar_sales', 'create').allowed || can('bazar_seller', 'create').allowed || can('bazar_admin', 'create').allowed;
   const canApproveReturn = can('bazar_sales', 'approve').allowed || can('bazar_admin', 'approve').allowed;
 
   const actor = {
     userId: currentUser?.id || 'system',
     userName: currentUser?.name || 'System',
-    roleCode: currentMembership?.roleCodes[0] || 'bazar_buyer',
+    roleCode: roleCodes[0] || 'bazar_buyer',
+    roleCodes,
   };
 
   const assignedShgs = currentMembership?.assignedShgIds || [];
+  const assignedClusters = currentMembership?.assignedClusterIds || [];
   const linkedMemberId = currentMembership?.linkedMemberId;
+  const invoiceInScope = (inv: BazarSalesInvoice) =>
+    isPrivileged ||
+    (linkedMemberId !== undefined && (inv.buyerMemberId === linkedMemberId || inv.sellerMemberId === linkedMemberId)) ||
+    (isShgScoped && assignedShgs.length > 0 && (assignedShgs.includes(inv.buyerShgId || '') || assignedShgs.includes(inv.sellerShgId))) ||
+    (isClusterScoped && assignedClusters.length > 0 && (assignedClusters.includes(inv.buyerClusterId || '') || assignedClusters.includes(inv.sellerClusterId)));
 
   const invoices = useMemo(
     () =>
@@ -79,16 +93,10 @@ export const BazarSalesPaymentsPage: React.FC = () => {
         if (inv.organizationId !== orgId) return false;
         if (fromDate && inv.invoiceDate < fromDate) return false;
         if (toDate && inv.invoiceDate > toDate) return false;
-        if (isPrivileged) return true;
-        if (linkedMemberId) {
-          return inv.buyerMemberId === linkedMemberId || inv.sellerMemberId === linkedMemberId;
-        }
-        if (assignedShgs.length > 0) {
-          return assignedShgs.includes(inv.buyerShgId || '') || assignedShgs.includes(inv.sellerShgId);
-        }
-        return true;
+        return invoiceInScope(inv);
       }),
-    [bazar, orgId, fromDate, toDate, isPrivileged, assignedShgs, linkedMemberId]
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [bazar, orgId, fromDate, toDate, isPrivileged, isShgScoped, isClusterScoped, assignedShgs, assignedClusters, linkedMemberId]
   );
 
   const salesReturns = useMemo(
@@ -97,9 +105,10 @@ export const BazarSalesPaymentsPage: React.FC = () => {
         (r) =>
           r.organizationId === orgId &&
           (!fromDate || r.returnDate >= fromDate) &&
-          (!toDate || r.returnDate <= toDate)
+          (!toDate || r.returnDate <= toDate) &&
+          (isPrivileged || invoices.some((inv) => inv.id === r.salesInvoiceId))
       ),
-    [bazar, orgId, fromDate, toDate]
+    [bazar, orgId, fromDate, toDate, isPrivileged, invoices]
   );
 
   const payments = useMemo(
@@ -108,16 +117,25 @@ export const BazarSalesPaymentsPage: React.FC = () => {
         (p) =>
           p.organizationId === orgId &&
           (!fromDate || p.transactionDate >= fromDate) &&
-          (!toDate || p.transactionDate <= toDate)
+          (!toDate || p.transactionDate <= toDate) &&
+          (isPrivileged || (p.salesInvoiceId !== undefined && invoices.some((inv) => inv.id === p.salesInvoiceId)))
       ),
-    [bazar, orgId, fromDate, toDate]
+    [bazar, orgId, fromDate, toDate, isPrivileged, invoices]
   );
 
   if (!canView) {
     return <AccessRestricted reason="You do not have permission to view Bazar Sales or Payments." />;
   }
 
-  const getDuePaise = (inv: BazarSalesInvoice) => Math.max(0, inv.grossAmountPaise - inv.paidAmountPaise);
+  const getDuePaise = (inv: BazarSalesInvoice) => {
+    const returned = (bazar?.salesReturns || [])
+      .filter((r) => r.salesInvoiceId === inv.id && r.approvalStatus === 'approved')
+      .reduce((sum, r) => sum + r.refundAmountPaise, 0);
+    const refunded = (bazar?.payments || [])
+      .filter((pay) => pay.direction === 'customer_refund' && pay.salesInvoiceId === inv.id)
+      .reduce((sum, pay) => sum + pay.amountPaise, 0);
+    return Math.max(0, inv.grossAmountPaise - returned - inv.paidAmountPaise + refunded);
+  };
 
   const openReceivePayment = (inv: BazarSalesInvoice) => {
     setPayForm({
@@ -138,11 +156,12 @@ export const BazarSalesPaymentsPage: React.FC = () => {
   const handleSavePayment = (e: React.FormEvent) => {
     e.preventDefault();
     const linkedInv = invoices.find((i) => i.id === payForm.salesInvoiceId);
-    let ok = false;
-    let msg = '';
-    mutateDb((prev) => {
-      const res = recordBazarPayment(
-        prev,
+    if (payForm.amountRs.trim() === '' || !Number.isFinite(Number(payForm.amountRs))) {
+      notify('error', 'Payment amount must be a valid number greater than ₹0.');
+      return;
+    }
+    const res = recordBazarPayment(
+        db,
         {
           organizationId: orgId,
           clusterId: linkedInv?.sellerClusterId,
@@ -154,43 +173,34 @@ export const BazarSalesPaymentsPage: React.FC = () => {
           orderId: linkedInv?.orderId,
           payer: payForm.payer,
           payee: payForm.payee,
-          amountPaise: toPaise(Number(payForm.amountRs) || 0),
+          amountPaise: toPaise(Number(payForm.amountRs)),
           paymentMode: payForm.paymentMode,
           referenceNumber: payForm.referenceNumber,
           remarks: payForm.remarks,
         },
         actor
       );
-      ok = res.ok;
-      msg = res.message;
-      return res.ok ? res.db : prev;
-    });
-    notify(ok ? 'success' : 'error', msg);
-    if (ok) setPayModalOpen(false);
+    if (res.ok) mutateDb(() => res.db);
+    notify(res.ok ? 'success' : 'error', res.message);
+    if (res.ok) setPayModalOpen(false);
   };
 
   const handleCreateReturn = (e: React.FormEvent) => {
     e.preventDefault();
-    let ok = false;
-    let msg = '';
-    mutateDb((prev) => {
-      const res = createOrApproveSalesReturn(
-        prev,
+    const res = createOrApproveSalesReturn(
+        db,
         {
           mode: 'create',
           salesInvoiceId: retForm.salesInvoiceId,
           productId: retForm.productId,
-          returnQty: Number(retForm.returnQty) || 0,
+          returnQty: Number(retForm.returnQty),
           reason: retForm.reason,
         },
         actor
       );
-      ok = res.ok;
-      msg = res.message;
-      return res.ok ? res.db : prev;
-    });
-    notify(ok ? 'success' : 'error', msg);
-    if (ok) setRetModalOpen(false);
+    if (res.ok) mutateDb(() => res.db);
+    notify(res.ok ? 'success' : 'error', res.message);
+    if (res.ok) setRetModalOpen(false);
   };
 
   const invoiceCols: ColumnDef<BazarSalesInvoice, unknown>[] = [
@@ -276,11 +286,7 @@ export const BazarSalesPaymentsPage: React.FC = () => {
               size="sm"
               variant="success"
               onClick={() =>
-                mutateDb((prev) => {
-                  const res = createOrApproveSalesReturn(prev, { mode: 'approve', returnId: r.id }, actor);
-                  notify(res.ok ? 'success' : 'error', res.message);
-                  return res.ok ? res.db : prev;
-                })
+                { const res = createOrApproveSalesReturn(db, { mode: 'approve', returnId: r.id }, actor); if (res.ok) mutateDb(() => res.db); notify(res.ok ? 'success' : 'error', res.message); }
               }
             >
               <Check className="w-3 h-3" /> Approve
@@ -289,11 +295,7 @@ export const BazarSalesPaymentsPage: React.FC = () => {
               size="sm"
               variant="danger"
               onClick={() =>
-                mutateDb((prev) => {
-                  const res = createOrApproveSalesReturn(prev, { mode: 'reject', returnId: r.id }, actor);
-                  notify(res.ok ? 'success' : 'error', res.message);
-                  return res.ok ? res.db : prev;
-                })
+                { const res = createOrApproveSalesReturn(db, { mode: 'reject', returnId: r.id }, actor); if (res.ok) mutateDb(() => res.db); notify(res.ok ? 'success' : 'error', res.message); }
               }
             >
               <X className="w-3 h-3" /> Reject
@@ -320,6 +322,10 @@ export const BazarSalesPaymentsPage: React.FC = () => {
   ];
 
   const exportSalesRegister = (asExcel: boolean) => {
+    if (!canExport) {
+      notify('error', 'Your role does not have export permission.');
+      return;
+    }
     const headers = ['Date', 'Sales Invoice Number', 'Seller', 'Buyer', 'Product(s)', 'Total Qty', 'Discount', 'GST', 'Total Amount', 'Payment Status'];
     const rows = invoices.map((inv) => [
       inv.invoiceDate,
@@ -390,7 +396,8 @@ export const BazarSalesPaymentsPage: React.FC = () => {
       {tab === 'sale_formats' && bazar && (
         <BazarFormatsView
           mode="sale"
-          bazar={bazar}
+          canExport={canExport}
+          bazar={{ ...bazar, salesInvoices: invoices, salesReturns: bazar.salesReturns.filter((r) => invoices.some((inv) => inv.id === r.salesInvoiceId)), payments: bazar.payments.filter((pay) => pay.salesInvoiceId !== undefined && invoices.some((inv) => inv.id === pay.salesInvoiceId)) }}
           organizationId={orgId}
           clusters={db.clusters.filter((c) => c.organizationId === orgId)}
           shgs={db.shgs.filter((s) => s.organizationId === orgId)}
@@ -560,7 +567,7 @@ export const BazarSalesPaymentsPage: React.FC = () => {
                   });
                 }}
               >
-                <option value="">-- Optional Invoice Link --</option>
+                <option value="">-- Select Invoice (required) --</option>
                 {invoices.map((i) => <option key={i.id} value={i.id}>{i.invoiceNumber} — Due {formatCurrency(getDuePaise(i))}</option>)}
               </select>
             </FormField>

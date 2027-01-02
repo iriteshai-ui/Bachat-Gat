@@ -30,10 +30,26 @@ import {
   calculateLoanEmiPaise,
   calculateTotalExpectedInterestPaise,
   isDateInClosedPeriod,
+  loanInterestDuePaise,
+  loanInterestPayablePaise,
+  loanRateLabel,
+  validateDoubleEntry,
 } from '../../domain/accounting';
-import { FY_MONTHS, formatCurrency, formatDate, toPaise, uid } from '../../domain/money';
+import {
+  FY_MONTHS,
+  formatCurrency,
+  formatDate,
+  fyMonthFromDate,
+  parseNumericInput,
+  toPaise,
+  uid,
+  validateNonNegativeAmount,
+  validatePercentRange,
+  validatePositiveAmount,
+  validateTenureMonths,
+} from '../../domain/money';
 import { canAccessScopeRecord } from '../../domain/rbac';
-import { exportToCsv, exportToExcel } from '../../services/exportUtils';
+import { exportToCsv as rawExportToCsv, exportToExcel as rawExportToExcel } from '../../services/exportUtils';
 import type { LoanRecord, Member, SavingsEntry } from '../../domain/types';
 
 function getPreviousFy(fy: string): string {
@@ -59,11 +75,19 @@ export const SavingsPage: React.FC<{ defaultTab?: string }> = ({ defaultTab = 'c
   const viewPerm = can('savings', 'view');
   const createPerm = can('savings', 'create');
   const approvePerm = can('savings', 'approve');
+  const exportToCsv: typeof rawExportToCsv = (...args) => {
+    if (!can('savings', 'export').allowed) { notify('error', 'Your role does not have export permission for savings.'); return; }
+    rawExportToCsv(...args);
+  };
+  const exportToExcel: typeof rawExportToExcel = (...args) => {
+    if (!can('savings', 'export').allowed) { notify('error', 'Your role does not have export permission for savings.'); return; }
+    rawExportToExcel(...args);
+  };
 
   const [activeTab, setActiveTab] = useState(defaultTab);
   const [reportMode, setReportMode] = useState<'fy_chart' | 'monthly' | 'consolidated' | 'periodical'>('fy_chart');
   const [selectedFy, setSelectedFy] = useState('2026-27');
-  const [selectedMonth, setSelectedMonth] = useState(12);
+  const [selectedMonth, setSelectedMonth] = useState(() => new Date().getMonth() + 1);
   const [shgFilter, setShgFilter] = useState('');
   const [fromDate, setFromDate] = useState('2026-04-01');
   const [toDate, setToDate] = useState('2026-12-31');
@@ -72,15 +96,19 @@ export const SavingsPage: React.FC<{ defaultTab?: string }> = ({ defaultTab = 'c
   const [ledgerMemberId, setLedgerMemberId] = useState('');
   const [modalOpen, setModalOpen] = useState(false);
 
-  const [form, setForm] = useState({
+  const [form, setForm] = useState(() => {
+    const today = new Date().toISOString().slice(0, 10);
+    const fy = fyMonthFromDate(today);
+    return {
     memberId: '',
-    financialYear: '2026-27',
-    month: '12',
+    financialYear: fy?.financialYear || '2026-27',
+    month: String(fy?.month || new Date().getMonth() + 1),
     entryType: 'monthly_deposit' as SavingsEntry['entryType'],
     amount: '500',
     paymentMode: 'cash' as SavingsEntry['paymentMode'],
-    entryDate: new Date().toISOString().slice(0, 10),
+    entryDate: today,
     notes: '',
+    };
   });
 
   useEffect(() => {
@@ -179,14 +207,16 @@ export const SavingsPage: React.FC<{ defaultTab?: string }> = ({ defaultTab = 'c
 
   const openQuickRecord = (member?: Member, month?: number) => {
     const target = member || chartMembers[0] || members[0];
+    const today = new Date().toISOString().slice(0, 10);
+    const fyFromDate = fyMonthFromDate(today);
     setForm({
       memberId: target?.id || '',
-      financialYear: selectedFy,
-      month: String(month || selectedMonth),
+      financialYear: month ? selectedFy : fyFromDate?.financialYear || selectedFy,
+      month: String(month || fyFromDate?.month || selectedMonth),
       entryType: 'monthly_deposit',
       amount: String((shgs.find((s) => s.id === target?.shgId)?.monthlySavingsAmountPaise || targetPerMonthPaise) / 100),
       paymentMode: 'cash',
-      entryDate: new Date().toISOString().slice(0, 10),
+      entryDate: today,
       notes: '',
     });
     setModalOpen(true);
@@ -195,7 +225,24 @@ export const SavingsPage: React.FC<{ defaultTab?: string }> = ({ defaultTab = 'c
   const handleSave = (e: React.FormEvent) => {
     e.preventDefault();
     const mbr = members.find((m) => m.id === (form.memberId || members[0]?.id));
-    if (!mbr) return;
+    if (!mbr) {
+      notify('error', 'Select a member for the savings entry.');
+      return;
+    }
+    const amountError = validatePositiveAmount(form.amount, 'Savings amount');
+    if (amountError) {
+      notify('error', amountError);
+      return;
+    }
+    if (!form.entryDate || !fyMonthFromDate(form.entryDate)) {
+      notify('error', 'Enter a valid transaction date.');
+      return;
+    }
+    const monthNum = Number(form.month);
+    if (!Number.isInteger(monthNum) || monthNum < 1 || monthNum > 12) {
+      notify('error', 'Select a valid FY month.');
+      return;
+    }
     const shg = shgs.find((s) => s.id === mbr.shgId);
     if (!shg || shg.status !== 'active') {
       notify('error', 'Member must belong to an active SHG.');
@@ -203,10 +250,6 @@ export const SavingsPage: React.FC<{ defaultTab?: string }> = ({ defaultTab = 'c
     }
 
     const amtPaise = toPaise(form.amount);
-    if (amtPaise <= 0) {
-      notify('error', t('validation.positiveAmount'));
-      return;
-    }
 
     const closedPeriod = isDateInClosedPeriod(form.entryDate, db.financialPeriods || []);
     if (closedPeriod) {
@@ -702,7 +745,7 @@ export const SavingsPage: React.FC<{ defaultTab?: string }> = ({ defaultTab = 'c
 
       {/* Record Savings Modal */}
       <Modal open={modalOpen} onClose={() => setModalOpen(false)} title={t('finance.newSavings')}>
-        <form onSubmit={handleSave} className="space-y-3">
+        <form onSubmit={handleSave} className="space-y-3" noValidate>
           <FormField label="Member" required>
             <select className={inputCls} value={form.memberId || members[0]?.id || ''} onChange={(e) => setForm({ ...form, memberId: e.target.value })}>
               {members.map((m) => <option key={m.id} value={m.id}>{m.memberCode} — {language === 'mr' ? m.fullNameMr : m.fullNameEn}</option>)}
@@ -728,8 +771,8 @@ export const SavingsPage: React.FC<{ defaultTab?: string }> = ({ defaultTab = 'c
                 <option value="withdrawal">Withdrawal</option>
               </select>
             </FormField>
-            <FormField label="Transaction Date"><input type="date" className={inputCls} value={form.entryDate} onChange={(e) => setForm({ ...form, entryDate: e.target.value })} required /></FormField>
-            <FormField label="Amount (₹)" required><input type="number" min="1" className={inputCls} value={form.amount} onChange={(e) => setForm({ ...form, amount: e.target.value })} required /></FormField>
+            <FormField label="Transaction Date" required><input type="date" className={inputCls} value={form.entryDate} onChange={(e) => { const fy = fyMonthFromDate(e.target.value); setForm({ ...form, entryDate: e.target.value, ...(fy ? { month: String(fy.month), financialYear: fy.financialYear } : {}) }); }} required /></FormField>
+            <FormField label="Amount (₹)" required><input type="number" step="0.01" className={inputCls} value={form.amount} onChange={(e) => setForm({ ...form, amount: e.target.value })} required /></FormField>
             <FormField label={t('finance.paymentMode')}>
               <select className={inputCls} value={form.paymentMode} onChange={(e) => setForm({ ...form, paymentMode: e.target.value as SavingsEntry['paymentMode'] })}>
                 <option value="cash">{t('finance.cash')}</option>
@@ -778,11 +821,19 @@ export const SavingsPage: React.FC<{ defaultTab?: string }> = ({ defaultTab = 'c
 // 2. Loan Management & Member Loan Account Chart
 // ============================================================
 export const LoansPage: React.FC<{ defaultTab?: string }> = ({ defaultTab = 'chart' }) => {
-  const { db, currentOrg, currentMembership, can, mutateDb, notify, language, currentUser } = useApp();
+  const { db, currentOrg, currentMembership, session, can, mutateDb, notify, language, currentUser } = useApp();
   const { t } = useTranslation();
   const viewPerm = can('loans', 'view');
   const createPerm = can('loans', 'create');
   const approvePerm = can('loans', 'approve');
+  const exportToCsv: typeof rawExportToCsv = (...args) => {
+    if (!can('loans', 'export').allowed) { notify('error', 'Your role does not have export permission for loans.'); return; }
+    rawExportToCsv(...args);
+  };
+  const exportToExcel: typeof rawExportToExcel = (...args) => {
+    if (!can('loans', 'export').allowed) { notify('error', 'Your role does not have export permission for loans.'); return; }
+    rawExportToExcel(...args);
+  };
 
   const [activeTab, setActiveTab] = useState(defaultTab);
   const [reportMode, setReportMode] = useState<'chart' | 'monthly' | 'yearly' | 'member_stmt' | 'shg_consolidated' | 'outstanding' | 'interest' | 'overdue'>('chart');
@@ -806,7 +857,7 @@ export const LoansPage: React.FC<{ defaultTab?: string }> = ({ defaultTab = 'cha
     gracePeriodDays: '5',
     penaltyRatePercent: '2',
   });
-  const [repayForm, setRepayForm] = useState({ principal: '2500', interest: '300', penalty: '0', mode: 'upi' as 'cash' | 'bank' | 'upi', adjustmentOverride: false });
+  const [repayForm, setRepayForm] = useState({ principal: '2500', interest: '300', penalty: '0', mode: 'upi' as 'cash' | 'bank' | 'upi' });
   const [customValues, setCustomValues] = useState<Record<string, string | number | boolean | string[]>>({});
 
   useEffect(() => {
@@ -872,21 +923,15 @@ export const LoansPage: React.FC<{ defaultTab?: string }> = ({ defaultTab = 'cha
 
   // Build Member Loan Account Chart rows (supports multiple loans per member)
   const scopedMembers = shgFilter ? members.filter((m) => m.shgId === shgFilter) : members;
-  const loanChartMembers = scopedMembers.filter((m) => loans.some((l) => l.memberId === m.id));
+  const disbursedLoans = loans.filter((l) => l.status === 'active' || l.status === 'overdue' || l.status === 'closed');
+  const loanChartMembers = scopedMembers.filter((m) => disbursedLoans.some((l) => l.memberId === m.id));
   const chartRows = loanChartMembers.map((m, idx) => {
-    const mLoans = loans.filter((l) => l.memberId === m.id && l.status !== 'rejected');
+    const mLoans = disbursedLoans.filter((l) => l.memberId === m.id);
     const currentSavingPaise = getMemberSavingsBalancePaise(m, savingsEntries);
     const loanAmountPaise = mLoans.reduce((a, l) => a + l.principalPaise, 0);
     const outstandingLoanPaise = mLoans.reduce((a, l) => a + l.outstandingPrincipalPaise, 0);
     const principalPaidPaise = Math.max(0, loanAmountPaise - outstandingLoanPaise);
-    const interestPayablePaise = mLoans.reduce(
-      (a, l) =>
-        a +
-        (l.totalInterestAccruedPaise > 0
-          ? l.totalInterestAccruedPaise
-          : calculateTotalExpectedInterestPaise(l.principalPaise, l.interestRateAnnual, l.tenureMonths, l.interestMethod, l.interestRatePeriod || 'annual')),
-      0
-    );
+    const interestPayablePaise = mLoans.reduce((a, l) => a + loanInterestPayablePaise(l), 0);
     const interestPaidPaise = mLoans.reduce((a, l) => a + l.totalInterestPaidPaise, 0);
     const interestBalancePaise = Math.max(0, interestPayablePaise - interestPaidPaise);
     const loanIds = new Set(mLoans.map((l) => l.id));
@@ -895,11 +940,7 @@ export const LoansPage: React.FC<{ defaultTab?: string }> = ({ defaultTab = 'cha
     const totalPaidPaise = principalPaidPaise + interestPaidPaise + penaltyPaise;
     const payMode = Array.from(new Set(mRepays.map((rp) => rp.paymentMode.toUpperCase()))).join('/') || '-';
     const latestLoan = mLoans[mLoans.length - 1];
-    const rateOfInterestLabel = latestLoan
-      ? latestLoan.interestRatePeriod === 'monthly'
-        ? `${latestLoan.interestRateAnnual}% / Month`
-        : `${Number((latestLoan.interestRateAnnual / 12).toFixed(2))}% / Mo`
-      : '-';
+    const rateOfInterestLabel = latestLoan ? loanRateLabel(latestLoan, false) : '-';
 
     return {
       srNo: idx + 1,
@@ -936,13 +977,65 @@ export const LoansPage: React.FC<{ defaultTab?: string }> = ({ defaultTab = 'cha
   const overdueLoans = loans.filter((l) => (l.status === 'overdue' || (l.status === 'active' && l.dueDate < todayIso)) && l.outstandingPrincipalPaise > 0);
 
   const handleDisburseApprovedLoan = (loan: LoanRecord) => {
-    if (loan.transactionId) return;
+    if (loan.transactionId || loan.status !== 'pending_approval') {
+      notify('error', `Loan ${loan.loanNumber} is not pending sanction.`);
+      return;
+    }
+    if (!Number.isFinite(loan.principalPaise) || loan.principalPaise <= 0) {
+      notify('error', 'Loan principal must be greater than zero.');
+      return;
+    }
+    // Maker is recorded on the approval request. Sanctioning requires a
+    // checker role (loans:approve), a different person than the maker,
+    // the loan inside the checker's scope, and within the role's
+    // approval amount limit (e.g. Cluster Admin ₹1,00,000).
+    const approvalReq = db.approvalRequests.find(
+      (a) => a.entityType === 'loan' && a.entityId === loan.id && a.status === 'pending'
+    );
+    const sanctionPerm = can('loans', 'approve', {
+      amountPaise: loan.principalPaise,
+      createdByUserId: approvalReq?.requestedByUserId,
+      targetClusterId: loan.clusterId,
+      targetShgId: loan.shgId,
+      targetMemberId: loan.memberId,
+    });
+    if (!sanctionPerm.allowed) {
+      notify(
+        'error',
+        sanctionPerm.reason === 'Exceeds role approval amount limit'
+          ? `Sanction blocked: ${formatCurrency(loan.principalPaise, language)} exceeds your role approval limit${sanctionPerm.maxApprovalAmountPaise ? ` of ${formatCurrency(sanctionPerm.maxApprovalAmountPaise, language)}` : ''}.`
+          : sanctionPerm.reason || 'You are not a designated checker for this loan.'
+      );
+      return;
+    }
     const txId = uid('tx');
     const today = todayIso;
     const vch = `LND-${today.slice(2, 4)}${today.slice(5, 7)}-${String(db.transactions.length + 1).padStart(3, '0')}`;
+    const sanctionedAt = new Date().toISOString();
     mutateDb(
       (prev) => ({
         ...prev,
+        approvalRequests: prev.approvalRequests.map((a) =>
+          a.entityType === 'loan' && a.entityId === loan.id && a.status === 'pending'
+            ? {
+                ...a,
+                status: 'approved' as const,
+                updatedAt: sanctionedAt,
+                history: [
+                  ...a.history,
+                  {
+                    stepOrder: a.currentStepOrder,
+                    action: 'approved' as const,
+                    actorUserId: currentUser?.id || 'sys',
+                    actorName: currentUser?.name || 'System',
+                    roleCode: session.activeRoleCode || 'checker',
+                    comment: 'Sanctioned & disbursed from Loans page',
+                    timestamp: sanctionedAt,
+                  },
+                ],
+              }
+            : a
+        ),
         loans: prev.loans.map((l) => (l.id === loan.id ? { ...l, status: 'active', sanctionedDate: today, transactionId: txId, approvedByName: currentUser?.name } : l)),
         transactions: [
           {
@@ -963,17 +1056,17 @@ export const LoansPage: React.FC<{ defaultTab?: string }> = ({ defaultTab = 'cha
               { id: uid('le'), transactionId: txId, organizationId: currentOrg.id, clusterId: loan.clusterId, shgId: loan.shgId, memberId: loan.memberId, accountHeadId: `ah_${currentOrg.id}_1004`, debitPaise: loan.principalPaise, creditPaise: 0, description: `Loan ${loan.loanNumber}`, postingDate: today },
               { id: uid('le'), transactionId: txId, organizationId: currentOrg.id, clusterId: loan.clusterId, shgId: loan.shgId, memberId: loan.memberId, accountHeadId: `ah_${currentOrg.id}_1002`, debitPaise: 0, creditPaise: loan.principalPaise, description: `Loan ${loan.loanNumber}`, postingDate: today },
             ],
-            createdByUserId: currentUser?.id || 'sys',
-            createdByName: currentUser?.name || 'System',
+            createdByUserId: approvalReq?.requestedByUserId || currentUser?.id || 'sys',
+            createdByName: approvalReq?.requestedByName || currentUser?.name || 'System',
             approvedByUserId: currentUser?.id,
             approvedByName: currentUser?.name,
-            createdAt: new Date().toISOString(),
-            postedAt: new Date().toISOString(),
+            createdAt: sanctionedAt,
+            postedAt: sanctionedAt,
           },
           ...prev.transactions,
         ],
       }),
-      { action: 'LOAN_DISBURSED', resource: 'loans', entityId: loan.id, details: `Disbursed loan ${loan.loanNumber} (${formatCurrency(loan.principalPaise, 'en')})` }
+      { action: 'LOAN_DISBURSED', resource: 'loans', entityId: loan.id, details: `Sanctioned & disbursed loan ${loan.loanNumber} (${formatCurrency(loan.principalPaise, 'en')}); approval request closed` }
     );
     notify('success', `Loan ${loan.loanNumber} disbursed & ledger posted.`);
   };
@@ -995,7 +1088,7 @@ export const LoansPage: React.FC<{ defaultTab?: string }> = ({ defaultTab = 'cha
     { header: t('finance.principal'), cell: ({ row }) => <span className="tabular-nums">{formatCurrency(row.original.principalPaise, language)}</span> },
     { header: t('finance.outstanding'), cell: ({ row }) => <span className="tabular-nums font-semibold text-navy-900">{formatCurrency(row.original.outstandingPrincipalPaise, language)}</span> },
     { header: t('finance.emi'), cell: ({ row }) => <span className="tabular-nums">{formatCurrency(row.original.emiPaise, language)}</span> },
-    { header: 'Rate / Freq', cell: ({ row }) => `${row.original.interestRateAnnual}% (${row.original.interestMethod === 'flat_rate' ? 'Flat' : 'Red.'})` },
+    { header: 'Rate / Freq', cell: ({ row }) => `${loanRateLabel(row.original)} (${row.original.interestMethod === 'flat_rate' ? 'Flat' : 'Red.'})` },
     { accessorKey: 'status', header: t('app.status'), cell: ({ row }) => <StatusBadge status={row.original.status} /> },
     {
       header: t('app.actions'),
@@ -1005,7 +1098,7 @@ export const LoansPage: React.FC<{ defaultTab?: string }> = ({ defaultTab = 'cha
             <History className="w-3.5 h-3.5" />
           </Button>
           {(row.original.status === 'active' || row.original.status === 'overdue') && createPerm.allowed && (
-            <Button size="sm" variant="outline" onClick={() => { setRepayLoan(row.original); setRepayForm({ principal: String(Math.min(2500, row.original.outstandingPrincipalPaise / 100)), interest: '300', penalty: '0', mode: 'upi', adjustmentOverride: false }); }}>
+            <Button size="sm" variant="outline" onClick={() => { setRepayLoan(row.original); setRepayForm({ principal: String(Math.min(2500, row.original.outstandingPrincipalPaise / 100)), interest: String(Math.min(300, loanInterestDuePaise(row.original) / 100)), penalty: '0', mode: 'upi' }); }}>
               {t('finance.recordRepayment')}
             </Button>
           )}
@@ -1022,16 +1115,69 @@ export const LoansPage: React.FC<{ defaultTab?: string }> = ({ defaultTab = 'cha
   const handleCreateLoan = (e: React.FormEvent) => {
     e.preventDefault();
     const mbr = members.find((m) => m.id === (loanForm.memberId || members[0]?.id));
-    if (!mbr) return;
+    if (!mbr) {
+      notify('error', 'Select a member for the loan.');
+      return;
+    }
     const shg = shgs.find((s) => s.id === mbr.shgId);
     if (!shg || shg.status !== 'active') {
       notify('error', 'Member must belong to an active SHG.');
       return;
     }
+    if (!loanForm.purpose.trim()) {
+      notify('error', 'Loan purpose is required.');
+      return;
+    }
+    const principalError = validatePositiveAmount(loanForm.principal, 'Loan principal');
+    if (principalError) {
+      notify('error', principalError);
+      return;
+    }
+    // Sane rate bands: 0-5%/month or 0-60%/year (0 = interest-free).
+    const rateError =
+      loanForm.ratePeriod === 'monthly'
+        ? validatePercentRange(loanForm.rate, 'Monthly interest rate', 0, 5)
+        : validatePercentRange(loanForm.rate, 'Annual interest rate', 0, 60);
+    if (rateError) {
+      notify('error', rateError);
+      return;
+    }
+    const tenureError = validateTenureMonths(loanForm.tenure);
+    if (tenureError) {
+      notify('error', tenureError);
+      return;
+    }
+    const graceDays = parseNumericInput(loanForm.gracePeriodDays);
+    if (graceDays === null || !Number.isInteger(graceDays) || graceDays < 0 || graceDays > 90) {
+      notify('error', 'Grace period must be a whole number of days between 0 and 90.');
+      return;
+    }
+    const penaltyError = validatePercentRange(loanForm.penaltyRatePercent, 'Overdue penalty rate', 0, 10);
+    if (penaltyError) {
+      notify('error', penaltyError);
+      return;
+    }
+    if (loanForm.installmentOverride.trim()) {
+      const overrideError = validatePositiveAmount(loanForm.installmentOverride, 'Installment override');
+      if (overrideError) {
+        notify('error', overrideError);
+        return;
+      }
+    }
+    if (!loanForm.interestStartDate || !fyMonthFromDate(loanForm.interestStartDate)) {
+      notify('error', 'Enter a valid interest start date.');
+      return;
+    }
 
     const principalPaise = toPaise(loanForm.principal);
-    if (principalPaise <= 0) {
-      notify('error', t('validation.positiveAmount'));
+    const createPermCheck = can('loans', 'create', {
+      amountPaise: principalPaise,
+      targetClusterId: mbr.clusterId,
+      targetShgId: mbr.shgId,
+      targetMemberId: mbr.id,
+    });
+    if (!createPermCheck.allowed) {
+      notify('error', createPermCheck.reason || 'Your role cannot create this loan.');
       return;
     }
 
@@ -1040,7 +1186,23 @@ export const LoansPage: React.FC<{ defaultTab?: string }> = ({ defaultTab = 'cha
     const today = loanForm.interestStartDate || todayIso;
     const due = new Date(new Date(today).getTime() + Number(loanForm.tenure) * 30 * 86400000).toISOString().slice(0, 10);
     const needsApproval = Boolean(currentOrg.makerCheckerEnabled);
+    // Without maker-checker the creator sanctions directly, so the role
+    // approval amount limit still applies to that self-sanction.
+    if (!needsApproval) {
+      const selfSanction = can('loans', 'approve', {
+        amountPaise: principalPaise,
+        targetClusterId: mbr.clusterId,
+        targetShgId: mbr.shgId,
+        targetMemberId: mbr.id,
+      });
+      if (!selfSanction.allowed) {
+        notify('error', selfSanction.reason || 'Loan exceeds your sanction limit; enable maker-checker or use a checker role.');
+        return;
+      }
+    }
     const txId = !needsApproval ? uid('tx') : undefined;
+    // Store the rate ONCE, as an annual percent (2%/month -> 24), and mark
+    // the period 'annual' so recompute paths never multiply it again.
     const effectiveAnnualRate = loanForm.ratePeriod === 'monthly' ? Number(loanForm.rate) * 12 : Number(loanForm.rate);
 
     const loan: LoanRecord = {
@@ -1050,10 +1212,10 @@ export const LoansPage: React.FC<{ defaultTab?: string }> = ({ defaultTab = 'cha
       shgId: mbr.shgId,
       memberId: mbr.id,
       loanNumber,
-      purpose: loanForm.purpose,
+      purpose: loanForm.purpose.trim(),
       principalPaise,
       interestRateAnnual: effectiveAnnualRate,
-      interestRatePeriod: loanForm.ratePeriod,
+      interestRatePeriod: 'annual',
       interestMethod: loanForm.method,
       tenureMonths: Number(loanForm.tenure),
       repaymentFrequency: loanForm.frequency,
@@ -1061,8 +1223,8 @@ export const LoansPage: React.FC<{ defaultTab?: string }> = ({ defaultTab = 'cha
       disbursementDate: today,
       interestStartDate: today,
       dueDate: due,
-      gracePeriodDays: Number(loanForm.gracePeriodDays) || 0,
-      penaltyRatePercent: Number(loanForm.penaltyRatePercent) || 0,
+      gracePeriodDays: graceDays,
+      penaltyRatePercent: Number(loanForm.penaltyRatePercent),
       sanctionedDate: needsApproval ? undefined : today,
       outstandingPrincipalPaise: principalPaise,
       totalInterestAccruedPaise: previewTotalInterestPaise,
@@ -1144,18 +1306,39 @@ export const LoansPage: React.FC<{ defaultTab?: string }> = ({ defaultTab = 'cha
   const handleRepayment = (e: React.FormEvent) => {
     e.preventDefault();
     if (!repayLoan) return;
-    const rawPrincipalPaise = toPaise(repayForm.principal);
-    if (rawPrincipalPaise > repayLoan.outstandingPrincipalPaise && !repayForm.adjustmentOverride) {
-      notify('error', `Principal repayment cannot exceed outstanding loan (${formatCurrency(repayLoan.outstandingPrincipalPaise, language)}) without approved adjustment.`);
+    if (repayLoan.status !== 'active' && repayLoan.status !== 'overdue') {
+      notify('error', `Repayment blocked: loan ${repayLoan.loanNumber} is ${repayLoan.status.replace(/_/g, ' ')}.`);
       return;
     }
-
-    const principalPaise = repayForm.adjustmentOverride ? rawPrincipalPaise : Math.min(repayLoan.outstandingPrincipalPaise, rawPrincipalPaise);
+    // Every component must be a valid, non-negative amount. (Previously a
+    // negative principal with a larger interest passed the total>0 check
+    // and posted an unbalanced journal.)
+    for (const [raw, label] of [
+      [repayForm.principal, 'Principal repayment'],
+      [repayForm.interest, 'Interest repayment'],
+      [repayForm.penalty, 'Penalty'],
+    ] as const) {
+      const componentError = validateNonNegativeAmount(raw, label);
+      if (componentError) {
+        notify('error', componentError);
+        return;
+      }
+    }
+    const principalPaise = toPaise(repayForm.principal);
     const interestPaise = toPaise(repayForm.interest);
     const penaltyPaise = toPaise(repayForm.penalty);
+    if (principalPaise > repayLoan.outstandingPrincipalPaise) {
+      notify('error', `Principal repayment cannot exceed outstanding principal (${formatCurrency(repayLoan.outstandingPrincipalPaise, language)}).`);
+      return;
+    }
+    const interestDuePaise = loanInterestDuePaise(repayLoan);
+    if (interestPaise > interestDuePaise) {
+      notify('error', `Interest repayment cannot exceed interest due (${formatCurrency(interestDuePaise, language)}).`);
+      return;
+    }
     const totalPaise = principalPaise + interestPaise + penaltyPaise;
     if (totalPaise <= 0) {
-      notify('error', t('validation.positiveAmount'));
+      notify('error', 'Repayment total must be greater than zero.');
       return;
     }
 
@@ -1174,6 +1357,12 @@ export const LoansPage: React.FC<{ defaultTab?: string }> = ({ defaultTab = 'cha
       ...(interestPaise > 0 ? [{ id: uid('le'), transactionId: txId, organizationId: currentOrg.id, clusterId: repayLoan.clusterId, shgId: repayLoan.shgId, memberId: repayLoan.memberId, accountHeadId: `ah_${currentOrg.id}_4001`, debitPaise: 0, creditPaise: interestPaise, description: `Interest ${repayLoan.loanNumber}`, postingDate: today }] : []),
       ...(penaltyPaise > 0 ? [{ id: uid('le'), transactionId: txId, organizationId: currentOrg.id, clusterId: repayLoan.clusterId, shgId: repayLoan.shgId, memberId: repayLoan.memberId, accountHeadId: `ah_${currentOrg.id}_4002`, debitPaise: 0, creditPaise: penaltyPaise, description: `Penalty ${repayLoan.loanNumber}`, postingDate: today }] : []),
     ];
+
+    const journalCheck = validateDoubleEntry(entries);
+    if (!journalCheck.valid) {
+      notify('error', `Repayment journal is not balanced: ${journalCheck.error || 'Debit must equal Credit.'}`);
+      return;
+    }
 
     const nextOutstanding = Math.max(0, repayLoan.outstandingPrincipalPaise - principalPaise);
 
@@ -1445,7 +1634,7 @@ export const LoansPage: React.FC<{ defaultTab?: string }> = ({ defaultTab = 'cha
                 <thead className="bg-navy-50 text-navy-800 border-b border-surface-border"><tr><th className="px-3 py-2">SHG</th><th className="px-3 py-2">Loans</th><th className="px-3 py-2 text-right">Disbursed</th><th className="px-3 py-2 text-right">Outstanding</th><th className="px-3 py-2 text-right">Interest Collected</th></tr></thead>
                 <tbody className="divide-y divide-surface-border">
                   {shgs.map((s) => {
-                    const sLoans = loans.filter((l) => l.shgId === s.id && l.status !== 'rejected');
+                    const sLoans = disbursedLoans.filter((l) => l.shgId === s.id);
                     return (
                       <tr key={s.id}>
                         <td className="px-3 py-2 font-semibold">{s.code} — {language === 'mr' ? s.nameMr : s.nameEn}</td>
@@ -1533,7 +1722,7 @@ export const LoansPage: React.FC<{ defaultTab?: string }> = ({ defaultTab = 'cha
 
       {/* Loan Application / Sanction Modal */}
       <Modal open={loanModalOpen} onClose={() => setLoanModalOpen(false)} title={t('finance.newLoan')} size="lg">
-        <form onSubmit={handleCreateLoan} className="space-y-3">
+        <form onSubmit={handleCreateLoan} className="space-y-3" noValidate>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <FormField label="Member" required>
               <select className={inputCls} value={loanForm.memberId || members[0]?.id || ''} onChange={(e) => setLoanForm({ ...loanForm, memberId: e.target.value })}>
@@ -1541,7 +1730,7 @@ export const LoansPage: React.FC<{ defaultTab?: string }> = ({ defaultTab = 'cha
               </select>
             </FormField>
             <FormField label="Purpose" required><input className={inputCls} value={loanForm.purpose} onChange={(e) => setLoanForm({ ...loanForm, purpose: e.target.value })} required /></FormField>
-            <FormField label="Principal (₹)" required><input type="number" min="1" className={inputCls} value={loanForm.principal} onChange={(e) => setLoanForm({ ...loanForm, principal: e.target.value })} required /></FormField>
+            <FormField label="Principal (₹)" required><input type="number" step="0.01" className={inputCls} value={loanForm.principal} onChange={(e) => setLoanForm({ ...loanForm, principal: e.target.value })} required /></FormField>
             <FormField label="Interest Method">
               <select className={inputCls} value={loanForm.method} onChange={(e) => setLoanForm({ ...loanForm, method: e.target.value as 'reducing_balance' | 'flat_rate' })}>
                 <option value="reducing_balance">{t('finance.reducingBalance')}</option>
@@ -1558,7 +1747,7 @@ export const LoansPage: React.FC<{ defaultTab?: string }> = ({ defaultTab = 'cha
               </div>
             </FormField>
             <FormField label={t('finance.tenure')}>
-              <input type="number" min="1" className={inputCls} value={loanForm.tenure} onChange={(e) => setLoanForm({ ...loanForm, tenure: e.target.value })} />
+              <input type="number" step="1" className={inputCls} value={loanForm.tenure} onChange={(e) => setLoanForm({ ...loanForm, tenure: e.target.value })} />
             </FormField>
             <FormField label="Repayment Frequency">
               <select className={inputCls} value={loanForm.frequency} onChange={(e) => setLoanForm({ ...loanForm, frequency: e.target.value as typeof loanForm.frequency })}>
@@ -1572,10 +1761,10 @@ export const LoansPage: React.FC<{ defaultTab?: string }> = ({ defaultTab = 'cha
               <input type="date" className={inputCls} value={loanForm.interestStartDate} onChange={(e) => setLoanForm({ ...loanForm, interestStartDate: e.target.value })} />
             </FormField>
             <FormField label="Grace Period (Days)">
-              <input type="number" min="0" className={inputCls} value={loanForm.gracePeriodDays} onChange={(e) => setLoanForm({ ...loanForm, gracePeriodDays: e.target.value })} />
+              <input type="number" step="1" className={inputCls} value={loanForm.gracePeriodDays} onChange={(e) => setLoanForm({ ...loanForm, gracePeriodDays: e.target.value })} />
             </FormField>
             <FormField label="Overdue Penalty (% p.m.)">
-              <input type="number" step="0.5" min="0" className={inputCls} value={loanForm.penaltyRatePercent} onChange={(e) => setLoanForm({ ...loanForm, penaltyRatePercent: e.target.value })} />
+              <input type="number" step="0.5" className={inputCls} value={loanForm.penaltyRatePercent} onChange={(e) => setLoanForm({ ...loanForm, penaltyRatePercent: e.target.value })} />
             </FormField>
             <FormField label="Installment Override (Optional ₹)">
               <input type="number" className={inputCls} value={loanForm.installmentOverride} onChange={(e) => setLoanForm({ ...loanForm, installmentOverride: e.target.value })} placeholder={`Auto: ₹${computedEmiPaise / 100}`} />
@@ -1596,12 +1785,12 @@ export const LoansPage: React.FC<{ defaultTab?: string }> = ({ defaultTab = 'cha
       {/* Loan Repayment Modal */}
       <Modal open={Boolean(repayLoan)} onClose={() => setRepayLoan(null)} title={`${t('finance.recordRepayment')} — ${repayLoan?.loanNumber || ''}`}>
         {repayLoan && (
-          <form onSubmit={handleRepayment} className="space-y-3">
-            <p className="text-xs text-slate-500">Outstanding Principal: <strong className="text-navy-900">{formatCurrency(repayLoan.outstandingPrincipalPaise, language)}</strong></p>
+          <form onSubmit={handleRepayment} className="space-y-3" noValidate>
+            <p className="text-xs text-slate-500">Outstanding Principal: <strong className="text-navy-900">{formatCurrency(repayLoan.outstandingPrincipalPaise, language)}</strong> • Interest Due: <strong className="text-navy-900">{formatCurrency(loanInterestDuePaise(repayLoan), language)}</strong></p>
             <div className="grid grid-cols-2 gap-3">
-              <FormField label={t('finance.principal') + ' (₹)'}><input type="number" min="0" className={inputCls} value={repayForm.principal} onChange={(e) => setRepayForm({ ...repayForm, principal: e.target.value })} /></FormField>
-              <FormField label={t('finance.interest') + ' (₹)'}><input type="number" min="0" className={inputCls} value={repayForm.interest} onChange={(e) => setRepayForm({ ...repayForm, interest: e.target.value })} /></FormField>
-              <FormField label={t('finance.penalty') + ' (₹)'}><input type="number" min="0" className={inputCls} value={repayForm.penalty} onChange={(e) => setRepayForm({ ...repayForm, penalty: e.target.value })} /></FormField>
+              <FormField label={t('finance.principal') + ' (₹)'}><input type="number" step="0.01" className={inputCls} value={repayForm.principal} onChange={(e) => setRepayForm({ ...repayForm, principal: e.target.value })} /></FormField>
+              <FormField label={t('finance.interest') + ' (₹)'}><input type="number" step="0.01" className={inputCls} value={repayForm.interest} onChange={(e) => setRepayForm({ ...repayForm, interest: e.target.value })} /></FormField>
+              <FormField label={t('finance.penalty') + ' (₹)'}><input type="number" step="0.01" className={inputCls} value={repayForm.penalty} onChange={(e) => setRepayForm({ ...repayForm, penalty: e.target.value })} /></FormField>
               <FormField label={t('finance.paymentMode')}>
                 <select className={inputCls} value={repayForm.mode} onChange={(e) => setRepayForm({ ...repayForm, mode: e.target.value as 'cash' | 'bank' | 'upi' })}>
                   <option value="upi">UPI</option>
@@ -1610,12 +1799,6 @@ export const LoansPage: React.FC<{ defaultTab?: string }> = ({ defaultTab = 'cha
                 </select>
               </FormField>
             </div>
-            {approvePerm.allowed && (
-              <label className="flex items-center gap-2 text-xs text-amber-800">
-                <input type="checkbox" checked={repayForm.adjustmentOverride} onChange={(e) => setRepayForm({ ...repayForm, adjustmentOverride: e.target.checked })} />
-                <span>Approved adjustment (allow repayment above outstanding principal)</span>
-              </label>
-            )}
             <div className="flex justify-end gap-2 pt-3">
               <Button variant="outline" type="button" onClick={() => setRepayLoan(null)}>{t('app.cancel')}</Button>
               <Button type="submit">{t('app.save')}</Button>
