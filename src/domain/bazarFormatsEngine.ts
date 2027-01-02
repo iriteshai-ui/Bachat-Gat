@@ -604,7 +604,13 @@ export function computeBazarSaleFormats1To7(params: {
   const cluForF5 = (selectedClusterId ? clusterMap.get(selectedClusterId) : clusters[0]) || null;
   const cluShgs = cluForF5 ? shgs.filter((s) => s.clusterId === cluForF5.id) : shgs;
   const format5Rows: BazarSaleFormat5ClusterRow[] = cluShgs.map((shg, idx) => {
-    const shgInvs = invoices.filter((i) => i.sellerShgId === shg.id || i.buyerShgId === shg.id);
+    // Attribute each invoice ONCE, to the selling SHG. Matching buyer
+    // SHG as well counted every intra-cluster sale twice across the
+    // rows (debit, credit and the dev-fund credit alike), so the
+    // cluster total exceeded the invoices it summarises. The
+    // dev-fund credit is a memo slice of the sale amount already in
+    // debit+credit — it must not be added on top of them.
+    const shgInvs = invoices.filter((i) => i.sellerShgId === shg.id);
     const debitPaise = shgInvs.reduce((s, i) => s + i.paidAmountPaise, 0);
     const creditPaise = shgInvs.reduce((s, i) => s + dueFor(i), 0);
     const devFundCredit = shgInvs.reduce((s, i) => s + mulPercentPaise(i.netAmountPaise, devFundPct), 0);

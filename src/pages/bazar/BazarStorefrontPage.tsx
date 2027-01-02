@@ -1,4 +1,5 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import i18n from '../../i18n';
 import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import {
@@ -54,10 +55,61 @@ export const BazarStorefrontPage: React.FC = () => {
   const [clusterFilter, setClusterFilter] = useState('');
   const [maxPriceRs, setMaxPriceRs] = useState('');
   const [sortBy, setSortBy] = useState<'name' | 'price_asc' | 'price_desc' | 'stock'>('name');
-  const [wishlist, setWishlist] = useState<string[]>(bazar?.wishlistProductIds || []);
+  const [wishlist, setWishlist] = useState<string[]>([]);
   const [wishlistOnly, setWishlistOnly] = useState(false);
 
   const [cart, setCart] = useState<Array<{ productId: string; quantity: number }>>([]);
+
+  // Cart + wishlist persist per user AND per organization in
+  // localStorage (previously the wishlist was one global seed list
+  // shared by every login, and the cart vanished on reload).
+  // Switching user/org loads that identity's own saved lists.
+  const cartStorageKey = `bachat_gat_bazar_cart:${orgId}:${currentUser?.id || 'anonymous'}`;
+  const wishlistStorageKey = `bachat_gat_bazar_wishlist:${orgId}:${currentUser?.id || 'anonymous'}`;
+  const loadedStorageKeyRef = useRef<string>('');
+  useEffect(() => {
+    const key = `${cartStorageKey}|${wishlistStorageKey}`;
+    if (loadedStorageKeyRef.current === key) return;
+    loadedStorageKeyRef.current = key;
+    const orgProductIds = new Set(
+      (bazar?.products || []).filter((prod) => prod.organizationId === orgId).map((prod) => prod.id)
+    );
+    try {
+      const rawCart = window.localStorage.getItem(cartStorageKey);
+      const parsedCart = rawCart ? (JSON.parse(rawCart) as Array<{ productId: string; quantity: number }>) : [];
+      setCart(
+        Array.isArray(parsedCart)
+          ? parsedCart.filter(
+              (c) => c && orgProductIds.has(c.productId) && Number.isFinite(c.quantity) && c.quantity > 0
+            )
+          : []
+      );
+    } catch {
+      setCart([]);
+    }
+    try {
+      const rawWishlist = window.localStorage.getItem(wishlistStorageKey);
+      const parsedWishlist = rawWishlist ? (JSON.parse(rawWishlist) as string[]) : [];
+      setWishlist(
+        Array.isArray(parsedWishlist)
+          ? parsedWishlist.filter((id) => typeof id === 'string' && orgProductIds.has(id))
+          : []
+      );
+    } catch {
+      setWishlist([]);
+    }
+    // bazar products are only used to prune stale ids at load time.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [cartStorageKey, wishlistStorageKey, orgId]);
+  useEffect(() => {
+    if (loadedStorageKeyRef.current !== `${cartStorageKey}|${wishlistStorageKey}`) return;
+    try {
+      window.localStorage.setItem(cartStorageKey, JSON.stringify(cart));
+      window.localStorage.setItem(wishlistStorageKey, JSON.stringify(wishlist));
+    } catch {
+      // Storage full/blocked: cart still works for this session.
+    }
+  }, [cart, wishlist, cartStorageKey, wishlistStorageKey]);
   const [cartOpen, setCartOpen] = useState(false);
   const [detailProduct, setDetailProduct] = useState<BazarProduct | null>(null);
 
@@ -123,26 +175,26 @@ export const BazarStorefrontPage: React.FC = () => {
   }, [bazar, orgId, search, categoryId, sellerFilter, shgFilter, clusterFilter, maxPriceRs, sortBy, wishlist, wishlistOnly, showWholesale]);
 
   if (!canView) {
-    return <AccessRestricted reason="You do not have permission to access the Bazar Storefront." />;
+    return <AccessRestricted reason={i18n.t('ui.noPermissionStorefront')} />;
   }
 
   const addToCart = (p: BazarProduct) => {
     if (stockOf(p) <= 0) {
-      notify('error', `${p.nameEn} is currently out of stock.`);
+      notify('error', i18n.t('ui.productOutOfStock', { name: language === 'mr' ? p.nameMr : p.nameEn }));
       return;
     }
     setCart((prev) => {
       const existing = prev.find((c) => c.productId === p.id);
       if (existing) {
         if (existing.quantity + 1 > stockOf(p)) {
-          notify('error', `Maximum available stock is ${stockOf(p)} × ${bazarPackLabel(p.weight, p.unit)}.`);
+          notify('error', i18n.t('ui.maxAvailableStock', { qty: stockOf(p), pack: bazarPackLabel(p.weight, p.unit) }));
           return prev;
         }
         return prev.map((c) => (c.productId === p.id ? { ...c, quantity: c.quantity + 1 } : c));
       }
       return [...prev, { productId: p.id, quantity: 1 }];
     });
-    notify('success', `Added ${language === 'mr' ? p.nameMr : p.nameEn} to cart.`);
+    notify('success', i18n.t('ui.addedToCart', { name: language === 'mr' ? p.nameMr : p.nameEn }));
   };
 
   const updateCartQty = (productId: string, nextQty: number) => {
@@ -153,11 +205,11 @@ export const BazarStorefrontPage: React.FC = () => {
       return;
     }
     if (!Number.isFinite(nextQty)) {
-      notify('error', 'Quantity must be a valid number.');
+      notify('error', i18n.t('ui.quantityMustBeAValidNumber'));
       return;
     }
     if (nextQty > stockOf(p)) {
-      notify('error', `Cannot exceed available stock (${stockOf(p)} × ${bazarPackLabel(p.weight, p.unit)}).`);
+      notify('error', i18n.t('ui.cannotExceedStock', { qty: stockOf(p), pack: bazarPackLabel(p.weight, p.unit) }));
       return;
     }
     setCart((prev) => prev.map((c) => (c.productId === productId ? { ...c, quantity: nextQty } : c)));
@@ -197,7 +249,7 @@ export const BazarStorefrontPage: React.FC = () => {
   const handlePlaceOrders = (e: React.FormEvent) => {
     e.preventDefault();
     if (!canOrder) {
-      notify('error', 'Your role does not have order placement permission.');
+      notify('error', i18n.t('ui.yourRoleDoesNotHaveOrderPlacementPermission'));
       return;
     }
     if (cartDetails.length === 0) return;
@@ -264,7 +316,7 @@ export const BazarStorefrontPage: React.FC = () => {
 
     setCart([]);
     setCartOpen(false);
-    notify('success', `Submitted ${createdCount} order(s) successfully!`);
+    notify('success', i18n.t('ui.submittedOrders', { count: createdCount }));
     navigate('/bazar/orders');
   };
 
@@ -277,12 +329,10 @@ export const BazarStorefrontPage: React.FC = () => {
             ? `${currentOrg?.nameMr || ''} • केवळ मंजूर व सक्रिय गट उत्पादने`
             : `${currentOrg?.nameEn || ''} • Approved, active products within your authorized SHG network`
         }
-        badge={showWholesale ? 'Wholesale + Retail View' : 'Member Retail View'}
+        badge={showWholesale ? i18n.t('ui.wholesaleRetailView') : i18n.t('ui.memberRetailView')}
         actions={
           <div className="flex flex-wrap gap-2">
-            <Button size="sm" variant="outline" onClick={() => navigate('/bazar/orders')}>
-              My Orders & Demands
-            </Button>
+            <Button size="sm" variant="outline" onClick={() => navigate('/bazar/orders')}>{i18n.t('ui.myOrdersDemands')} </Button>
             <Button size="sm" onClick={() => setCartOpen(true)}>
               <ShoppingCart className="w-4 h-4" /> {t('bazar.cart')} ({cartTotalCount})
             </Button>
@@ -298,9 +348,7 @@ export const BazarStorefrontPage: React.FC = () => {
             className={`px-3 py-1.5 rounded-full text-xs font-medium border transition-colors ${
               categoryId === '' ? 'bg-navy-800 text-white border-navy-800' : 'bg-white text-slate-700 border-surface-border hover:bg-navy-50'
             }`}
-          >
-            All Categories
-          </button>
+          >{i18n.t('ui.allCategories')} </button>
           {categories.map((c) => (
             <button
               key={c.id}
@@ -316,7 +364,7 @@ export const BazarStorefrontPage: React.FC = () => {
         </div>
 
         <div className="flex items-center gap-2">
-          <span className="text-xs text-slate-500">Order As:</span>
+          <span className="text-xs text-slate-500">{i18n.t('ui.orderAs')}</span>
           <select
             className="text-xs font-semibold bg-white border border-surface-border rounded-lg px-2.5 py-1.5 text-navy-900"
             value={buyerType}
@@ -326,9 +374,9 @@ export const BazarStorefrontPage: React.FC = () => {
               setIsBulkOrder(bt !== 'individual_member');
             }}
           >
-            <option value="individual_member">Individual Member (Retail)</option>
-            {canSeeBulkSHG && <option value="shg">SHG Representative (Wholesale/Bulk)</option>}
-            {canSeeBulkCluster && <option value="cluster">Cluster Representative (Bulk)</option>}
+            <option value="individual_member">{i18n.t('ui.individualMemberRetail')}</option>
+            {canSeeBulkSHG && <option value="shg">{i18n.t('ui.shgRepresentativeWholesaleBulk')}</option>}
+            {canSeeBulkCluster && <option value="cluster">{i18n.t('ui.clusterRepresentativeBulk')}</option>}
           </select>
         </div>
       </div>
@@ -340,35 +388,34 @@ export const BazarStorefrontPage: React.FC = () => {
             <input
               type="text"
               className={`${inputCls} pl-9`}
-              placeholder="Search item, masala, rice, SHG seller..."
-              value={search}
+              placeholder={i18n.t('ui.searchItemMasalaRiceShgSeller')} value={search}
               onChange={(e) => setSearch(e.target.value)}
             />
           </div>
           <select className={inputCls} value={clusterFilter} onChange={(e) => setClusterFilter(e.target.value)}>
-            <option value="">All Clusters</option>
+            <option value="">{i18n.t('ui.allClusters')}</option>
             {clusters.map((c) => <option key={c.id} value={c.id}>{c.nameEn}</option>)}
           </select>
           <select className={inputCls} value={shgFilter} onChange={(e) => setShgFilter(e.target.value)}>
-            <option value="">All Selling SHGs</option>
+            <option value="">{i18n.t('ui.allSellingShgs')}</option>
             {shgs.map((s) => <option key={s.id} value={s.id}>{s.nameEn}</option>)}
           </select>
           <select className={inputCls} value={sellerFilter} onChange={(e) => setSellerFilter(e.target.value)}>
-            <option value="">All Registered Sellers</option>
+            <option value="">{i18n.t('ui.allRegisteredSellers')}</option>
             {sellers.map((s) => <option key={s.id} value={s.id}>{s.shopNameEn || s.memberNameEn}</option>)}
           </select>
           <div className="flex gap-1.5">
-            <input type="number" className={inputCls} placeholder="Max ₹" value={maxPriceRs} onChange={(e) => setMaxPriceRs(e.target.value)} />
+            <input type="number" className={inputCls} placeholder={i18n.t('ui.max')} value={maxPriceRs} onChange={(e) => setMaxPriceRs(e.target.value)} />
             <select className={inputCls} value={sortBy} onChange={(e) => setSortBy(e.target.value as typeof sortBy)}>
               <option value="name">A–Z</option>
               <option value="price_asc">₹ Low–High</option>
               <option value="price_desc">₹ High–Low</option>
-              <option value="stock">Stock</option>
+              <option value="stock">{i18n.t('ui.stock')}</option>
             </select>
           </div>
         </div>
         <div className="flex items-center justify-between mt-3 pt-2.5 border-t border-surface-border text-xs text-slate-500">
-          <span>Showing {visibleProducts.length} approved product(s)</span>
+          <span>{i18n.t('ui.showingApprovedProducts', { count: visibleProducts.length })}</span>
           <button
             type="button"
             onClick={() => setWishlistOnly(!wishlistOnly)}
@@ -414,7 +461,7 @@ export const BazarStorefrontPage: React.FC = () => {
                     <div className="flex items-end justify-between">
                       <div className="text-[11px] font-mono text-navy-700">{p.itemCode}</div>
                       <Badge tone={availableQty <= 0 ? 'red' : lowStock ? 'amber' : 'green'}>
-                        {availableQty <= 0 ? 'Out of stock' : `${availableQty} × ${bazarPackLabel(p.weight, p.unit)} left`}
+                        {availableQty <= 0 ? i18n.t('ui.outOfStock') : i18n.t('ui.leftCount', { qty: availableQty, pack: bazarPackLabel(p.weight, p.unit) })}
                       </Badge>
                     </div>
                   </div>
@@ -449,8 +496,7 @@ export const BazarStorefrontPage: React.FC = () => {
 
                 <div className="px-3.5 pb-3.5 pt-2 border-t border-surface-border flex items-center gap-2">
                   <Button size="sm" variant="outline" onClick={() => setDetailProduct(p)}>
-                    <Eye className="w-3.5 h-3.5" /> Details
-                  </Button>
+                    <Eye className="w-3.5 h-3.5" /> {i18n.t('ui.details')} </Button>
                   {inCart ? (
                     <div className="flex-1 flex items-center justify-between border border-navy-600 rounded-lg px-2 py-1 bg-navy-50">
                       <button type="button" onClick={() => updateCartQty(p.id, inCart.quantity - 1)} className="p-0.5 text-navy-800"><Minus className="w-3.5 h-3.5" /></button>
@@ -481,22 +527,22 @@ export const BazarStorefrontPage: React.FC = () => {
             <div className="space-y-3 text-xs">
               <p className="text-slate-700 leading-relaxed">{detailProduct.description}</p>
               <div className="grid grid-cols-2 gap-2 bg-surface-muted p-3 rounded-lg">
-                <div><span className="text-slate-500">Category Group:</span> <strong>{detailProduct.groupCode}</strong></div>
-                <div><span className="text-slate-500">SKU / Barcode:</span> <strong>{detailProduct.sku}</strong></div>
-                <div><span className="text-slate-500">Pack Weight / Unit:</span> <strong>{detailProduct.weight} ({detailProduct.unit})</strong></div>
-                <div><span className="text-slate-500">Available Stock:</span> <strong>{stockOf(detailProduct)} × {bazarPackLabel(detailProduct.weight, detailProduct.unit)}</strong></div>
-                <div><span className="text-slate-500">Retail Price:</span> <strong>{formatCurrency(detailProduct.retailRatePaise)} / {bazarPackLabel(detailProduct.weight, detailProduct.unit)}</strong></div>
-                {showWholesale && <div><span className="text-slate-500">Wholesale Price:</span> <strong>{formatCurrency(detailProduct.wholesaleRatePaise)} / {bazarPackLabel(detailProduct.weight, detailProduct.unit)}</strong></div>}
-                <div><span className="text-slate-500">MRP:</span> <strong>{formatCurrency(detailProduct.mrpPaise)}</strong></div>
-                <div><span className="text-slate-500">GST Rate:</span> <strong>{detailProduct.gstPercent}%</strong></div>
+                <div><span className="text-slate-500">{i18n.t('ui.categoryGroup3dce')}</span> <strong>{detailProduct.groupCode}</strong></div>
+                <div><span className="text-slate-500">{i18n.t('ui.skuBarcode')}</span> <strong>{detailProduct.sku}</strong></div>
+                <div><span className="text-slate-500">{i18n.t('ui.packWeightUnit')}</span> <strong>{detailProduct.weight} ({detailProduct.unit})</strong></div>
+                <div><span className="text-slate-500">{i18n.t('ui.availableStock')}</span> <strong>{stockOf(detailProduct)} × {bazarPackLabel(detailProduct.weight, detailProduct.unit)}</strong></div>
+                <div><span className="text-slate-500">{i18n.t('ui.retailPrice')}</span> <strong>{formatCurrency(detailProduct.retailRatePaise)} / {bazarPackLabel(detailProduct.weight, detailProduct.unit)}</strong></div>
+                {showWholesale && <div><span className="text-slate-500">{i18n.t('ui.wholesalePrice')}</span> <strong>{formatCurrency(detailProduct.wholesaleRatePaise)} / {bazarPackLabel(detailProduct.weight, detailProduct.unit)}</strong></div>}
+                <div><span className="text-slate-500">{i18n.t('ui.mrp4287')}</span> <strong>{formatCurrency(detailProduct.mrpPaise)}</strong></div>
+                <div><span className="text-slate-500">{i18n.t('ui.gstRate')}</span> <strong>{detailProduct.gstPercent}%</strong></div>
               </div>
               <div className="p-3 rounded-lg border border-surface-border">
-                <div className="font-semibold text-navy-900">Selling SHG Enterprise</div>
+                <div className="font-semibold text-navy-900">{i18n.t('ui.sellingShgEnterprise')}</div>
                 <div className="text-slate-700 mt-0.5">{seller?.shopNameEn || seller?.memberNameEn}</div>
                 <div className="text-slate-500">{seller?.shgNameEn} • {seller?.clusterNameEn}</div>
               </div>
               <div className="flex justify-end gap-2 pt-2">
-                <Button variant="outline" size="sm" onClick={() => setDetailProduct(null)}>Close</Button>
+                <Button variant="outline" size="sm" onClick={() => setDetailProduct(null)}>{i18n.t('app.close')}</Button>
                 <Button size="sm" disabled={stockOf(detailProduct) <= 0} onClick={() => { addToCart(detailProduct); setDetailProduct(null); }}>
                   <ShoppingCart className="w-4 h-4" /> {t('bazar.addToCart')}
                 </Button>
@@ -506,11 +552,11 @@ export const BazarStorefrontPage: React.FC = () => {
         })()}
       </Modal>
 
-      <Modal open={cartOpen} onClose={() => setCartOpen(false)} title={`${t('bazar.cart')} (${cartTotalCount} items)`} size="lg">
+      <Modal open={cartOpen} onClose={() => setCartOpen(false)} title={i18n.t('ui.cartItems', { cart: t('bazar.cart'), count: cartTotalCount })} size="lg">
         {cartDetails.length === 0 ? (
           <div className="py-10 text-center space-y-2 text-slate-500 text-sm">
             <Package className="w-8 h-8 mx-auto text-slate-400" />
-            <p>Your Bazar cart is empty.</p>
+            <p>{i18n.t('ui.yourBazarCartIsEmpty')}</p>
           </div>
         ) : (
           <form onSubmit={handlePlaceOrders} className="space-y-4">
@@ -519,7 +565,7 @@ export const BazarStorefrontPage: React.FC = () => {
                 <div key={item.productId} className="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-lg border border-surface-border">
                   <div className="min-w-0 flex-1">
                     <div className="text-xs font-semibold text-navy-900 truncate">{language === 'mr' ? item.product.nameMr : item.product.nameEn}</div>
-                    <div className="text-[11px] text-slate-500">Seller: {item.seller?.shopNameEn || item.seller?.memberNameEn} • {formatCurrency(item.unitRate)} / {bazarPackLabel(item.product.weight, item.product.unit)} + GST {item.product.gstPercent}%</div>
+                    <div className="text-[11px] text-slate-500">{i18n.t('ui.sellerRatePackGst', { seller: item.seller?.shopNameEn || item.seller?.memberNameEn, rate: formatCurrency(item.unitRate), pack: bazarPackLabel(item.product.weight, item.product.unit), gst: item.product.gstPercent })}</div>
                   </div>
                   <div className="flex items-center gap-2">
                     <button type="button" onClick={() => updateCartQty(item.productId, item.quantity - 1)} className="p-1 rounded border border-surface-border"><Minus className="w-3 h-3" /></button>
@@ -533,18 +579,18 @@ export const BazarStorefrontPage: React.FC = () => {
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2 border-t border-surface-border">
-              <FormField label="Expected Delivery Date" required>
+              <FormField label={i18n.t('ui.expectedDeliveryDate')} required>
                 <input type="date" className={inputCls} value={deliveryDate} onChange={(e) => setDeliveryDate(e.target.value)} required />
               </FormField>
-              <FormField label="Payment Mode" required>
+              <FormField label={i18n.t('finance.paymentMode')} required>
                 <select className={inputCls} value={paymentMode} onChange={(e) => setPaymentMode(e.target.value as BazarOrder['paymentMode'])}>
-                  <option value="bank">Bank Transfer / NEFT</option>
+                  <option value="bank">{i18n.t('ui.bankTransferNeft')}</option>
                   <option value="upi">UPI</option>
-                  <option value="cash">Cash on Settlement</option>
-                  {settings.allowCreditSales && <option value="credit">Authorized Credit</option>}
+                  <option value="cash">{i18n.t('ui.cashOnSettlement')}</option>
+                  {settings.allowCreditSales && <option value="credit">{i18n.t('ui.authorizedCredit')}</option>}
                 </select>
               </FormField>
-              <FormField label="Order Classification">
+              <FormField label={i18n.t('ui.orderClassification')}>
                 <label className="flex items-center gap-2 h-9 text-xs text-slate-700">
                   <input type="checkbox" checked={isBulkOrder} onChange={(e) => setIsBulkOrder(e.target.checked)} />
                   <span>Mark as Bulk Order (Approval Queue; wholesale rate needs SHG/Cluster buyer)</span>
@@ -552,17 +598,17 @@ export const BazarStorefrontPage: React.FC = () => {
               </FormField>
             </div>
 
-            <FormField label="Delivery Address" required>
+            <FormField label={i18n.t('ui.deliveryAddress')} required>
               <input className={inputCls} value={deliveryAddress} onChange={(e) => setDeliveryAddress(e.target.value)} required />
             </FormField>
 
             <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-surface-border">
               <div>
-                <div className="text-[11px] text-slate-500">Orders are automatically split per Seller SHG</div>
+                <div className="text-[11px] text-slate-500">{i18n.t('ui.ordersAreAutomaticallySplitPerSellerShg')}</div>
                 <div className="text-base font-bold text-navy-900">Grand Total: {formatCurrency(cartGrandTotalPaise)}</div>
               </div>
               <div className="flex gap-2">
-                <Button type="button" variant="outline" size="sm" onClick={() => setCartOpen(false)}>Continue Browsing</Button>
+                <Button type="button" variant="outline" size="sm" onClick={() => setCartOpen(false)}>{i18n.t('ui.continueBrowsing')}</Button>
                 <Button type="submit" size="sm"><CheckCircle2 className="w-4 h-4" /> {t('bazar.checkout')}</Button>
               </div>
             </div>

@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import i18n from '../../i18n';
 import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import {
@@ -51,7 +52,7 @@ export const BazarLoginPage: React.FC = () => {
       landing?.preferredRole ? [landing.preferredRole] : undefined
     );
     if (!res.ok || !res.user) {
-      setError(res.error || 'Invalid credentials');
+      setError(res.error || i18n.t('ui.invalidCredentials'));
       return;
     }
     navigate(landingForUser(res.user).route);
@@ -79,66 +80,66 @@ export const BazarLoginPage: React.FC = () => {
 
   const bazarQuickLogins = [
     {
-      title: 'Bazar Administrator',
+      title: i18n.t('ui.bazarAdministrator'),
       titleMr: 'बाजार प्रशासक',
       userId: 'usr_bazar_admin',
-      badge: 'Full Bazar & Approvals',
+      badge: i18n.t('ui.fullBazarApprovals'),
       target: '/bazar',
     },
     {
-      title: 'Bazar Manager / Org Admin',
+      title: i18n.t('ui.bazarManagerOrgAdmin'),
       titleMr: 'बाजार व्यवस्थापक',
       userId: 'usr_orgadmin_a',
       badge: 'Sahyadri Federation',
       target: '/bazar',
     },
     {
-      title: 'Bazar Checker (Approvals)',
+      title: i18n.t('ui.bazarCheckerApprovals'),
       titleMr: 'बाजार तपासणी अधिकारी',
       userId: 'usr_bazar_checker',
-      badge: 'Purchase Bill Checker',
+      badge: i18n.t('ui.purchaseBillChecker'),
       target: '/bazar/reports',
     },
     {
-      title: 'Purchase Department',
+      title: i18n.t('ui.purchaseDepartment'),
       titleMr: 'खरेदी विभाग',
       userId: 'usr_bazar_purchase',
-      badge: 'Bills, Inward & Creditors',
+      badge: i18n.t('ui.billsInwardCreditors'),
       target: '/bazar/purchase',
     },
     {
-      title: 'Inventory Manager',
+      title: i18n.t('ui.inventoryManager'),
       titleMr: 'साठा व्यवस्थापक',
       userId: 'usr_bazar_inventory',
-      badge: 'Stock, Scrap & Transfers',
+      badge: i18n.t('ui.stockScrapTransfers'),
       target: '/bazar/purchase',
     },
     {
-      title: 'Registered Member Seller',
+      title: i18n.t('ui.registeredMemberSeller'),
       titleMr: 'नोंदणीकृत विक्रेता सदस्या',
       userId: 'usr_shg_a',
       badge: 'Pragati Spices (Seller)',
       target: '/bazar/sellers',
     },
     {
-      title: 'SHG Representative',
+      title: i18n.t('ui.shgRepresentative'),
       titleMr: 'बचत गट प्रतिनिधी',
       userId: 'usr_acct_a',
-      badge: 'SHG Bulk & Demands',
+      badge: i18n.t('ui.shgBulkDemands'),
       target: '/bazar/storefront',
     },
     {
-      title: 'Cluster Representative',
+      title: i18n.t('ui.clusterRepresentative'),
       titleMr: 'समूह प्रतिनिधी',
       userId: 'usr_cluster_a',
-      badge: 'Cluster Bulk Orders',
+      badge: i18n.t('ui.clusterBulkOrders'),
       target: '/bazar/storefront',
     },
     {
-      title: 'Registered Member Buyer',
+      title: i18n.t('ui.registeredMemberBuyer'),
       titleMr: 'नोंदणीकृत सदस्य खरेदीदार',
       userId: 'usr_member_a',
-      badge: 'Member Storefront & Cart',
+      badge: i18n.t('ui.memberStorefrontCart'),
       target: '/bazar/storefront',
     },
   ];
@@ -162,8 +163,7 @@ export const BazarLoginPage: React.FC = () => {
           <div className="flex items-center gap-2">
             <LanguageToggle compact />
             <Button variant="outline" size="sm" onClick={() => navigate('/login')}>
-              <ArrowLeft className="w-3.5 h-3.5" /> ERP Login
-            </Button>
+              <ArrowLeft className="w-3.5 h-3.5" /> {i18n.t('ui.erpLogin')} </Button>
           </div>
         </div>
 
@@ -171,15 +171,15 @@ export const BazarLoginPage: React.FC = () => {
           <Card
             className="lg:col-span-2"
             title={t('bazar.loginTitle')}
-            subtitle={language === 'mr' ? 'विद्यमान ईआरपी लॉगिन वापरून बाजार पोर्टलमध्ये प्रवेश करा' : 'Sign in with your existing ERP credentials — no separate password'}
+            subtitle={i18n.t('ui.signInErpCredentials')}
           >
             <div className="mb-3 rounded-lg bg-navy-50 border border-navy-200 px-3 py-2 text-[11px] text-navy-800 flex items-center gap-2">
               <ShieldCheck className="w-4 h-4 text-emerald-700 shrink-0" />
-              <span>Integrated with ERP Member, SHG, Cluster & RBAC Master</span>
+              <span>{i18n.t('ui.integratedWithErpMemberShgClusterRbacMaster')}</span>
             </div>
 
             <form onSubmit={handleSubmit} className="space-y-3.5">
-              <FormField label="Registered ERP Email" required>
+              <FormField label={i18n.t('ui.registeredErpEmail')} required>
                 <input
                   type="email"
                   className={inputCls}
@@ -188,7 +188,7 @@ export const BazarLoginPage: React.FC = () => {
                   required
                 />
               </FormField>
-              <FormField label="ERP Password (demo123)" required>
+              <FormField label={i18n.t('ui.erpPasswordDemo123')} required>
                 <input
                   type="password"
                   className={inputCls}
@@ -206,20 +206,18 @@ export const BazarLoginPage: React.FC = () => {
             <div className="mt-4 pt-4 border-t border-surface-border text-xs text-slate-500 space-y-1.5">
               <div className="flex items-center gap-2">
                 <ShoppingBag className="w-3.5 h-3.5 text-navy-700" />
-                <span>Internal Member-to-Member, SHG & Cluster Trade</span>
+                <span>{i18n.t('ui.internalMemberToMemberShgClusterTrade')}</span>
               </div>
               <div className="flex items-center gap-2">
                 <Truck className="w-3.5 h-3.5 text-navy-700" />
-                <span>Strict Tenant Isolation & Maker-Checker Controls</span>
+                <span>{i18n.t('ui.strictTenantIsolationMakerCheckerControls')}</span>
               </div>
             </div>
           </Card>
 
           <Card
             className="lg:col-span-3"
-            title="Role-Wise Quick Bazar Sign-In (Demo)"
-            subtitle="Click any Bazar role below to enter with mapped ERP user, tenant scope & permissions"
-          >
+            title={i18n.t('ui.roleWiseQuickBazarSignInDemo')} subtitle={i18n.t('ui.clickAnyBazarRoleBelowToEnterWithMappedErpUs58703d')}>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
               {bazarQuickLogins.map((q) => {
                 const usr = db.users.find((u) => u.id === q.userId);
@@ -241,7 +239,7 @@ export const BazarLoginPage: React.FC = () => {
                       </div>
                       <Users className="w-4 h-4 text-navy-700 shrink-0" />
                     </div>
-                    <Badge tone="navy">{usr ? q.badge : 'Unavailable in this demo data'}</Badge>
+                    <Badge tone="navy">{usr ? q.badge : i18n.t('ui.unavailableDemoData')}</Badge>
                   </button>
                 );
               })}

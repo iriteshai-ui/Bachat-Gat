@@ -22,15 +22,15 @@ export const LandingPage: React.FC = () => {
   const { loginAsUser, language } = useApp();
 
   const demoCards = [
-    { userId: 'usr_platform_admin', role: 'Platform Super Admin', roleMr: 'प्लॅटफॉर्म सुपर प्रशासक', name: 'Vikramaditya Joshi', target: '/app/platform', org: 'All Tenants (Platform)' },
-    { userId: 'usr_orgadmin_a', role: 'Organization Admin (Org A)', roleMr: 'संस्था प्रशासक (सह्याद्री)', name: 'Anjali Deshmukh', target: '/app', org: 'Sahyadri Mahasangh' },
-    { userId: 'usr_orgadmin_b', role: 'Organization Admin (Org B)', roleMr: 'संस्था प्रशासक (विदर्भ)', name: 'Rajeshwari Patil', target: '/app', org: 'Vidarbha Sangh' },
-    { userId: 'usr_cluster_a', role: 'Cluster Admin', roleMr: 'समूह प्रशासक (हवेली)', name: 'Meera Pawar', target: '/app', org: 'Haveli Cluster Only' },
-    { userId: 'usr_shg_a', role: 'SHG Admin', roleMr: 'बचत गट प्रशासक', name: 'Sunita Jadhav', target: '/app', org: 'Pragati SHG Only' },
-    { userId: 'usr_acct_a', role: 'Accountant (Maker)', roleMr: 'लेखापाल (मेकर)', name: 'Sneha Kulkarni', target: '/app/transactions', org: 'Creates Vouchers' },
-    { userId: 'usr_treas_a', role: 'Treasurer (Checker)', roleMr: 'खजिनदार (चेकर)', name: 'Kavita Shinde', target: '/app/approvals', org: 'Approves Vouchers' },
-    { userId: 'usr_audit_a', role: 'Auditor (Read-Only)', roleMr: 'लेखापरीक्षक', name: 'CA Prakash Sane', target: '/app/reports', org: 'Read-Only Access' },
-    { userId: 'usr_member_a', role: 'Member Self-Service', roleMr: 'सदस्य पोर्टल', name: 'Pooja Bhosale', target: '/member', org: 'Own Data Only' },
+    { userId: 'usr_platform_admin', role: 'Platform Super Admin', roleMr: 'प्लॅटफॉर्म सुपर प्रशासक', name: 'Vikramaditya Joshi', target: '/app/platform', org: 'All Tenants (Platform)', orgMr: 'सर्व टेनंट (प्लॅटफॉर्म)' },
+    { userId: 'usr_orgadmin_a', role: 'Organization Admin (Org A)', roleMr: 'संस्था प्रशासक (सह्याद्री)', name: 'Anjali Deshmukh', target: '/app', org: 'Sahyadri Mahasangh', orgMr: 'सह्याद्री महासंघ' },
+    { userId: 'usr_orgadmin_b', role: 'Organization Admin (Org B)', roleMr: 'संस्था प्रशासक (विदर्भ)', name: 'Rajeshwari Patil', target: '/app', org: 'Vidarbha Sangh', orgMr: 'विदर्भ संघ' },
+    { userId: 'usr_cluster_a', role: 'Cluster Admin', roleMr: 'समूह प्रशासक (हवेली)', name: 'Meera Pawar', target: '/app', org: 'Haveli Cluster Only', orgMr: 'फक्त हवेली समूह' },
+    { userId: 'usr_shg_a', role: 'SHG Admin', roleMr: 'बचत गट प्रशासक', name: 'Sunita Jadhav', target: '/app', org: 'Pragati SHG Only', orgMr: 'फक्त प्रगती बचत गट' },
+    { userId: 'usr_acct_a', role: 'Accountant (Maker)', roleMr: 'लेखापाल (मेकर)', name: 'Sneha Kulkarni', target: '/app/transactions', org: 'Creates Vouchers', orgMr: 'व्हाउचर तयार करतात' },
+    { userId: 'usr_treas_a', role: 'Treasurer (Checker)', roleMr: 'खजिनदार (चेकर)', name: 'Kavita Shinde', target: '/app/approvals', org: 'Approves Vouchers', orgMr: 'व्हाउचर मंजूर करतात' },
+    { userId: 'usr_audit_a', role: 'Auditor (Read-Only)', roleMr: 'लेखापरीक्षक', name: 'CA Prakash Sane', target: '/app/reports', org: 'Read-Only Access', orgMr: 'फक्त वाचण्याचा प्रवेश' },
+    { userId: 'usr_member_a', role: 'Member Self-Service', roleMr: 'सदस्य पोर्टल', name: 'Pooja Bhosale', target: '/member', org: 'Own Data Only', orgMr: 'फक्त स्वतःचा डेटा' },
   ];
 
   return (
@@ -173,7 +173,7 @@ export const LandingPage: React.FC = () => {
                   </span>
                 </div>
                 <p className="text-xs text-slate-500 mt-1">
-                  {c.name} • <span className="text-navy-700 font-medium">{c.org}</span>
+                  {c.name} • <span className="text-navy-700 font-medium">{language === 'mr' ? c.orgMr : c.org}</span>
                 </p>
               </div>
               <ArrowRight className="w-4 h-4 text-slate-400 group-hover:text-navy-800 group-hover:translate-x-0.5 transition-all shrink-0" />
@@ -183,7 +183,7 @@ export const LandingPage: React.FC = () => {
       </section>
 
       <footer className="mt-auto bg-white border-t border-surface-border py-5 px-4 text-center text-xs text-slate-500">
-        {t('app.name')} v2.0 • Repository Pattern Ready for Supabase PostgreSQL + RLS
+        {t('app.name')} {t('ui.footerReady')}
       </footer>
     </div>
   );

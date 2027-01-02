@@ -1,7 +1,28 @@
 import React from 'react';
+import i18n from '../../i18n';
 import { useTranslation } from 'react-i18next';
 import { AlertCircle, CheckCircle2, Globe, Info, Lock, X } from 'lucide-react';
 import { useApp } from '../../services/appContext';
+
+// Domain/services return English reason strings (some are compared in logic,
+// e.g. approval-limit checks), so translate known reasons at display time only.
+const REASON_MESSAGE_KEYS: Record<string, string> = {
+  'Not authenticated': 'ui.reasonNotAuthenticated',
+  'No active role assigned': 'ui.reasonNoActiveRole',
+  'Cross-tenant access denied': 'ui.reasonCrossTenant',
+  'Maker-checker policy prevents self-approval': 'ui.reasonMakerCheckerSelf',
+  'Outside assigned cluster scope': 'ui.reasonOutsideCluster',
+  'Outside assigned SHG scope': 'ui.reasonOutsideShg',
+  'Members can only access their own record': 'ui.reasonOwnRecordOnly',
+  'Exceeds role approval amount limit': 'ui.reasonExceedsApprovalLimit',
+  'Exceeds role transaction amount limit': 'ui.reasonExceedsTxLimit',
+  'Your role does not have export permission for this data.': 'ui.reasonNoExportPermission',
+};
+
+export const translateReasonMessage = (message: string): string => {
+  const key = REASON_MESSAGE_KEYS[message];
+  return key ? i18n.t(key) : message;
+};
 
 export const Button: React.FC<
   React.ButtonHTMLAttributes<HTMLButtonElement> & {
@@ -120,6 +141,24 @@ export const StatusBadge: React.FC<{ status: string }> = ({ status }) => {
     inactive: 'slate',
     dormant: 'slate',
     draft: 'slate',
+    accepted: 'green',
+    confirmed: 'green',
+    delivered: 'green',
+    completed: 'green',
+    paid: 'green',
+    processing: 'blue',
+    ready_for_delivery: 'blue',
+    dispatched: 'blue',
+    order_submitted: 'blue',
+    seller_review: 'amber',
+    partially_fulfilled: 'amber',
+    partial: 'amber',
+    cancelled: 'red',
+    past_due: 'red',
+    refunded: 'slate',
+    trial: 'blue',
+    open: 'green',
+    premature_closed: 'slate',
   };
   return <Badge tone={toneMap[status] || 'slate'}>{t(`status.${status}`, status)}</Badge>;
 };
@@ -150,8 +189,7 @@ export const Modal: React.FC<{
           <button
             onClick={onClose}
             className="p-1.5 rounded-lg text-slate-400 hover:text-navy-800 hover:bg-slate-100"
-            aria-label="Close"
-          >
+            aria-label={i18n.t('app.close')}>
             <X className="w-4 h-4" />
           </button>
         </div>
@@ -234,7 +272,7 @@ export const AccessRestricted: React.FC<{ reason?: string }> = ({ reason }) => {
         <Lock className="w-5 h-5" />
       </div>
       <h2 className="text-base font-semibold text-navy-900">{t('app.restricted')}</h2>
-      <p className="text-sm text-slate-600 mt-1">{reason || t('app.restrictedDesc')}</p>
+      <p className="text-sm text-slate-600 mt-1">{reason ? translateReasonMessage(reason) : t('app.restrictedDesc')}</p>
     </div>
   );
 };
@@ -262,7 +300,7 @@ export const ToastContainer: React.FC = () => {
           className={`pointer-events-auto flex items-center gap-2.5 px-4 py-3 rounded-lg border shadow-elevated text-xs font-medium ${styles[toast.type]}`}
         >
           {icons[toast.type]}
-          <span className="flex-1">{toast.message}</span>
+          <span className="flex-1">{translateReasonMessage(toast.message)}</span>
           <button onClick={() => dismissToast(toast.id)} className="opacity-70 hover:opacity-100">
             <X className="w-3.5 h-3.5" />
           </button>

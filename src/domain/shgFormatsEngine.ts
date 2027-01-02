@@ -538,6 +538,9 @@ export interface OfficialStatementsBundle {
     totalReceiptsSidePaise: number;
     totalPaymentsSidePaise: number;
     reconciles: boolean;
+    /** Bazar trading flows shown on their own row, excluded from SHG heads. */
+    bazarReceiptsPaise: number;
+    bazarPaymentsPaise: number;
   };
   format5: {
     meta: ShgFormatHeaderMeta;
@@ -584,10 +587,36 @@ export function computeOfficialStatementsFormats4To7(params: {
   };
 
   const fs = deriveFinancialStatements(accountHeads, transactions, filter);
-  const tb = computeTrialBalance(accountHeads, transactions, filter);
-  const rp = fs.receiptsAndPayments;
+  // Format 6 is a Trial Balance of CLOSING balances as of toDate, not
+  // period movement: omit fromDate so the balance is opening (all
+  // postings before fromDate) + movement in the period. Passing
+  // fromDate here previously showed movement only and did not tie to
+  // the Format 7 Balance Sheet.
+  const tb = computeTrialBalance(accountHeads, transactions, { ...filter, fromDate: undefined });
   const pl = fs.incomeAndExpenditure;
   const bs = fs.balanceSheet;
+
+  // Format 4 (SHG Receipts & Payments) must not bury Bazar trading
+  // flows inside SHG heads: Bazar vouchers post as type
+  // 'expense'/'other_receipt' and are identifiable only by their
+  // bazar_* referenceEntityType. Derive R&P separately for non-Bazar
+  // and Bazar vouchers, show Bazar as its own clearly-labelled rows,
+  // and keep opening/closing cash+bank from ALL vouchers so the
+  // statement still reconciles to the GL cash/bank balances.
+  const isBazarTx = (tx: FinancialTransaction) =>
+    Boolean(tx.referenceEntityType?.startsWith('bazar_'));
+  const rp = deriveFinancialStatements(
+    accountHeads,
+    transactions.filter((tx) => !isBazarTx(tx)),
+    filter
+  ).receiptsAndPayments;
+  const bazarRp = deriveFinancialStatements(
+    accountHeads,
+    transactions.filter(isBazarTx),
+    filter
+  ).receiptsAndPayments;
+  const bazarReceiptsPaise = bazarRp.totalReceiptsPaise;
+  const bazarPaymentsPaise = bazarRp.totalPaymentsPaise;
 
   // Helpers to pull R&P buckets cleanly
   const rAmt = (code: string) => rp.receipts.find((r) => r.code === code)?.amountPaise || 0;
@@ -596,12 +625,21 @@ export function computeOfficialStatementsFormats4To7(params: {
   // Note: On SHG Receipts & Payment Statement (Format 4):
   // Left (Debit Side - Receipts): Member's Saving, Bank Loan, Member's Loan Interest (or Repayment recovery),
   // Bank Saving Interest, Fixed Deposit (Matured), Other Receipts, plus Opening Cash+Bank + Member Loan Recovery if any.
-  const openingCashBank = rp.openingCashPaise + rp.openingBankPaise;
+  // Opening/closing cash+bank are the real GL balances (all vouchers,
+  // Bazar included); only the period receipt/payment heads are split.
+  const totalRp = fs.receiptsAndPayments;
+  const openingCashBank = totalRp.openingCashPaise + totalRp.openingBankPaise;
   const memberLoanPrincipalAndIntRecovery = rAmt('RP-02');
   const dividendPaid = pAmt('PM-07');
   const fdInvested = pAmt('PM-06');
   const savingsRefund = pAmt('PM-02');
   const otherReceiptsExtra = rAmt('RP-05') + memberLoanPrincipalAndIntRecovery;
+  const otherReceiptLines = rp.receipts.filter(
+    (r) => !['RP-01', 'RP-02', 'RP-03', 'RP-04', 'RP-05', 'RP-06', 'RP-07'].includes(r.code)
+  );
+  const otherPaymentLines = rp.payments.filter(
+    (p) => !['PM-01', 'PM-02', 'PM-03', 'PM-04', 'PM-05', 'PM-06', 'PM-07'].includes(p.code)
+  );
 
   const format4Rows: Format4RowPair[] = [
     {
@@ -647,7 +685,7 @@ export function computeOfficialStatementsFormats4To7(params: {
       receiptAmountPaise: rAmt('RP-07'),
       paymentLabelEn: 'Bank A/c Closing Balance',
       paymentLabelMr: 'बँक खाते अखेरची शिल्लक',
-      paymentAmountPaise: rp.closingBankPaise,
+      paymentAmountPaise: totalRp.closingBankPaise,
     },
     {
       srNo: 6,
@@ -656,7 +694,7 @@ export function computeOfficialStatementsFormats4To7(params: {
       receiptAmountPaise: otherReceiptsExtra,
       paymentLabelEn: 'Cash in Hand',
       paymentLabelMr: 'रोख शिल्लक',
-      paymentAmountPaise: rp.closingCashPaise,
+      paymentAmountPaise: totalRp.closingCashPaise,
     },
     {
       srNo: 7,
@@ -668,19 +706,34 @@ export function computeOfficialStatementsFormats4To7(params: {
       paymentAmountPaise: savingsRefund + dividendPaid,
     },
     {
+      // Unknown / unmapped receipt & payment types (RP-99 buckets,
+      // reversals landing on the opposite side, journal/bank-transfer
+      // types with a net cash/bank flow) are never silently dropped:
+      // they are bucketed here as Other, named by their actual type.
       srNo: 8,
-      receiptLabelEn: 'Other Cash/Bank Adjustments',
-      receiptLabelMr: 'इतर समायोजन जमा',
-      receiptAmountPaise: rp.receipts
-        .filter((r) => !['RP-01', 'RP-02', 'RP-03', 'RP-04', 'RP-05', 'RP-06', 'RP-07'].includes(r.code))
-        .reduce((s, r) => s + r.amountPaise, 0),
-      paymentLabelEn: 'Fixed Deposit Invested / Other',
-      paymentLabelMr: 'मुदत ठेव गुंतवणूक / इतर',
+      receiptLabelEn: otherReceiptLines.length
+        ? `Other Receipts (${otherReceiptLines.map((r) => r.nameEn).join(', ')})`
+        : 'Other Receipts',
+      receiptLabelMr: 'इतर जमा',
+      receiptAmountPaise: otherReceiptLines.reduce((s, r) => s + r.amountPaise, 0),
+      paymentLabelEn: otherPaymentLines.length
+        ? `Fixed Deposit Invested / Other Payments (${otherPaymentLines.map((p) => p.nameEn).join(', ')})`
+        : 'Fixed Deposit Invested / Other Payments',
+      paymentLabelMr: 'मुदत ठेव गुंतवणूक / इतर शोधन',
       paymentAmountPaise:
-        fdInvested +
-        rp.payments
-          .filter((p) => !['PM-01', 'PM-02', 'PM-03', 'PM-04', 'PM-05', 'PM-06', 'PM-07'].includes(p.code))
-          .reduce((s, p) => s + p.amountPaise, 0),
+        fdInvested + otherPaymentLines.reduce((s, p) => s + p.amountPaise, 0),
+    },
+    {
+      // Bazar trading cash/bank flows, separated from SHG heads above
+      // (see isBazarTx). Included in the totals so both sides still
+      // reconcile to opening/closing GL cash+bank.
+      srNo: 9,
+      receiptLabelEn: 'Bazar Trading Receipts (separate from SHG)',
+      receiptLabelMr: 'बाजार व्यापार जमा (गटापासून वेगळे)',
+      receiptAmountPaise: bazarReceiptsPaise,
+      paymentLabelEn: 'Bazar Trading Payments (separate from SHG)',
+      paymentLabelMr: 'बाजार व्यापार शोधन (गटापासून वेगळे)',
+      paymentAmountPaise: bazarPaymentsPaise,
     },
   ];
 
@@ -889,6 +942,8 @@ export function computeOfficialStatementsFormats4To7(params: {
       totalReceiptsSidePaise,
       totalPaymentsSidePaise,
       reconciles: totalReceiptsSidePaise === totalPaymentsSidePaise,
+      bazarReceiptsPaise,
+      bazarPaymentsPaise,
     },
     format5: {
       meta,

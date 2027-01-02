@@ -32,7 +32,12 @@ function guardFormula(str: string): string {
   return /^[=+@]/.test(str) || /^-[^\d.]/.test(str) ? `'${str}` : str;
 }
 
-export function exportToCsv(filename: string, headers: string[], rows: ExportCell[][]) {
+export function exportToCsv(
+  filename: string,
+  headers: string[],
+  rows: ExportCell[][],
+  footerRow?: ExportCell[]
+) {
   const escape = (v: ExportCell) => {
     const str = guardFormula(v === null || v === undefined ? '' : String(v));
     if (/[",\n\r]/.test(str)) {
@@ -41,7 +46,14 @@ export function exportToCsv(filename: string, headers: string[], rows: ExportCel
     return str;
   };
   const safeRows = maskAccountColumns(headers, rows);
-  const lines = [headers.map(escape).join(','), ...safeRows.map((r) => r.map(escape).join(','))];
+  // Totals/footer row the caller shows on screen must reach the CSV
+  // too (previously only Excel exports carried it).
+  const safeFooter = footerRow ? maskAccountColumns(headers, [footerRow])[0] : undefined;
+  const lines = [
+    headers.map(escape).join(','),
+    ...safeRows.map((r) => r.map(escape).join(',')),
+    ...(safeFooter ? [safeFooter.map(escape).join(',')] : []),
+  ];
   const bom = '\uFEFF'; // Ensures Excel renders Marathi Devanagari cleanly
   const blob = new Blob([bom + lines.join('\r\n')], { type: 'text/csv;charset=utf-8;' });
   const url = URL.createObjectURL(blob);

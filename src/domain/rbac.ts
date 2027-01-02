@@ -448,22 +448,103 @@ export function preferredRoleForRoute(route: string, roleCodes: string[]): strin
   return priorities.find((c) => roleCodes.includes(c));
 }
 
+export interface ScopeRecord {
+  clusterId?: string;
+  shgId?: string;
+  memberId?: string;
+}
+
+/** Lookup tables used to resolve member -> SHG -> cluster for a record. */
+export interface ScopeLookup {
+  shgs?: { id: string; clusterId: string }[];
+  members?: { id: string; shgId: string; clusterId: string }[];
+}
+
+export function isOrgWideScope(scope: DataScope | null | undefined): boolean {
+  return scope === 'platform' || scope === 'organization';
+}
+
+/**
+ * Fill in missing scope ids from the lookup: a record tagged only
+ * with memberId gains its SHG/cluster; one tagged only with shgId
+ * gains its cluster. Without this, strict checks below would hide
+ * a cluster user's own SHG-tagged rows (or, previously, leak
+ * everyone else's).
+ */
+export function enrichScopeRecord(record: ScopeRecord, lookup?: ScopeLookup): ScopeRecord {
+  let { clusterId, shgId, memberId } = record;
+  if (memberId && (!shgId || !clusterId)) {
+    const member = lookup?.members?.find((m) => m.id === memberId);
+    if (member) {
+      shgId = shgId || member.shgId;
+      clusterId = clusterId || member.clusterId;
+    }
+  }
+  if (shgId && !clusterId) {
+    clusterId = lookup?.shgs?.find((s) => s.id === shgId)?.clusterId;
+  }
+  return { clusterId, shgId, memberId };
+}
+
+/**
+ * Strict scope check for list/report filtering: cluster/SHG/self
+ * users see ONLY records in their assigned scope. A record with no
+ * resolvable scope id (org-level row) is NOT visible to scoped
+ * users — the previous "missing id means visible" rule leaked
+ * org-wide rows into secondary tabs, exports and aggregates.
+ * Pass a lookup so member/SHG-tagged records resolve to their
+ * cluster before the cluster check.
+ */
 export function canAccessScopeRecord(
   scope: DataScope | null,
   membership: OrganizationMembership | null,
-  record: { clusterId?: string; shgId?: string; memberId?: string }
+  record: ScopeRecord,
+  lookup?: ScopeLookup
 ): boolean {
   if (!scope) return false;
-  if (scope === 'platform' || scope === 'organization') return true;
+  if (isOrgWideScope(scope)) return true;
   if (!membership) return false;
+  const rec = enrichScopeRecord(record, lookup);
   if (scope === 'cluster') {
-    return !record.clusterId || membership.assignedClusterIds.includes(record.clusterId);
+    return Boolean(
+      (rec.clusterId && membership.assignedClusterIds.includes(rec.clusterId)) ||
+        (rec.shgId && membership.assignedShgIds.includes(rec.shgId))
+    );
   }
   if (scope === 'shg') {
-    return !record.shgId || membership.assignedShgIds.includes(record.shgId);
+    return Boolean(rec.shgId && membership.assignedShgIds.includes(rec.shgId));
   }
   if (scope === 'self') {
-    return Boolean(record.memberId && membership.linkedMemberId === record.memberId);
+    return Boolean(rec.memberId && membership.linkedMemberId === rec.memberId);
+  }
+  return false;
+}
+
+/**
+ * Cluster-list visibility: a cluster is in scope when it is assigned
+ * (cluster scope), contains an assigned SHG (SHG scope), or is the
+ * linked member's cluster (self scope).
+ */
+export function canAccessCluster(
+  scope: DataScope | null,
+  membership: OrganizationMembership | null,
+  clusterId: string,
+  lookup?: ScopeLookup
+): boolean {
+  if (!scope) return false;
+  if (isOrgWideScope(scope)) return true;
+  if (!membership) return false;
+  if (scope === 'cluster') return membership.assignedClusterIds.includes(clusterId);
+  if (scope === 'shg') {
+    return Boolean(
+      lookup?.shgs?.some(
+        (s) => s.clusterId === clusterId && membership.assignedShgIds.includes(s.id)
+      )
+    );
+  }
+  if (scope === 'self') {
+    const member = lookup?.members?.find((m) => m.id === membership.linkedMemberId);
+    return member?.clusterId === clusterId;
   }
   return false;
 }

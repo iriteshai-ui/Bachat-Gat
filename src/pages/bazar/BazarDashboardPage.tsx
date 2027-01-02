@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react';
+import i18n from '../../i18n';
 import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import {
@@ -55,14 +56,21 @@ export const BazarDashboardPage: React.FC = () => {
     can('bazar_seller', 'view').allowed;
 
   const orgId = currentOrg?.id || '';
+  const linkedMember = currentMembership?.linkedMemberId
+    ? db.members.find((m) => m.id === currentMembership.linkedMemberId)
+    : undefined;
   const clusters = useMemo(
     () =>
       db.clusters.filter(
         (c) =>
           c.organizationId === orgId &&
-          (!assignedClusterId || (currentMembership?.assignedClusterIds || []).includes(c.id))
+          (isOrgWide ||
+            assignedClusterIds.includes(c.id) ||
+            db.shgs.some((shg) => shg.clusterId === c.id && assignedShgIds.includes(shg.id)) ||
+            linkedMember?.clusterId === c.id)
       ),
-    [db.clusters, orgId, assignedClusterId, currentMembership]
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [db.clusters, db.shgs, orgId, isOrgWide, assignedClusterIds, assignedShgIds, linkedMember]
   );
 
   const shgs = useMemo(
@@ -71,9 +79,13 @@ export const BazarDashboardPage: React.FC = () => {
         (s) =>
           s.organizationId === orgId &&
           (!clusterId || s.clusterId === clusterId) &&
-          (!assignedShgId || (currentMembership?.assignedShgIds || []).includes(s.id))
+          (isOrgWide ||
+            assignedShgIds.includes(s.id) ||
+            assignedClusterIds.includes(s.clusterId) ||
+            linkedMember?.shgId === s.id)
       ),
-    [db.shgs, orgId, clusterId, assignedShgId, currentMembership]
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [db.shgs, orgId, clusterId, isOrgWide, assignedClusterIds, assignedShgIds, linkedMember]
   );
 
   const metrics = useMemo(() => {
@@ -99,8 +111,10 @@ export const BazarDashboardPage: React.FC = () => {
       organizationId: orgId,
       clusterId: clusterId || undefined,
       shgId: shgId || undefined,
-      assignedClusterIds: assignedClusterIds.length ? assignedClusterIds : undefined,
-      assignedShgIds: assignedShgIds.length ? assignedShgIds : undefined,
+      // Pass arrays (even empty) for scoped actors so aggregates
+      // never fall back to org-wide; undefined only when org-wide.
+      assignedClusterIds: isOrgWide ? undefined : assignedClusterIds,
+      assignedShgIds: isOrgWide ? undefined : assignedShgIds,
       linkedMemberId: isOrgWide ? undefined : currentMembership?.linkedMemberId,
       fromDate: fromDate || undefined,
       toDate: toDate || undefined,
@@ -158,7 +172,7 @@ export const BazarDashboardPage: React.FC = () => {
   );
 
   if (!allowedView) {
-    return <AccessRestricted reason="You do not have permission to view the Bazar Dashboard." />;
+    return <AccessRestricted reason={i18n.t('ui.noPermissionBazarDashboard')} />;
   }
 
   return (
@@ -178,8 +192,7 @@ export const BazarDashboardPage: React.FC = () => {
             </Button>
             {can('bazar_purchase', 'create').allowed && (
               <Button size="sm" onClick={() => navigate('/bazar/purchase')}>
-                <Boxes className="w-4 h-4" /> Purchase & Stock
-              </Button>
+                <Boxes className="w-4 h-4" /> {i18n.t('ui.purchaseStock')} </Button>
             )}
           </div>
         }
@@ -188,7 +201,7 @@ export const BazarDashboardPage: React.FC = () => {
       <Card>
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
           <div>
-            <label className="block text-[11px] font-medium text-slate-500 mb-1">Cluster</label>
+            <label className="block text-[11px] font-medium text-slate-500 mb-1">{i18n.t('ui.cluster')}</label>
             <select
               className={inputCls}
               value={clusterId}
@@ -198,7 +211,7 @@ export const BazarDashboardPage: React.FC = () => {
                 setShgId('');
               }}
             >
-              <option value="">All Authorized Clusters</option>
+              <option value="">{i18n.t('ui.allAuthorizedClusters')}</option>
               {clusters.map((c) => (
                 <option key={c.id} value={c.id}>
                   {c.code} — {language === 'mr' ? c.nameMr : c.nameEn}
@@ -207,14 +220,14 @@ export const BazarDashboardPage: React.FC = () => {
             </select>
           </div>
           <div>
-            <label className="block text-[11px] font-medium text-slate-500 mb-1">SHG / Bachat Gat</label>
+            <label className="block text-[11px] font-medium text-slate-500 mb-1">{i18n.t('ui.shgBachatGat')}</label>
             <select
               className={inputCls}
               value={shgId}
               disabled={Boolean(assignedShgId)}
               onChange={(e) => setShgId(e.target.value)}
             >
-              <option value="">All Authorized SHGs</option>
+              <option value="">{i18n.t('ui.allAuthorizedShgs')}</option>
               {shgs.map((s) => (
                 <option key={s.id} value={s.id}>
                   {s.code} — {language === 'mr' ? s.nameMr : s.nameEn}
@@ -223,56 +236,52 @@ export const BazarDashboardPage: React.FC = () => {
             </select>
           </div>
           <div>
-            <label className="block text-[11px] font-medium text-slate-500 mb-1">From Date</label>
+            <label className="block text-[11px] font-medium text-slate-500 mb-1">{i18n.t('ui.fromDate')}</label>
             <input type="date" className={inputCls} value={fromDate} onChange={(e) => setFromDate(e.target.value)} />
           </div>
           <div>
-            <label className="block text-[11px] font-medium text-slate-500 mb-1">To Date</label>
+            <label className="block text-[11px] font-medium text-slate-500 mb-1">{i18n.t('ui.toDate')}</label>
             <input type="date" className={inputCls} value={toDate} onChange={(e) => setToDate(e.target.value)} />
           </div>
         </div>
       </Card>
 
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        <StatCard label="Registered Sellers" value={metrics.totalRegisteredSellers} sublabel="Approved active sellers" icon={<Store className="w-5 h-5" />} tone="navy" />
-        <StatCard label="Active Products" value={metrics.totalActiveProducts} sublabel={`${metrics.totalCategories} configured categories`} icon={<Package className="w-5 h-5" />} tone="blue" />
+        <StatCard label={i18n.t('ui.registeredSellers')} value={metrics.totalRegisteredSellers} sublabel={i18n.t('ui.approvedActiveSellers')} icon={<Store className="w-5 h-5" />} tone="navy" />
+        <StatCard label={i18n.t('ui.activeProducts')} value={metrics.totalActiveProducts} sublabel={i18n.t('ui.configuredCategories', { count: metrics.totalCategories })} icon={<Package className="w-5 h-5" />} tone="blue" />
         <StatCard
-          label="Total Available Stock"
-          value={`${metrics.totalAvailableStock} units`}
-          sublabel={`${metrics.lowStockProducts.length} product(s) low stock`}
+          label={i18n.t('ui.totalAvailableStock')} value={i18n.t('ui.unitsCount', { count: metrics.totalAvailableStock })}
+          sublabel={i18n.t('ui.productsLowStock', { count: metrics.lowStockProducts.length })}
           icon={<Boxes className="w-5 h-5" />}
           tone={metrics.lowStockProducts.length > 0 ? 'amber' : 'emerald'}
         />
         <StatCard
-          label="Low-Stock Alerts"
-          value={metrics.lowStockProducts.length}
-          sublabel="At or below min stock level"
+          label={i18n.t('ui.lowStockAlerts')} value={metrics.lowStockProducts.length}
+          sublabel={i18n.t('ui.atBelowMinStock')}
           icon={<AlertTriangle className="w-5 h-5" />}
           tone={metrics.lowStockProducts.length > 0 ? 'rose' : 'emerald'}
         />
       </div>
 
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        <StatCard label="Pending Buyer Orders" value={metrics.pendingBuyerOrders} sublabel="Active in fulfilment flow" icon={<ShoppingCart className="w-5 h-5" />} tone="navy" />
-        <StatCard label="Awaiting Seller Approval" value={metrics.awaitingSellerApproval} sublabel="Submitted / Under review" icon={<Clock className="w-5 h-5" />} tone="amber" />
-        <StatCard label="Awaiting Delivery" value={metrics.awaitingDelivery} sublabel="Confirmed / Ready / Dispatched" icon={<Truck className="w-5 h-5" />} tone="blue" />
-        <StatCard label="Completed Orders" value={metrics.completedOrders} sublabel="Delivered & closed" icon={<CheckCircle2 className="w-5 h-5" />} tone="emerald" />
+        <StatCard label={i18n.t('ui.pendingBuyerOrders')} value={metrics.pendingBuyerOrders} sublabel={i18n.t('ui.activeFulfilmentFlow')} icon={<ShoppingCart className="w-5 h-5" />} tone="navy" />
+        <StatCard label={i18n.t('ui.awaitingSellerApproval')} value={metrics.awaitingSellerApproval} sublabel={i18n.t('ui.submittedUnderReview')} icon={<Clock className="w-5 h-5" />} tone="amber" />
+        <StatCard label={i18n.t('ui.awaitingDelivery')} value={metrics.awaitingDelivery} sublabel={i18n.t('ui.confirmedReadyDispatched')} icon={<Truck className="w-5 h-5" />} tone="blue" />
+        <StatCard label={i18n.t('ui.completedOrders')} value={metrics.completedOrders} sublabel={i18n.t('ui.deliveredClosed')} icon={<CheckCircle2 className="w-5 h-5" />} tone="emerald" />
       </div>
 
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        <StatCard label="Total Purchase Value" value={formatCurrency(metrics.totalPurchaseValuePaise)} sublabel="Approved Purchase Bills" icon={<ClipboardCheck className="w-5 h-5" />} tone="navy" />
-        <StatCard label="Total Sales Value" value={formatCurrency(metrics.totalSalesValuePaise)} sublabel="Generated Sales Invoices" icon={<IndianRupee className="w-5 h-5" />} tone="emerald" />
+        <StatCard label={i18n.t('ui.totalPurchaseValue')} value={formatCurrency(metrics.totalPurchaseValuePaise)} sublabel={i18n.t('ui.approvedPurchaseBills')} icon={<ClipboardCheck className="w-5 h-5" />} tone="navy" />
+        <StatCard label={i18n.t('ui.totalSalesValue')} value={formatCurrency(metrics.totalSalesValuePaise)} sublabel={i18n.t('ui.generatedSalesInvoices')} icon={<IndianRupee className="w-5 h-5" />} tone="emerald" />
         <StatCard
-          label="Pending Customer Payments"
-          value={formatCurrency(metrics.pendingCustomerPaymentsPaise)}
-          sublabel="Receivable against invoices"
+          label={i18n.t('ui.pendingCustomerPayments')} value={formatCurrency(metrics.pendingCustomerPaymentsPaise)}
+          sublabel={i18n.t('ui.receivableAgainstInvoices')}
           icon={<IndianRupee className="w-5 h-5" />}
           tone={metrics.pendingCustomerPaymentsPaise > 0 ? 'amber' : 'emerald'}
         />
         <StatCard
-          label="Outstanding Supplier Payables"
-          value={formatCurrency(metrics.outstandingSupplierPaymentsPaise)}
-          sublabel="Sundry Creditors Cr − Dr"
+          label={i18n.t('ui.outstandingSupplierPayables')} value={formatCurrency(metrics.outstandingSupplierPaymentsPaise)}
+          sublabel={i18n.t('ui.sundryCreditorsCrDr')}
           icon={<IndianRupee className="w-5 h-5" />}
           tone={metrics.outstandingSupplierPaymentsPaise > 0 ? 'rose' : 'emerald'}
         />
@@ -280,16 +289,13 @@ export const BazarDashboardPage: React.FC = () => {
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
         <Card
-          title="Low-Stock Products"
-          subtitle="Seller-wise inventory requiring replenishment"
-          action={
-            <Button size="sm" variant="outline" onClick={() => navigate('/bazar/purchase')}>
-              Stock Register <ArrowRight className="w-3 h-3" />
+          title={i18n.t('ui.lowStockProducts')} subtitle={i18n.t('ui.sellerWiseInventoryRequiringReplenishment')} action={
+            <Button size="sm" variant="outline" onClick={() => navigate('/bazar/purchase')}>{i18n.t('ui.stockRegister')} <ArrowRight className="w-3 h-3" />
             </Button>
           }
         >
           {metrics.lowStockProducts.length === 0 ? (
-            <p className="text-xs text-slate-500 py-4">All active products are above minimum stock levels.</p>
+            <p className="text-xs text-slate-500 py-4">{i18n.t('ui.allActiveProductsAreAboveMinimumStockLevels')}</p>
           ) : (
             <div className="space-y-2">
               {metrics.lowStockProducts.map((p) => {
@@ -315,16 +321,13 @@ export const BazarDashboardPage: React.FC = () => {
         </Card>
 
         <Card
-          title="Recent Marketplace Orders"
-          subtitle="Latest B2B & B2C orders across authorized network"
-          action={
-            <Button size="sm" variant="outline" onClick={() => navigate('/bazar/orders')}>
-              All Orders <ArrowRight className="w-3 h-3" />
+          title={i18n.t('ui.recentMarketplaceOrders')} subtitle={i18n.t('ui.latestB2bB2cOrdersAcrossAuthorizedNetwork')} action={
+            <Button size="sm" variant="outline" onClick={() => navigate('/bazar/orders')}>{i18n.t('ui.allOrders')} <ArrowRight className="w-3 h-3" />
             </Button>
           }
         >
           {recentOrders.length === 0 ? (
-            <p className="text-xs text-slate-500 py-4">No orders found in the selected filters.</p>
+            <p className="text-xs text-slate-500 py-4">{i18n.t('ui.noOrdersFoundInTheSelectedFilters')}</p>
           ) : (
             <div className="space-y-2">
               {recentOrders.map((o) => (
@@ -349,16 +352,13 @@ export const BazarDashboardPage: React.FC = () => {
       </div>
 
       <Card
-        title="Recent Marketplace Payments & Settlements"
-        subtitle="Decoupled payment ledger (Cash / Bank / UPI / Supplier settlements)"
-        action={
-          <Button size="sm" variant="outline" onClick={() => navigate('/bazar/sales')}>
-            Open Payments <ArrowRight className="w-3 h-3" />
+        title={i18n.t('ui.recentMarketplacePaymentsSettlements')} subtitle={i18n.t('ui.decoupledPaymentLedgerCashBankUpiSupplierSettlements')} action={
+          <Button size="sm" variant="outline" onClick={() => navigate('/bazar/sales')}>{i18n.t('ui.openPayments')} <ArrowRight className="w-3 h-3" />
           </Button>
         }
       >
         {recentPayments.length === 0 ? (
-          <p className="text-xs text-slate-500 py-4">No payment records in selected range.</p>
+          <p className="text-xs text-slate-500 py-4">{i18n.t('ui.noPaymentRecordsInSelectedRange')}</p>
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
             {recentPayments.map((pay) => (

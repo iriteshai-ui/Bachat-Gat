@@ -1,10 +1,14 @@
 import { ensureOrganizationAccountHeads } from '../domain/accounting';
 import type { DatabaseState, FinancialPeriod } from '../domain/types';
+import { CURRENT_SCHEMA_VERSION, migrateDatabase } from '../services/backup';
 import { createBazarSeedSlice } from './bazarSeedData';
 import { createSeedDatabase } from './seedData';
 
 const STORAGE_KEY = 'bachat_gat_erp_v2_db';
-export const CURRENT_SCHEMA_VERSION = 2;
+const META_KEY = 'bachat_gat_erp_v2_db_meta';
+/** Corrupt/unreadable payloads are copied here before any reset, never silently dropped. */
+const QUARANTINE_KEY = 'bachat_gat_erp_v2_db_quarantine';
+export { CURRENT_SCHEMA_VERSION };
 
 const union = <T,>(a: T[] = [], b: T[] = []): T[] => [...new Set([...a, ...b])];
 
@@ -182,34 +186,226 @@ function ensureCompatibility(db: DatabaseState): DatabaseState {
   };
 }
 
-export function readMockDatabase(): DatabaseState {
+// ============================================================
+// Save status + multi-tab change detection
+// ============================================================
+
+export interface SaveResult {
+  ok: boolean;
+  /** Human-readable failure reason when ok is false. */
+  error?: string;
+  quotaExceeded?: boolean;
+  at: string;
+}
+
+let lastSaveResult: SaveResult = { ok: true, at: new Date().toISOString() };
+const saveListeners = new Set<(result: SaveResult) => void>();
+
+export function getLastSaveResult(): SaveResult {
+  return lastSaveResult;
+}
+
+export function subscribeSaveStatus(listener: (result: SaveResult) => void): () => void {
+  saveListeners.add(listener);
+  return () => saveListeners.delete(listener);
+}
+
+function publishSaveResult(result: SaveResult): SaveResult {
+  lastSaveResult = result;
+  saveListeners.forEach((l) => l(result));
+  return result;
+}
+
+/** Identifies this tab in the meta stamp so other tabs can tell writes apart. */
+const TAB_ID = `tab_${Math.random().toString(36).slice(2, 10)}`;
+let lastKnownRevision = 0;
+let lastWrittenRaw: string | null = null;
+
+interface StorageMeta {
+  revision: number;
+  updatedAt: string;
+  tabId: string;
+}
+
+function readMeta(): StorageMeta | null {
   try {
-    const raw = window.localStorage.getItem(STORAGE_KEY);
-    if (!raw) {
-      const seeded = createSeedDatabase();
-      writeMockDatabase(seeded);
-      return seeded;
-    }
-    const parsed = JSON.parse(raw) as DatabaseState;
-    if (!parsed || parsed.schemaVersion !== CURRENT_SCHEMA_VERSION) {
-      const seeded = createSeedDatabase();
-      writeMockDatabase(seeded);
-      return seeded;
-    }
-    return ensureCompatibility(parsed);
+    const raw = window.localStorage.getItem(META_KEY);
+    return raw ? (JSON.parse(raw) as StorageMeta) : null;
   } catch {
-    const seeded = createSeedDatabase();
-    writeMockDatabase(seeded);
-    return seeded;
+    return null;
   }
 }
 
-export function writeMockDatabase(state: DatabaseState): void {
+export interface ExternalChange {
+  revision: number;
+  updatedAt: string;
+}
+
+/**
+ * Fires when ANOTHER tab writes the database (storage events never fire in
+ * the originating tab). The app must warn + offer reload instead of silently
+ * overwriting the other tab's work on its next save (last-write-wins).
+ */
+export function subscribeExternalChange(listener: (change: ExternalChange) => void): () => void {
+  const handler = (event: StorageEvent) => {
+    if (event.key !== STORAGE_KEY && event.key !== META_KEY) return;
+    if (event.key === STORAGE_KEY && event.newValue !== null && event.newValue === lastWrittenRaw) return;
+    const meta = readMeta();
+    if (meta && meta.tabId === TAB_ID) return;
+    listener({
+      revision: meta?.revision ?? lastKnownRevision + 1,
+      updatedAt: meta?.updatedAt ?? new Date().toISOString(),
+    });
+  };
+  window.addEventListener('storage', handler);
+  return () => window.removeEventListener('storage', handler);
+}
+
+export function writeMockDatabase(state: DatabaseState): SaveResult {
   try {
-    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+    const raw = JSON.stringify(state);
+    window.localStorage.setItem(STORAGE_KEY, raw);
+    lastWrittenRaw = raw;
+    // Meta stamp is best-effort: a meta failure must not fail the real save.
+    try {
+      const meta: StorageMeta = {
+        revision: Math.max(lastKnownRevision, readMeta()?.revision ?? 0) + 1,
+        updatedAt: new Date().toISOString(),
+        tabId: TAB_ID,
+      };
+      window.localStorage.setItem(META_KEY, JSON.stringify(meta));
+      lastKnownRevision = meta.revision;
+    } catch {
+      // ignore — database itself was saved
+    }
+    return publishSaveResult({ ok: true, at: new Date().toISOString() });
   } catch (err) {
+    const quotaExceeded =
+      err instanceof DOMException &&
+      (err.name === 'QuotaExceededError' || err.name === 'NS_ERROR_DOM_QUOTA_REACHED' || err.code === 22);
     console.error('Failed to persist mock database to LocalStorage:', err);
+    return publishSaveResult({
+      ok: false,
+      quotaExceeded,
+      error: quotaExceeded
+        ? 'Browser storage is full (quota exceeded). Your latest change could NOT be saved — export a backup now and free up space.'
+        : 'Your latest change could NOT be saved to browser storage. Export a backup now to avoid losing work.',
+      at: new Date().toISOString(),
+    });
   }
+}
+
+// ============================================================
+// Load with migration + recovery (never a silent wipe)
+// ============================================================
+
+export interface RecoveryInfo {
+  /** Why the saved data could not be loaded. */
+  reason: string;
+  errors: string[];
+  /** The unreadable payload, preserved for download/support. */
+  raw: string;
+}
+
+export type LoadResult =
+  | { status: 'ok' | 'seeded' | 'migrated'; db: DatabaseState; migratedFrom?: number }
+  | { status: 'recovery'; db: DatabaseState; recovery: RecoveryInfo };
+
+function quarantine(raw: string, reason: string): void {
+  try {
+    // Keep the FIRST quarantined payload; later loads must not replace it.
+    if (!window.localStorage.getItem(QUARANTINE_KEY)) {
+      window.localStorage.setItem(
+        QUARANTINE_KEY,
+        JSON.stringify({ quarantinedAt: new Date().toISOString(), reason, raw }),
+      );
+    }
+  } catch {
+    // Storage may be full/corrupt — the recovery screen still offers a download.
+  }
+}
+
+function recoveryResult(raw: string, errors: string[]): LoadResult {
+  const reason = errors[0] || 'Saved data could not be read.';
+  quarantine(raw, reason);
+  // Seed is returned for in-memory use only and is NOT written over the
+  // saved payload; the app shows a recovery screen until the user chooses
+  // restore-from-backup or an explicit reset.
+  return { status: 'recovery', db: createSeedDatabase(), recovery: { reason, errors, raw } };
+}
+
+export function loadMockDatabase(): LoadResult {
+  let raw: string | null;
+  try {
+    raw = window.localStorage.getItem(STORAGE_KEY);
+  } catch (err) {
+    return recoveryResult('', [
+      `Browser storage could not be read (${err instanceof Error ? err.message : 'unknown error'}).`,
+    ]);
+  }
+  if (!raw) {
+    const seeded = createSeedDatabase();
+    writeMockDatabase(seeded);
+    return { status: 'seeded', db: seeded };
+  }
+  lastKnownRevision = readMeta()?.revision ?? lastKnownRevision;
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return recoveryResult(raw, ['Saved data is corrupted (invalid JSON) and could not be loaded.']);
+  }
+
+  const migrated = migrateDatabase(parsed);
+  if (!migrated.ok) return recoveryResult(raw, migrated.errors);
+
+  const db = ensureCompatibility(migrated.db);
+  if (migrated.migratedFrom !== null) {
+    // Persist the upgraded schema so the migration runs once. If the write
+    // fails, the in-memory DB is still usable and save-status surfaces it.
+    writeMockDatabase(db);
+    return { status: 'migrated', db, migratedFrom: migrated.migratedFrom };
+  }
+  // Current-schema browsers load exactly as before (ensureCompatibility merge,
+  // no rewrite of the stored payload).
+  return { status: 'ok', db };
+}
+
+export function readMockDatabase(): DatabaseState {
+  return loadMockDatabase().db;
+}
+
+/**
+ * Replace the whole database with an already-validated restore payload.
+ * All-or-nothing: compatibility merge runs before the single write, and if
+ * the write fails the previous payload is put back and ok:false returned —
+ * callers must keep showing the old state in that case.
+ */
+export function restoreMockDatabase(
+  validated: DatabaseState,
+): { ok: true; db: DatabaseState } | { ok: false; error: string } {
+  const next = ensureCompatibility(validated);
+  let previousRaw: string | null = null;
+  try {
+    previousRaw = window.localStorage.getItem(STORAGE_KEY);
+  } catch {
+    // ignore
+  }
+  const result = writeMockDatabase(next);
+  if (!result.ok) {
+    if (previousRaw !== null) {
+      try {
+        window.localStorage.setItem(STORAGE_KEY, previousRaw);
+        lastWrittenRaw = previousRaw;
+      } catch {
+        // Rollback also failed (e.g. quota) — previous data may be lost;
+        // the caller surfaces the error and the auto-backup download.
+      }
+    }
+    return { ok: false, error: result.error || 'Restore could not be saved.' };
+  }
+  return { ok: true, db: next };
 }
 
 export function resetMockDatabase(): DatabaseState {

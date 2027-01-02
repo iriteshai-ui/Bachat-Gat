@@ -1,10 +1,12 @@
 import React, { useMemo, useState } from 'react';
+import i18n from '../../i18n';
 import { useTranslation } from 'react-i18next';
 import { Download, IndianRupee, Printer } from 'lucide-react';
-import { computeCreditorIndividualLedger, computeFormats6And7 } from '../../domain/bazarEngine';
+import { computeCreditorIndividualLedger, computeFormats6And7, isBazarOrgWideRole } from '../../domain/bazarEngine';
 import type { BazarPayment } from '../../domain/bazarTypes';
 import { formatCurrency, fromPaise, toPaise } from '../../domain/money';
 import { useApp } from '../../services/appContext';
+import { evaluateExportAccess } from '../../domain/entitlements';
 import { recordBazarPayment } from '../../services/bazarService';
 import { exportToCsv, exportToExcel } from '../../services/exportUtils';
 import {
@@ -22,7 +24,7 @@ import {
 
 export const BazarCreditorsReportsPage: React.FC = () => {
   const { t } = useTranslation();
-  const { db, currentOrg, currentUser, currentMembership, session, can, mutateDb, notify } = useApp();
+  const { db, currentOrg, currentUser, currentMembership, session, can, entitlementCtx, mutateDb, notify } = useApp();
 
   const orgId = currentOrg?.id || '';
   const bazar = db.bazar;
@@ -30,9 +32,41 @@ export const BazarCreditorsReportsPage: React.FC = () => {
   const [fromDate, setFromDate] = useState('2026-04-01');
   const [toDate, setToDate] = useState('2027-03-31');
 
+  // Creditor scope: org-wide purchase/finance roles see the full
+  // creditor ledger; cluster/SHG/self users only see creditor rows
+  // tied to purchase bills in their scope (suppliers themselves
+  // carry no cluster/SHG tag).
+  const creditorRoleCodes = session.activeRoleCode ? [session.activeRoleCode] : currentMembership?.roleCodes || [];
+  const isOrgWideCreditor =
+    isBazarOrgWideRole(creditorRoleCodes) ||
+    creditorRoleCodes.some((r) => ['bazar_purchase_dept', 'bazar_inventory_mgr', 'accountant', 'treasurer', 'auditor'].includes(r));
+  const assignedShgs = currentMembership?.assignedShgIds || [];
+  const assignedClusters = currentMembership?.assignedClusterIds || [];
+  const scopedBillIds = useMemo(
+    () =>
+      new Set(
+        (bazar?.purchaseBills || [])
+          .filter(
+            (b) =>
+              b.organizationId === orgId &&
+              (isOrgWideCreditor ||
+                (b.shgId !== undefined && assignedShgs.includes(b.shgId)) ||
+                (b.clusterId !== undefined && assignedClusters.includes(b.clusterId)))
+          )
+          .map((b) => b.id)
+      ),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [bazar, orgId, isOrgWideCreditor, assignedShgs, assignedClusters]
+  );
   const suppliers = useMemo(
-    () => (bazar?.suppliers || []).filter((s) => s.organizationId === orgId),
-    [bazar, orgId]
+    () =>
+      (bazar?.suppliers || []).filter(
+        (s) =>
+          s.organizationId === orgId &&
+          (isOrgWideCreditor ||
+            (bazar?.purchaseBills || []).some((b) => b.supplierId === s.id && scopedBillIds.has(b.id)))
+      ),
+    [bazar, orgId, isOrgWideCreditor, scopedBillIds]
   );
   const [selectedSupplierId, setSelectedSupplierId] = useState(() => suppliers[0]?.id || '');
 
@@ -49,7 +83,10 @@ export const BazarCreditorsReportsPage: React.FC = () => {
 
   const canView = can('bazar_purchase', 'view').allowed || can('bazar_reports', 'view').allowed;
   const canCreatePay = can('bazar_purchase', 'create').allowed;
-  const canExport = can('bazar_purchase', 'export').allowed || can('bazar_reports', 'export').allowed;
+  // Role export permission AND plan export feature (evaluateExportAccess).
+  const exportDecision = evaluateExportAccess(entitlementCtx, can('bazar_purchase', 'export').allowed || can('bazar_reports', 'export').allowed);
+  const canExport = exportDecision.allowed;
+  const exportDeniedReason = exportDecision.reason || i18n.t('ui.exportIsNotAvailable');
 
   const roleCodes = session.activeRoleCode ? [session.activeRoleCode] : currentMembership?.roleCodes || [];
   const actor = {
@@ -59,43 +96,78 @@ export const BazarCreditorsReportsPage: React.FC = () => {
     roleCodes,
   };
 
+  const invalidDateRange = Boolean(fromDate && toDate && fromDate > toDate);
+
+  const allCreditorTxs = useMemo(
+    () =>
+      (bazar?.creditorTransactions || [])
+        .filter(
+          (c) =>
+            c.organizationId === orgId &&
+            (isOrgWideCreditor || (c.purchaseBillId !== undefined && scopedBillIds.has(c.purchaseBillId)))
+        )
+        .sort((a, b) => a.date.localeCompare(b.date) || a.createdAt.localeCompare(b.createdAt)),
+    [bazar, orgId, isOrgWideCreditor, scopedBillIds]
+  );
+
   const format4Rows = useMemo(
     () =>
-      (bazar?.creditorTransactions || []).filter(
-        (c) =>
-          c.organizationId === orgId &&
-          (!fromDate || c.date >= fromDate) &&
-          (!toDate || c.date <= toDate)
-      ),
-    [bazar, orgId, fromDate, toDate]
+      invalidDateRange
+        ? []
+        : allCreditorTxs.filter(
+            (c) => (!fromDate || c.date >= fromDate) && (!toDate || c.date <= toDate)
+          ),
+    [allCreditorTxs, fromDate, toDate, invalidDateRange]
   );
 
   const format4Totals = useMemo(() => {
     const totalDebit = format4Rows.reduce((s, r) => s + r.debitPaise, 0);
     const totalCredit = format4Rows.reduce((s, r) => s + r.creditPaise, 0);
-    const opening = suppliers.reduce((sum, sup) => sum + sup.openingBalancePaise, 0);
-    return { totalDebit, totalCredit, outstandingPayable: opening + totalCredit - totalDebit };
-  }, [format4Rows, suppliers]);
+    // Opening payable at period start = supplier opening balances
+    // PLUS creditor movement before fromDate. Omitting it (or using
+    // supplier opening alone for a later fromDate) understated the
+    // outstanding and broke the tie to the creditors GL head.
+    const supplierOpeningPaise = isOrgWideCreditor ? suppliers.reduce((sum, sup) => sum + sup.openingBalancePaise, 0) : 0;
+    const prePeriodNetPaise = invalidDateRange
+      ? 0
+      : allCreditorTxs
+          .filter((c) => fromDate && c.date < fromDate)
+          .reduce((sum, c) => sum + c.creditPaise - c.debitPaise, 0);
+    const openingBalancePaise = supplierOpeningPaise + prePeriodNetPaise;
+    return {
+      totalDebit,
+      totalCredit,
+      supplierOpeningPaise,
+      openingBalancePaise,
+      outstandingPayable: openingBalancePaise + totalCredit - totalDebit,
+    };
+  }, [format4Rows, suppliers, allCreditorTxs, fromDate, invalidDateRange, isOrgWideCreditor]);
 
   const activeSupplier = suppliers.find((s) => s.id === selectedSupplierId) || suppliers[0];
   const format5Ledger = useMemo(() => {
     if (!activeSupplier) return null;
+    if (invalidDateRange) return null;
     return computeCreditorIndividualLedger(
-      activeSupplier,
-      (bazar?.creditorTransactions || []).filter((c) => c.organizationId === orgId),
+      // Scoped view excludes the org-level supplier opening balance.
+      isOrgWideCreditor ? activeSupplier : { ...activeSupplier, openingBalancePaise: 0 },
+      allCreditorTxs,
       fromDate || undefined,
       toDate || undefined
     );
-  }, [activeSupplier, bazar, orgId, fromDate, toDate]);
+  }, [activeSupplier, allCreditorTxs, fromDate, toDate, invalidDateRange, isOrgWideCreditor]);
 
   const formats67 = useMemo(
     () =>
-      computeFormats6And7(
-        (bazar?.purchaseRegister || []).filter((r) => r.organizationId === orgId),
-        fromDate || undefined,
-        toDate || undefined
-      ),
-    [bazar, orgId, fromDate, toDate]
+      invalidDateRange
+        ? { format6Rows: [], format7Rows: [] }
+        : computeFormats6And7(
+            (bazar?.purchaseRegister || []).filter(
+              (r) => r.organizationId === orgId && (isOrgWideCreditor || scopedBillIds.has(r.purchaseBillId))
+            ),
+            fromDate || undefined,
+            toDate || undefined
+          ),
+    [bazar, orgId, fromDate, toDate, invalidDateRange, isOrgWideCreditor, scopedBillIds]
   );
 
   const categoryTotals = useMemo(() => {
@@ -115,15 +187,15 @@ export const BazarCreditorsReportsPage: React.FC = () => {
   );
 
   if (!canView) {
-    return <AccessRestricted reason="You do not have permission to view Creditor Ledgers or Purchase Reports." />;
+    return <AccessRestricted reason={i18n.t('ui.noPermissionCreditors')} />;
   }
 
   const handleRecordSupplierPayment = (e: React.FormEvent) => {
     e.preventDefault();
     const sup = suppliers.find((s) => s.id === payForm.supplierId);
-    if (!sup) { notify('error', 'Select a supplier.'); return; }
+    if (!sup) { notify('error', i18n.t('ui.selectASupplier')); return; }
     if (payForm.amountRs.trim() === '' || !Number.isFinite(Number(payForm.amountRs))) {
-      notify('error', 'Payment amount must be a valid number greater than ₹0.');
+      notify('error', i18n.t('ui.paymentAmountMustBeAValidNumberGreaterThan0'));
       return;
     }
     const res = recordBazarPayment(
@@ -149,29 +221,45 @@ export const BazarCreditorsReportsPage: React.FC = () => {
   };
 
   const exportTab = (asExcel: boolean) => {
+    if (invalidDateRange) {
+      notify('error', i18n.t('ui.fixTheInvalidDateRangeBeforeExporting'));
+      return;
+    }
     if (!canExport) {
-      notify('error', 'Your role does not have export permission.');
+      notify('error', exportDeniedReason);
       return;
     }
     if (tab === 'format4') {
-      const headers = ['Sr. No.', 'Date', 'Invoice Number', 'Name of Party', 'Purchase Return / Credit Note', 'Payment Transaction Details', 'Amount Debit', 'Amount Credit'];
-      const rows = format4Rows.map((r, i) => [i + 1, r.date, r.invoiceNumber, r.partyName, r.purchaseReturnOrCreditNote || '-', r.paymentDetails || '-', fromPaise(r.debitPaise), fromPaise(r.creditPaise)]);
-      if (asExcel) exportToExcel('Format4-Creditor-Ledger.xls', 'Format 4 Sundry Creditor Ledger', headers, rows);
-      else exportToCsv('Format4-Creditor-Ledger.csv', headers, rows);
-    } else if (tab === 'format5' && format5Ledger) {
-      const headers = ['Sr. No.', 'Date', 'Invoice Number', 'Purchase Return / Credit Note', 'Payment Transaction Details', 'Debit', 'Credit', 'Balance'];
-      const rows = format5Ledger.rows.map((r, i) => [i + 1, r.date, r.invoiceNumber, r.purchaseReturnOrCreditNote || '-', r.paymentDetails || '-', fromPaise(r.debitPaise), fromPaise(r.creditPaise), fromPaise(r.runningBalancePaise)]);
-      if (asExcel) exportToExcel(`Format5-${format5Ledger.supplier.name}.xls`, `Format 5 ${format5Ledger.supplier.name}`, headers, rows);
-      else exportToCsv(`Format5-${format5Ledger.supplier.name}.csv`, headers, rows);
+      const headers = [i18n.t('ui.srNo'), i18n.t('app.date'), i18n.t('ui.invoiceNumber'), i18n.t('ui.nameOfParty'), i18n.t('ui.purchaseReturnCreditNote'), i18n.t('ui.paymentTransactionDetails'), i18n.t('ui.amountDebit'), i18n.t('ui.amountCredit')];
+      const rows = [
+        ['', fromDate, 'OPENING', 'Opening Balance Payable (all suppliers)', '-', '-', '', fromPaise(format4Totals.openingBalancePaise)],
+        ...format4Rows.map((r, i) => [i + 1, r.date, r.invoiceNumber, r.partyName, r.purchaseReturnOrCreditNote || '-', r.paymentDetails || '-', fromPaise(r.debitPaise), fromPaise(r.creditPaise)]),
+      ];
+      const footer = ['', '', '', 'Closing Outstanding Payable', '', '', fromPaise(format4Totals.totalDebit), fromPaise(format4Totals.openingBalancePaise + format4Totals.totalCredit)];
+      if (asExcel) exportToExcel('Format4-Creditor-Ledger.xls', i18n.t('ui.format4CreditorLedger'), headers, rows, footer);
+      else exportToCsv('Format4-Creditor-Ledger.csv', headers, rows, footer);
+    } else if (tab === 'format5') {
+      if (!format5Ledger) {
+        notify('error', i18n.t('ui.noSupplierLedgerIsVisibleToExport'));
+        return;
+      }
+      const headers = [i18n.t('ui.srNo'), i18n.t('app.date'), i18n.t('ui.invoiceNumber'), i18n.t('ui.purchaseReturnCreditNote'), i18n.t('ui.paymentTransactionDetails'), i18n.t('finance.debit'), i18n.t('finance.credit'), i18n.t('ui.balance')];
+      const rows = [
+        ['', fromDate, 'OPENING', '-', 'Opening Balance Payable', '', '', fromPaise(format5Ledger.openingBalancePaise)],
+        ...format5Ledger.rows.map((r, i) => [i + 1, r.date, r.invoiceNumber, r.purchaseReturnOrCreditNote || '-', r.paymentDetails || '-', fromPaise(r.debitPaise), fromPaise(r.creditPaise), fromPaise(r.runningBalancePaise)]),
+      ];
+      const footer = ['', '', '', '', 'Closing Payable', fromPaise(format5Ledger.totalDebitPaise), fromPaise(format5Ledger.totalCreditPaise), fromPaise(format5Ledger.closingBalancePaise)];
+      if (asExcel) exportToExcel(`Format5-${format5Ledger.supplier.name}.xls`, `Format 5 ${format5Ledger.supplier.name}`, headers, rows, footer);
+      else exportToCsv(`Format5-${format5Ledger.supplier.name}.csv`, headers, rows, footer);
     } else if (tab === 'format6') {
-      const headers = ['Sr. No.', 'Item Group / Category', 'Item Code', 'Item Name', 'Quantity Kg / Nos', 'Purchase Cost'];
+      const headers = [i18n.t('ui.srNo'), i18n.t('ui.itemGroupCategory'), i18n.t('ui.itemCode'), i18n.t('ui.itemName'), i18n.t('ui.quantityKgNos6755'), i18n.t('ui.purchaseCost')];
       const rows = formats67.format6Rows.map((r, i) => [i + 1, r.itemGroup, r.itemCode, r.itemName, r.quantity, fromPaise(r.purchaseCostPaise)]);
-      if (asExcel) exportToExcel('Format6-Category-Purchase-Report.xls', 'Format 6 (NOT FOR ACCOUNTING)', headers, rows);
+      if (asExcel) exportToExcel('Format6-Category-Purchase-Report.xls', i18n.t('ui.format6NotAccounting'), headers, rows);
       else exportToCsv('Format6-Category-Purchase-Report.csv', headers, rows);
-    } else {
-      const headers = ['Sr. No.', 'Name of Item', 'Item Code', 'Group Code', 'Quantity Kg / Nos', 'Purchase Cost'];
+    } else if (tab === 'format7') {
+      const headers = [i18n.t('ui.srNo'), i18n.t('ui.nameOfItem'), i18n.t('ui.itemCode'), i18n.t('ui.groupCode'), i18n.t('ui.quantityKgNos6755'), i18n.t('ui.purchaseCost')];
       const rows = formats67.format7Rows.map((r, i) => [i + 1, r.itemName, r.itemCode, r.groupCode, r.quantity, fromPaise(r.purchaseCostPaise)]);
-      if (asExcel) exportToExcel('Format7-Item-Purchase-Report.xls', 'Format 7 (NOT FOR ACCOUNTING)', headers, rows);
+      if (asExcel) exportToExcel('Format7-Item-Purchase-Report.xls', i18n.t('ui.format7NotAccounting'), headers, rows);
       else exportToCsv('Format7-Item-Purchase-Report.csv', headers, rows);
     }
   };
@@ -180,8 +268,7 @@ export const BazarCreditorsReportsPage: React.FC = () => {
     <div className="space-y-5">
       <PageHeader
         title={t('bazar.creditorsAndFormats')}
-        subtitle="Exact Sundry Creditor Account Ledgers (Formats 4 & 5) & Purchase Analytical Reports (Formats 6 & 7)"
-        actions={
+        subtitle={i18n.t('ui.exactSundryCreditorAccountLedgersFormats45Pue9586b')} actions={
           canCreatePay && (
             <Button
               size="sm"
@@ -190,8 +277,7 @@ export const BazarCreditorsReportsPage: React.FC = () => {
                 setPayModalOpen(true);
               }}
             >
-              <IndianRupee className="w-4 h-4" /> Record Supplier Payment
-            </Button>
+              <IndianRupee className="w-4 h-4" /> {i18n.t('ui.recordSupplierPayment')} </Button>
           )
         }
       />
@@ -211,16 +297,16 @@ export const BazarCreditorsReportsPage: React.FC = () => {
         <div className="flex flex-wrap items-end justify-between gap-3">
           <div className="flex flex-wrap gap-3">
             <div>
-              <label className="block text-[11px] text-slate-500 mb-1">From Date</label>
+              <label className="block text-[11px] text-slate-500 mb-1">{i18n.t('ui.fromDate')}</label>
               <input type="date" className={inputCls} value={fromDate} onChange={(e) => setFromDate(e.target.value)} />
             </div>
             <div>
-              <label className="block text-[11px] text-slate-500 mb-1">To Date</label>
+              <label className="block text-[11px] text-slate-500 mb-1">{i18n.t('ui.toDate')}</label>
               <input type="date" className={inputCls} value={toDate} onChange={(e) => setToDate(e.target.value)} />
             </div>
-            {tab === 'format5' && (
+            {!invalidDateRange && tab === 'format5' && (
               <div>
-                <label className="block text-[11px] text-slate-500 mb-1">Name of Party (Supplier)</label>
+                <label className="block text-[11px] text-slate-500 mb-1">{i18n.t('ui.nameOfPartySupplier')}</label>
                 <select className={inputCls} value={activeSupplier?.id || ''} onChange={(e) => setSelectedSupplierId(e.target.value)}>
                   {suppliers.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
                 </select>
@@ -230,35 +316,55 @@ export const BazarCreditorsReportsPage: React.FC = () => {
           <div className="flex gap-1.5">
             <Button size="sm" variant="outline" onClick={() => exportTab(false)}><Download className="w-3.5 h-3.5" /> CSV</Button>
             <Button size="sm" variant="outline" onClick={() => exportTab(true)}><Download className="w-3.5 h-3.5" /> Excel</Button>
-            <Button size="sm" variant="outline" onClick={() => window.print()}><Printer className="w-3.5 h-3.5" /> Print / PDF</Button>
+            <Button size="sm" variant="outline" onClick={() => window.print()}><Printer className="w-3.5 h-3.5" /> {i18n.t('app.printPdf')}</Button>
           </div>
         </div>
       </Card>
 
-      {tab === 'format4' && (
+      {invalidDateRange && (
+        <Card>
+          <p className="text-sm text-rose-800">
+            Invalid date range: From Date ({fromDate}) is after To Date ({toDate}). No report is
+            shown or exported until the range is fixed.
+          </p>
+        </Card>
+      )}
+
+      {!invalidDateRange && tab === 'format4' && (
         <div className="space-y-4">
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-            <StatCard label="Total Credits (Credit Purchases)" value={formatCurrency(format4Totals.totalCredit)} tone="navy" />
-            <StatCard label="Total Debits (Payments + Returns)" value={formatCurrency(format4Totals.totalDebit)} tone="emerald" />
-            <StatCard label="Outstanding Payable" value={formatCurrency(format4Totals.outstandingPayable)} tone={format4Totals.outstandingPayable > 0 ? 'rose' : 'emerald'} />
+          <div className="grid grid-cols-1 sm:grid-cols-4 gap-4">
+            <StatCard label={i18n.t('ui.openingBalancePayable')} value={formatCurrency(format4Totals.openingBalancePaise)} tone="amber" />
+            <StatCard label={i18n.t('ui.totalCreditsCreditPurchases')} value={formatCurrency(format4Totals.totalCredit)} tone="navy" />
+            <StatCard label={i18n.t('ui.totalDebitsPaymentsReturns')} value={formatCurrency(format4Totals.totalDebit)} tone="emerald" />
+            <StatCard label={i18n.t('ui.outstandingPayable')} value={formatCurrency(format4Totals.outstandingPayable)} tone={format4Totals.outstandingPayable > 0 ? 'rose' : 'emerald'} />
           </div>
 
-          <Card title={t('bazar.format4Title')} subtitle="Exact PDF Page 6 columns — auto-updated from Credit Purchase Bills, Purchase Returns & Supplier Payments">
+          <Card title={t('bazar.format4Title')} subtitle={i18n.t('ui.exactPdfPage6ColumnsAutoUpdatedFromCreditPur2472c4')}>
             <div className="overflow-x-auto border border-surface-border rounded-lg">
               <table className="w-full text-xs text-left">
                 <thead className="bg-surface-muted border-b border-surface-border">
                   <tr>
-                    <th className="px-3 py-2">Sr. No.</th>
-                    <th className="px-3 py-2">Date</th>
-                    <th className="px-3 py-2">Invoice Number</th>
-                    <th className="px-3 py-2">Name of Party</th>
-                    <th className="px-3 py-2">Purchase Return / Credit Note</th>
-                    <th className="px-3 py-2">Payment Transaction Details</th>
-                    <th className="px-3 py-2 text-right">Amount Debit</th>
-                    <th className="px-3 py-2 text-right">Amount Credit</th>
+                    <th className="px-3 py-2">{i18n.t('ui.srNo')}</th>
+                    <th className="px-3 py-2">{i18n.t('app.date')}</th>
+                    <th className="px-3 py-2">{i18n.t('ui.invoiceNumber')}</th>
+                    <th className="px-3 py-2">{i18n.t('ui.nameOfParty')}</th>
+                    <th className="px-3 py-2">{i18n.t('ui.purchaseReturnCreditNote')}</th>
+                    <th className="px-3 py-2">{i18n.t('ui.paymentTransactionDetails')}</th>
+                    <th className="px-3 py-2 text-right">{i18n.t('ui.amountDebit')}</th>
+                    <th className="px-3 py-2 text-right">{i18n.t('ui.amountCredit')}</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-surface-border">
+                  <tr className="bg-amber-50 font-semibold">
+                    <td className="px-3 py-2">—</td>
+                    <td className="px-3 py-2">{fromDate}</td>
+                    <td className="px-3 py-2 font-mono">{i18n.t('ui.opening')}</td>
+                    <td className="px-3 py-2">{i18n.t('ui.openingBalancePayableAllSuppliers')}</td>
+                    <td className="px-3 py-2">-</td>
+                    <td className="px-3 py-2 text-slate-600">{i18n.t('ui.supplierOpeningMovementBeforePeriod')}</td>
+                    <td className="px-3 py-2 text-right">-</td>
+                    <td className="px-3 py-2 text-right text-rose-700">{formatCurrency(format4Totals.openingBalancePaise)}</td>
+                  </tr>
                   {format4Rows.map((r, i) => (
                     <tr key={r.id}>
                       <td className="px-3 py-2">{i + 1}</td>
@@ -271,6 +377,11 @@ export const BazarCreditorsReportsPage: React.FC = () => {
                       <td className="px-3 py-2 text-right text-rose-700 font-semibold">{r.creditPaise > 0 ? formatCurrency(r.creditPaise) : '-'}</td>
                     </tr>
                   ))}
+                  <tr className="bg-navy-50 font-bold text-navy-900">
+                    <td colSpan={6} className="px-3 py-2 text-right">{i18n.t('ui.closingOutstandingPayableOpeningCreditsDebits')}</td>
+                    <td className="px-3 py-2 text-right">{formatCurrency(format4Totals.totalDebit)}</td>
+                    <td className="px-3 py-2 text-right">{formatCurrency(format4Totals.openingBalancePaise + format4Totals.totalCredit)}</td>
+                  </tr>
                 </tbody>
               </table>
             </div>
@@ -280,25 +391,34 @@ export const BazarCreditorsReportsPage: React.FC = () => {
 
       {tab === 'format5' && format5Ledger && (
         <Card
-          title={`${t('bazar.format5Title')} — Name of Party: ${format5Ledger.supplier.name}`}
-          subtitle="Exact PDF Page 8 columns with transaction-wise running balance"
-          action={<Badge tone={format5Ledger.closingBalancePaise > 0 ? 'red' : 'green'}>Closing Payable: {formatCurrency(format5Ledger.closingBalancePaise)}</Badge>}
+          title={i18n.t('ui.format5Party', { format: t('bazar.format5Title'), name: format5Ledger.supplier.name })}
+          subtitle={i18n.t('ui.exactPdfPage8ColumnsWithTransactionWiseRunni3577ed')} action={<Badge tone={format5Ledger.closingBalancePaise > 0 ? 'red' : 'green'}>Closing Payable: {formatCurrency(format5Ledger.closingBalancePaise)}</Badge>}
         >
           <div className="overflow-x-auto border border-surface-border rounded-lg">
             <table className="w-full text-xs text-left">
               <thead className="bg-surface-muted border-b border-surface-border">
                 <tr>
-                  <th className="px-3 py-2">Sr. No.</th>
-                  <th className="px-3 py-2">Date</th>
-                  <th className="px-3 py-2">Invoice Number</th>
-                  <th className="px-3 py-2">Purchase Return / Credit Note</th>
-                  <th className="px-3 py-2">Payment Transaction Details</th>
-                  <th className="px-3 py-2 text-right">Debit</th>
-                  <th className="px-3 py-2 text-right">Credit</th>
-                  <th className="px-3 py-2 text-right">Balance</th>
+                  <th className="px-3 py-2">{i18n.t('ui.srNo')}</th>
+                  <th className="px-3 py-2">{i18n.t('app.date')}</th>
+                  <th className="px-3 py-2">{i18n.t('ui.invoiceNumber')}</th>
+                  <th className="px-3 py-2">{i18n.t('ui.purchaseReturnCreditNote')}</th>
+                  <th className="px-3 py-2">{i18n.t('ui.paymentTransactionDetails')}</th>
+                  <th className="px-3 py-2 text-right">{i18n.t('finance.debit')}</th>
+                  <th className="px-3 py-2 text-right">{i18n.t('finance.credit')}</th>
+                  <th className="px-3 py-2 text-right">{i18n.t('ui.balance')}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-surface-border">
+                <tr className="bg-amber-50 font-semibold">
+                  <td className="px-3 py-2">—</td>
+                  <td className="px-3 py-2">{fromDate}</td>
+                  <td className="px-3 py-2 font-mono">{i18n.t('ui.opening')}</td>
+                  <td className="px-3 py-2">-</td>
+                  <td className="px-3 py-2 text-slate-600">{i18n.t('ui.openingBalancePayable')}</td>
+                  <td className="px-3 py-2 text-right">-</td>
+                  <td className="px-3 py-2 text-right">-</td>
+                  <td className="px-3 py-2 text-right font-bold text-navy-900">{formatCurrency(format5Ledger.openingBalancePaise)}</td>
+                </tr>
                 {format5Ledger.rows.map((r, i) => (
                   <tr key={r.id}>
                     <td className="px-3 py-2">{i + 1}</td>
@@ -317,22 +437,22 @@ export const BazarCreditorsReportsPage: React.FC = () => {
         </Card>
       )}
 
-      {tab === 'format6' && (
+      {!invalidDateRange && tab === 'format6' && (
         <div className="space-y-4">
           <div className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs font-bold text-amber-900">
             {t('bazar.format6Title')} — {t('bazar.notForAccounting')}
           </div>
-          <Card title={t('bazar.format6Title')} subtitle="Exact PDF Page 9 columns with Category / Group Totals">
+          <Card title={t('bazar.format6Title')} subtitle={i18n.t('ui.exactPdfPage9ColumnsWithCategoryGroupTotals')}>
             <div className="overflow-x-auto border border-surface-border rounded-lg mb-4">
               <table className="w-full text-xs text-left">
                 <thead className="bg-surface-muted border-b border-surface-border">
                   <tr>
-                    <th className="px-3 py-2">Sr. No.</th>
-                    <th className="px-3 py-2">Item Group / Category</th>
-                    <th className="px-3 py-2">Item Code</th>
-                    <th className="px-3 py-2">Item Name</th>
-                    <th className="px-3 py-2 text-right">Quantity Kg / Nos</th>
-                    <th className="px-3 py-2 text-right">Purchase Cost</th>
+                    <th className="px-3 py-2">{i18n.t('ui.srNo')}</th>
+                    <th className="px-3 py-2">{i18n.t('ui.itemGroupCategory')}</th>
+                    <th className="px-3 py-2">{i18n.t('ui.itemCode')}</th>
+                    <th className="px-3 py-2">{i18n.t('ui.itemName')}</th>
+                    <th className="px-3 py-2 text-right">{i18n.t('ui.quantityKgNos6755')}</th>
+                    <th className="px-3 py-2 text-right">{i18n.t('ui.purchaseCost')}</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-surface-border">
@@ -353,7 +473,7 @@ export const BazarCreditorsReportsPage: React.FC = () => {
               {categoryTotals.map((ct) => (
                 <div key={ct.category} className="p-3 rounded-lg bg-surface-muted border border-surface-border text-xs flex justify-between items-center">
                   <div>
-                    <div className="font-bold text-navy-900">Group {ct.category}</div>
+                    <div className="font-bold text-navy-900">{i18n.t('ui.groupName', { name: ct.category })}</div>
                     <div className="text-slate-500">Total Qty: {ct.totalQty}</div>
                   </div>
                   <div className="font-bold text-navy-900">{formatCurrency(ct.totalCostPaise)}</div>
@@ -364,26 +484,25 @@ export const BazarCreditorsReportsPage: React.FC = () => {
         </div>
       )}
 
-      {tab === 'format7' && (
+      {!invalidDateRange && tab === 'format7' && (
         <div className="space-y-4">
           <div className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs font-bold text-amber-900">
             {t('bazar.format7Title')} — {t('bazar.notForAccounting')}
           </div>
           <Card
             title={t('bazar.format7Title')}
-            subtitle="Exact PDF Page 10 columns"
-            action={<Badge tone="navy">Grand Total: {formatCurrency(grandTotalPurchaseCostPaise)}</Badge>}
+            subtitle={i18n.t('ui.exactPdfPage10Columns')} action={<Badge tone="navy">Grand Total: {formatCurrency(grandTotalPurchaseCostPaise)}</Badge>}
           >
             <div className="overflow-x-auto border border-surface-border rounded-lg">
               <table className="w-full text-xs text-left">
                 <thead className="bg-surface-muted border-b border-surface-border">
                   <tr>
-                    <th className="px-3 py-2">Sr. No.</th>
-                    <th className="px-3 py-2">Name of Item</th>
-                    <th className="px-3 py-2">Item Code</th>
-                    <th className="px-3 py-2">Group Code</th>
-                    <th className="px-3 py-2 text-right">Quantity Kg / Nos</th>
-                    <th className="px-3 py-2 text-right">Purchase Cost</th>
+                    <th className="px-3 py-2">{i18n.t('ui.srNo')}</th>
+                    <th className="px-3 py-2">{i18n.t('ui.nameOfItem')}</th>
+                    <th className="px-3 py-2">{i18n.t('ui.itemCode')}</th>
+                    <th className="px-3 py-2">{i18n.t('ui.groupCode')}</th>
+                    <th className="px-3 py-2 text-right">{i18n.t('ui.quantityKgNos6755')}</th>
+                    <th className="px-3 py-2 text-right">{i18n.t('ui.purchaseCost')}</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-surface-border">
@@ -404,32 +523,32 @@ export const BazarCreditorsReportsPage: React.FC = () => {
         </div>
       )}
 
-      <Modal open={payModalOpen} onClose={() => setPayModalOpen(false)} title="Record Supplier Creditor Payment" size="sm">
+      <Modal open={payModalOpen} onClose={() => setPayModalOpen(false)} title={i18n.t('ui.recordSupplierCreditorPayment')} size="sm">
         <form onSubmit={handleRecordSupplierPayment} className="space-y-3">
-          <FormField label="Supplier / Creditor" required>
+          <FormField label={i18n.t('ui.supplierCreditor')} required>
             <select className={inputCls} value={payForm.supplierId} onChange={(e) => setPayForm({ ...payForm, supplierId: e.target.value })} required>
               {suppliers.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
             </select>
           </FormField>
           <div className="grid grid-cols-2 gap-3">
-            <FormField label="Date" required><input type="date" className={inputCls} value={payForm.transactionDate} onChange={(e) => setPayForm({ ...payForm, transactionDate: e.target.value })} required /></FormField>
-            <FormField label="Amount (₹)" required><input type="number" step="0.01" className={inputCls} value={payForm.amountRs} onChange={(e) => setPayForm({ ...payForm, amountRs: e.target.value })} required /></FormField>
+            <FormField label={i18n.t('app.date')} required><input type="date" className={inputCls} value={payForm.transactionDate} onChange={(e) => setPayForm({ ...payForm, transactionDate: e.target.value })} required /></FormField>
+            <FormField label={i18n.t('ui.amounteea8')} required><input type="number" step="0.01" className={inputCls} value={payForm.amountRs} onChange={(e) => setPayForm({ ...payForm, amountRs: e.target.value })} required /></FormField>
           </div>
           <div className="grid grid-cols-2 gap-3">
-            <FormField label="Against Invoice #"><input className={inputCls} value={payForm.invoiceNumber} onChange={(e) => setPayForm({ ...payForm, invoiceNumber: e.target.value })} placeholder="INV-..." /></FormField>
-            <FormField label="Payment Mode">
+            <FormField label={i18n.t('ui.againstInvoice')}><input className={inputCls} value={payForm.invoiceNumber} onChange={(e) => setPayForm({ ...payForm, invoiceNumber: e.target.value })} placeholder="INV-..." /></FormField>
+            <FormField label={i18n.t('finance.paymentMode')}>
               <select className={inputCls} value={payForm.paymentMode} onChange={(e) => setPayForm({ ...payForm, paymentMode: e.target.value as BazarPayment['paymentMode'] })}>
-                <option value="bank">Bank Transfer</option>
+                <option value="bank">{i18n.t('ui.bankTransfer')}</option>
                 <option value="upi">UPI</option>
-                <option value="cash">Cash</option>
+                <option value="cash">{i18n.t('finance.cash')}</option>
               </select>
             </FormField>
           </div>
-          <FormField label="UTR / Reference Number" required><input className={inputCls} value={payForm.referenceNumber} onChange={(e) => setPayForm({ ...payForm, referenceNumber: e.target.value })} required /></FormField>
-          <FormField label="Remarks"><input className={inputCls} value={payForm.remarks} onChange={(e) => setPayForm({ ...payForm, remarks: e.target.value })} /></FormField>
+          <FormField label={i18n.t('ui.utrReferenceNumber')} required><input className={inputCls} value={payForm.referenceNumber} onChange={(e) => setPayForm({ ...payForm, referenceNumber: e.target.value })} required /></FormField>
+          <FormField label={i18n.t('ui.remarks')}><input className={inputCls} value={payForm.remarks} onChange={(e) => setPayForm({ ...payForm, remarks: e.target.value })} /></FormField>
           <div className="flex justify-end gap-2">
-            <Button type="button" variant="outline" size="sm" onClick={() => setPayModalOpen(false)}>Cancel</Button>
-            <Button type="submit" size="sm">Post Payment</Button>
+            <Button type="button" variant="outline" size="sm" onClick={() => setPayModalOpen(false)}>{i18n.t('app.cancel')}</Button>
+            <Button type="submit" size="sm">{i18n.t('ui.postPayment')}</Button>
           </div>
         </form>
       </Modal>

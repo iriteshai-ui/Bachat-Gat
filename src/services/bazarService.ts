@@ -1,3 +1,4 @@
+import i18n from '../i18n';
 // ============================================================
 // Bachat Gat Bazar Service — Pure State Transitions & Validation
 // Aligned 100% with bazarTypes.ts & bazarEngine.ts
@@ -259,7 +260,7 @@ export function registerBazarSeller(
   if (!scope.known) return fail(db, 'Not authorized: no active membership in this organization.');
   if (!input.shopNameEn.trim()) return fail(db, 'Shop name is required.');
   const member = db.members.find((m) => m.id === input.memberId && m.organizationId === input.organizationId);
-  if (!member) return { ok: false, message: 'Member not found in active organization.', db };
+  if (!member) return { ok: false, message: i18n.t('ui.svcMemberNotFoundOrg'), db };
   if (
     !scope.orgWide &&
     scope.linkedMemberId !== member.id &&
@@ -270,10 +271,10 @@ export function registerBazarSeller(
   }
   const shg = db.shgs.find((s) => s.id === member.shgId && s.organizationId === input.organizationId);
   const cluster = db.clusters.find((c) => c.id === member.clusterId && c.organizationId === input.organizationId);
-  if (!shg || !cluster) return { ok: false, message: 'Member SHG or Cluster record is invalid.', db };
+  if (!shg || !cluster) return { ok: false, message: i18n.t('ui.svcMemberShgClusterInvalid'), db };
 
   if (bazar.sellers.some((s) => s.organizationId === input.organizationId && s.memberId === member.id)) {
-    return { ok: false, message: 'This member is already registered as a seller.', db };
+    return { ok: false, message: i18n.t('ui.svcMemberAlreadySeller'), db };
   }
 
   const now = new Date().toISOString().slice(0, 10);
@@ -351,7 +352,7 @@ export function transitionBazarSellerStatus(
 ): BazarActionResult {
   const bazar = getBazar(db);
   const seller = bazar.sellers.find((s) => s.id === sellerId);
-  if (!seller) return { ok: false, message: 'Seller not found.', db };
+  if (!seller) return { ok: false, message: i18n.t('ui.svcSellerNotFound'), db };
   const scope = resolveActor(db, actor, seller.organizationId);
   if (!scope.known) return fail(db, 'Not authorized: no active membership in this organization.');
   if ((nextStatus === 'approved' || nextStatus === 'rejected' || nextStatus === 'under_review') && !scope.orgWide) {
@@ -426,7 +427,7 @@ export function transitionBazarSellerStatus(
 
   return {
     ok: true,
-    message: `Seller status updated to ${nextStatus}.`,
+    message: i18n.t('ui.svcSellerStatusUpdated', { status: i18n.t(`status.${nextStatus}`, nextStatus) }),
     entityId: sellerId,
     db: {
       ...db,
@@ -454,7 +455,7 @@ export function createOrUpdateBazarProduct(
   const scope = resolveActor(db, actor, input.organizationId);
   if (!scope.known) return fail(db, 'Not authorized: no active membership in this organization.');
   const seller = bazar.sellers.find((s) => s.id === input.sellerId && s.organizationId === input.organizationId);
-  if (!seller) return { ok: false, message: 'Seller not found in organization.', db };
+  if (!seller) return { ok: false, message: i18n.t('ui.svcSellerNotFoundOrg'), db };
   if (
     !scope.orgWide &&
     scope.linkedMemberId !== seller.memberId &&
@@ -479,7 +480,7 @@ export function createOrUpdateBazarProduct(
   if (!isNonNeg(input.openingStockQty)) return fail(db, 'Opening stock cannot be negative.');
   if (!isNonNeg(input.minimumStockQty)) return fail(db, 'Minimum stock cannot be negative.');
   if (input.submitForApproval && seller.approvalStatus !== 'approved') {
-    return { ok: false, message: 'Only approved sellers can submit products for marketplace listing.', db };
+    return { ok: false, message: i18n.t('ui.svcOnlyApprovedSellers'), db };
   }
 
   const duplicateCode = bazar.products.some(
@@ -488,14 +489,14 @@ export function createOrUpdateBazarProduct(
       p.itemCode.toLowerCase() === input.itemCode.trim().toLowerCase() &&
       p.id !== input.id
   );
-  if (duplicateCode) return { ok: false, message: `Duplicate Item Code ${input.itemCode} in organization.`, db };
+  if (duplicateCode) return { ok: false, message: i18n.t('ui.svcDuplicateItemCode', { code: input.itemCode }), db };
 
   const landedCostPaise = addPaise(input.purchaseRatePaise, input.directExpensePaise);
   const now = new Date().toISOString().slice(0, 10);
 
   if (input.id) {
     const existing = bazar.products.find((p) => p.id === input.id);
-    if (!existing) return { ok: false, message: 'Product not found.', db };
+    if (!existing) return { ok: false, message: i18n.t('ui.svcProductNotFound'), db };
     if (existing.sellerId !== seller.id && !scope.orgWide) {
       return fail(db, 'Not authorized: product belongs to another seller.');
     }
@@ -527,7 +528,7 @@ export function createOrUpdateBazarProduct(
     });
     return {
       ok: true,
-      message: 'Product updated.',
+      message: i18n.t('ui.svcProductUpdated'),
       entityId: existing.id,
       db: {
         ...db,
@@ -606,7 +607,7 @@ export function transitionBazarProductApproval(
 ): BazarActionResult {
   const bazar = getBazar(db);
   const product = bazar.products.find((p) => p.id === productId);
-  if (!product) return { ok: false, message: 'Product not found.', db };
+  if (!product) return { ok: false, message: i18n.t('ui.svcProductNotFound'), db };
   const scope = resolveActor(db, actor, product.organizationId);
   if (!scope.known) return fail(db, 'Not authorized: no active membership in this organization.');
   if ((nextStatus === 'approved' || nextStatus === 'rejected') && !scope.orgWide) {
@@ -622,7 +623,7 @@ export function transitionBazarProductApproval(
   }
   const seller = bazar.sellers.find((s) => s.id === product.sellerId);
   if (nextStatus === 'approved' && (!seller || seller.approvalStatus !== 'approved')) {
-    return { ok: false, message: 'Seller must be approved before approving product.', db };
+    return { ok: false, message: i18n.t('ui.svcSellerApproveFirst'), db };
   }
 
   const now = new Date().toISOString().slice(0, 10);
@@ -682,7 +683,7 @@ export function transitionBazarProductApproval(
 
   return {
     ok: true,
-    message: `Product ${nextStatus}.`,
+    message: i18n.t('ui.svcProductStatus', { status: i18n.t(`status.${nextStatus}`, nextStatus) }),
     entityId: productId,
     db: {
       ...db,
@@ -736,7 +737,7 @@ export function createOrUpdateDemandForm(
   }
   const nonEmptyItems = input.items.filter((i) => i.itemName.trim().length > 0 && i.quantity > 0);
   if (nonEmptyItems.length === 0) {
-    return { ok: false, message: 'Add at least one demand item with quantity > 0.', db };
+    return { ok: false, message: i18n.t('ui.svcAddDemandItem'), db };
   }
   const now = new Date().toISOString().slice(0, 10);
   const status: BazarDemandForm['status'] = input.submitImmediately ? 'submitted' : 'draft';
@@ -784,7 +785,7 @@ export function createOrUpdateDemandForm(
 
   return {
     ok: true,
-    message: `Goods Demand Form ${serialNumber} saved (${status}).`,
+    message: i18n.t('ui.svcDemandSaved', { serial: serialNumber, status: i18n.t(`status.${status}`, status) }),
     entityId: id,
     db: { ...db, bazar: { ...bazar, demands, auditLogs } },
   };
@@ -799,7 +800,7 @@ export function transitionDemandFormStatus(
 ): BazarActionResult {
   const bazar = getBazar(db);
   const demand = bazar.demands.find((d) => d.id === demandId);
-  if (!demand) return { ok: false, message: 'Demand form not found.', db };
+  if (!demand) return { ok: false, message: i18n.t('ui.svcDemandNotFound'), db };
   const scope = resolveActor(db, actor, demand.organizationId);
   const inDemandScope =
     scope.orgWide || scope.assignedShgIds.includes(demand.shgId) || scope.assignedClusterIds.includes(demand.clusterId);
@@ -836,7 +837,7 @@ export function transitionDemandFormStatus(
 
   return {
     ok: true,
-    message: `Demand ${demand.serialNumber} ${nextStatus}.`,
+    message: i18n.t('ui.svcDemandStatus', { serial: demand.serialNumber, status: i18n.t(`status.${nextStatus}`, nextStatus) }),
     entityId: demandId,
     db: {
       ...db,
@@ -852,7 +853,7 @@ export function convertApprovedDemandToOrders(
 ): BazarActionResult {
   const bazar = getBazar(db);
   const demand = bazar.demands.find((d) => d.id === demandId);
-  if (!demand) return { ok: false, message: 'Demand form not found.', db };
+  if (!demand) return { ok: false, message: i18n.t('ui.svcDemandNotFound'), db };
   const scope = resolveActor(db, actor, demand.organizationId);
   if (
     !scope.known ||
@@ -861,7 +862,7 @@ export function convertApprovedDemandToOrders(
     return fail(db, 'Not authorized: demand form is outside your scope.');
   }
   if (demand.status !== 'approved') {
-    return { ok: false, message: 'Only approved demands can be converted into marketplace orders.', db };
+    return { ok: false, message: i18n.t('ui.svcOnlyApprovedDemands'), db };
   }
 
   const matchedItems: Array<{ product: BazarProduct; qty: number }> = [];
@@ -881,7 +882,7 @@ export function convertApprovedDemandToOrders(
   }
 
   if (matchedItems.length === 0) {
-    return { ok: false, message: 'No approved catalog products matched the demand line items.', db };
+    return { ok: false, message: i18n.t('ui.svcNoCatalogMatch'), db };
   }
   for (const entry of matchedItems) {
     const available = deriveBazarAvailableQty(entry.product, bazar.stockMovements);
@@ -939,7 +940,7 @@ export function convertApprovedDemandToOrders(
 
   return {
     ok: true,
-    message: `Converted demand ${demand.serialNumber} into ${createdOrderIds.length} marketplace order(s).`,
+    message: i18n.t('ui.svcConvertedDemand', { serial: demand.serialNumber, count: createdOrderIds.length }),
     entityId: createdOrderIds[0],
     db: {
       ...currentDb,
@@ -994,12 +995,12 @@ export function createBazarOrder(
   }
   const seller = bazar.sellers.find((s) => s.id === input.sellerId && s.organizationId === input.organizationId);
   if (!seller || seller.approvalStatus !== 'approved') {
-    return { ok: false, message: 'Selected seller is not active or approved.', db };
+    return { ok: false, message: i18n.t('ui.svcSellerNotActiveApproved'), db };
   }
   const settings = getBazarSettingsForOrg(bazar, input.organizationId);
 
   if (input.paymentMode === 'credit' && !settings.allowCreditSales) {
-    return { ok: false, message: 'Credit sales are disabled by organization Bazar settings.', db };
+    return { ok: false, message: i18n.t('ui.svcCreditSalesDisabled'), db };
   }
   if (!input.deliveryAddress.trim()) return fail(db, 'Delivery address is required.');
   if (!input.cartItems.length) return fail(db, 'Cart has no valid line items.');
@@ -1034,7 +1035,7 @@ export function createBazarOrder(
         p.approvalStatus === 'approved' &&
         p.active
     );
-    if (!prod) return { ok: false, message: 'One or more products are unavailable or unapproved.', db };
+    if (!prod) return { ok: false, message: i18n.t('ui.svcProductsUnavailable'), db };
     if (!isValidGstPercent(prod.gstPercent)) {
       return fail(db, `Product ${prod.nameEn} has an invalid GST percent (${prod.gstPercent}%). Fix the product master first.`);
     }
@@ -1042,7 +1043,7 @@ export function createBazarOrder(
     if (quantity > availableQty) {
       return {
         ok: false,
-        message: `Order exceeds available stock for ${prod.nameEn} (Available: ${availableQty}).`,
+        message: i18n.t('ui.svcOrderExceedsStock', { name: prod.nameEn, available: availableQty }),
         db,
       };
     }
@@ -1081,7 +1082,7 @@ export function createBazarOrder(
   }
 
   if (orderItems.length === 0) {
-    return { ok: false, message: 'Cart has no valid line items.', db };
+    return { ok: false, message: i18n.t('ui.svcCartNoValidItems'), db };
   }
 
   const now = new Date().toISOString().slice(0, 10);
@@ -1160,7 +1161,7 @@ export function createBazarOrder(
 
   return {
     ok: true,
-    message: `Order ${orderNumber} submitted to seller ${sellerDisplayName}.`,
+    message: i18n.t('ui.svcOrderSubmittedSeller', { number: orderNumber, seller: sellerDisplayName }),
     entityId: id,
     db: { ...db, bazar: { ...bazar, orders: [order, ...bazar.orders], approvals, auditLogs } },
   };
@@ -1178,7 +1179,7 @@ export function transitionBazarOrderStatus(
 ): BazarActionResult {
   const bazar = getBazar(db);
   const order = bazar.orders.find((o) => o.id === orderId);
-  if (!order) return { ok: false, message: 'Order not found.', db };
+  if (!order) return { ok: false, message: i18n.t('ui.svcOrderNotFound'), db };
 
   const scope = resolveActor(db, actor, order.buyerOrganizationId);
   if (!scope.known) return fail(db, 'Not authorized: no active membership in this organization.');
@@ -1285,12 +1286,12 @@ export function transitionBazarOrderStatus(
     }
     for (const [productId, qtyToSell] of qtyByProduct.entries()) {
       const prod = products.find((p) => p.id === productId && p.sellerId === order.sellerId);
-      if (!prod) return { ok: false, message: `Product for order ${order.orderNumber} not found for seller.`, db };
+      if (!prod) return { ok: false, message: i18n.t('ui.svcProductForOrderNotFound', { number: order.orderNumber }), db };
       const availableQty = deriveBazarAvailableQty(prod, stockMovements);
       if (availableQty < qtyToSell) {
         return {
           ok: false,
-          message: `Cannot accept order: insufficient stock for ${prod.nameEn} (Available: ${availableQty}, Required: ${qtyToSell}).`,
+          message: i18n.t('ui.svcCannotAcceptInsufficient', { name: prod.nameEn, available: availableQty, required: qtyToSell }),
           db,
         };
       }
@@ -1465,7 +1466,7 @@ export function transitionBazarOrderStatus(
 
   return {
     ok: true,
-    message: `Order ${order.orderNumber} updated to ${nextStatus.replace(/_/g, ' ')}.`,
+    message: i18n.t('ui.svcOrderUpdatedTo', { number: order.orderNumber, status: i18n.t(`status.${nextStatus}`, nextStatus.replace(/_/g, ' ')) }),
     entityId: order.id,
     db: {
       ...db,
@@ -1530,8 +1531,8 @@ export function createPurchaseBill(
     return fail(db, 'Not authorized: purchase bills can only be created by Purchase/Admin or within your SHG/cluster scope.');
   }
   const supplier = bazar.suppliers.find((s) => s.id === input.supplierId && s.organizationId === input.organizationId);
-  if (!supplier) return { ok: false, message: 'Supplier not found in active organization.', db };
-  if (!input.invoiceNumber.trim()) return { ok: false, message: 'Invoice number is required.', db };
+  if (!supplier) return { ok: false, message: i18n.t('ui.svcSupplierNotFoundOrg'), db };
+  if (!input.invoiceNumber.trim()) return { ok: false, message: i18n.t('ui.svcInvoiceRequired'), db };
 
   const duplicateInv = bazar.purchaseBills.some(
     (b) =>
@@ -1540,8 +1541,8 @@ export function createPurchaseBill(
       b.invoiceNumber.toLowerCase() === input.invoiceNumber.trim().toLowerCase() &&
       b.id !== input.id
   );
-  if (duplicateInv) return { ok: false, message: `Duplicate supplier invoice number ${input.invoiceNumber}.`, db };
-  if (input.items.length === 0) return { ok: false, message: 'Add at least one purchase item.', db };
+  if (duplicateInv) return { ok: false, message: i18n.t('ui.svcDuplicateSupplierInvoice', { number: input.invoiceNumber }), db };
+  if (input.items.length === 0) return { ok: false, message: i18n.t('ui.svcAddPurchaseItem'), db };
   for (const it of input.items) {
     const label = it.itemName?.trim() || it.itemCode || 'item';
     if (!label.trim()) return fail(db, 'Every purchase item needs a name/code.');
@@ -1596,7 +1597,7 @@ export function createPurchaseBill(
   const now = new Date().toISOString().slice(0, 10);
   const existing = input.id ? bazar.purchaseBills.find((b) => b.id === input.id) : undefined;
   if (existing && existing.approvalStatus === 'approved') {
-    return { ok: false, message: 'Approved purchase bills cannot be edited directly.', db };
+    return { ok: false, message: i18n.t('ui.svcApprovedBillNoEdit'), db };
   }
 
   const id = existing?.id || uid('bpb');
@@ -1667,7 +1668,7 @@ export function createPurchaseBill(
 
   return {
     ok: true,
-    message: `Purchase Bill ${bill.invoiceNumber} saved (${status}).`,
+    message: i18n.t('ui.svcBillSaved', { number: bill.invoiceNumber, status: i18n.t(`status.${status}`, status) }),
     entityId: id,
     db: { ...db, bazar: { ...bazar, purchaseBills, approvals, auditLogs } },
   };
@@ -1710,7 +1711,7 @@ export function submitBazarPurchaseBill(
       ];
   return {
     ok: true,
-    message: `Purchase Bill ${bill.invoiceNumber} submitted for approval.`,
+    message: i18n.t('ui.svcBillSubmittedApproval', { number: bill.invoiceNumber }),
     entityId: billId,
     db: {
       ...db,
@@ -1744,7 +1745,7 @@ export function approveOrRejectPurchaseBill(
 ): BazarActionResult {
   const bazar = getBazar(db);
   const bill = bazar.purchaseBills.find((b) => b.id === billId);
-  if (!bill) return { ok: false, message: 'Purchase Bill not found.', db };
+  if (!bill) return { ok: false, message: i18n.t('ui.svcPurchaseBillNotFound'), db };
   const settings = getBazarSettingsForOrg(bazar, bill.organizationId);
   const scope = resolveActor(db, actor, bill.organizationId);
   if (!scope.known) return fail(db, 'Not authorized: no active membership in this organization.');
@@ -1752,7 +1753,7 @@ export function approveOrRejectPurchaseBill(
     return fail(db, 'Not authorized: only Bazar Admin/Manager, Org Admin or Treasurer can approve or reject purchase bills.');
   }
   if (bill.createdByUserId === actor.userId && !scope.platform && !hasAnyRole(scope, ['org_admin'])) {
-    return { ok: false, message: 'Maker-Checker rule: Cannot approve or reject your own Purchase Bill.', db };
+    return { ok: false, message: i18n.t('ui.svcMakerCheckerOwnBill'), db };
   }
   if (decision === 'approved' && bill.approvalStatus === 'draft') {
     return fail(db, `Purchase Bill ${bill.invoiceNumber} is a draft. Submit it for approval first — drafts cannot be approved directly.`);
@@ -1884,7 +1885,7 @@ export function approveOrRejectPurchaseBill(
     };
     return {
       ok: true,
-      message: `Purchase Bill ${bill.invoiceNumber} rejected and reversed: stock, creditor balance and ledger voucher have been rolled back.`,
+      message: i18n.t('ui.svcBillRejectedReversed', { number: bill.invoiceNumber }),
       entityId: billId,
       db: {
         ...db,
@@ -1922,7 +1923,7 @@ export function approveOrRejectPurchaseBill(
     const updatedBill: BazarPurchaseBill = { ...bill, approvalStatus: 'rejected', rejectionReason, updatedAt: now };
     return {
       ok: true,
-      message: `Purchase Bill ${bill.invoiceNumber} rejected.`,
+      message: i18n.t('ui.svcBillRejected', { number: bill.invoiceNumber }),
       entityId: billId,
       db: {
         ...db,
@@ -2125,7 +2126,7 @@ export function approveOrRejectPurchaseBill(
 
   return {
     ok: true,
-    message: `Purchase Bill ${bill.invoiceNumber} approved and posted to inventory & ledger.`,
+    message: i18n.t('ui.svcBillApprovedPosted', { number: bill.invoiceNumber }),
     entityId: billId,
     db: {
       ...db,
@@ -2170,7 +2171,7 @@ export function recordBazarStockMovement(
   const product = bazar.products.find(
     (p) => p.id === input.productId && p.organizationId === input.organizationId
   );
-  if (!product) return { ok: false, message: 'Product not found.', db };
+  if (!product) return { ok: false, message: i18n.t('ui.svcProductNotFound'), db };
   if (
     !scope.orgWide &&
     !hasAnyRole(scope, ['bazar_inventory_mgr']) &&
@@ -2206,7 +2207,7 @@ export function recordBazarStockMovement(
   if (isOutbound && input.quantity > availableQty) {
     return {
       ok: false,
-      message: `Insufficient stock for ${product.nameEn} (Available: ${availableQty}).`,
+      message: i18n.t('ui.svcInsufficientStock', { name: product.nameEn, available: availableQty }),
       db,
     };
   }
@@ -2254,7 +2255,7 @@ export function recordBazarStockMovement(
 
   if (input.movementType === 'transfer_out' && input.targetProductId) {
     const targetProd = products.find((p) => p.id === input.targetProductId && p.organizationId === input.organizationId);
-    if (!targetProd) return { ok: false, message: 'Target transfer product not found.', db };
+    if (!targetProd) return { ok: false, message: i18n.t('ui.svcTargetProductNotFound'), db };
     stockMovements.push({
       id: uid('bsm'),
       organizationId: input.organizationId,
@@ -2314,7 +2315,7 @@ export function recordBazarStockMovement(
 
   return {
     ok: true,
-    message: `Stock ${input.movementType.replace(/_/g, ' ')} recorded for ${product.nameEn}.`,
+    message: i18n.t('ui.svcStockRecorded', { type: i18n.t(`enums.${input.movementType}`, input.movementType.replace(/_/g, ' ')), name: product.nameEn }),
     entityId: mv.id,
     db: {
       ...db,
@@ -2366,7 +2367,7 @@ export function createOrApproveSalesReturn(
 
   if (action.mode === 'create') {
     const invoice = bazar.salesInvoices.find((i) => i.id === action.salesInvoiceId);
-    if (!invoice) return { ok: false, message: 'Sales invoice not found.', db };
+    if (!invoice) return { ok: false, message: i18n.t('ui.svcSalesInvoiceNotFound'), db };
     const scope = resolveActor(db, actor, invoice.organizationId);
     if (!scope.known) return fail(db, 'Not authorized: no active membership in this organization.');
     if (!isSellerSide(scope, invoice) && !isBuyerSide(scope, actor, invoice) && !isFinance(scope)) {
@@ -2429,7 +2430,7 @@ export function createOrApproveSalesReturn(
 
     return {
       ok: true,
-      message: `Sales Return ${returnNumber} submitted for approval.`,
+      message: i18n.t('ui.svcSalesReturnSubmitted', { number: returnNumber }),
       entityId: id,
       db: {
         ...db,
@@ -2453,9 +2454,9 @@ export function createOrApproveSalesReturn(
   }
 
   const sr = bazar.salesReturns.find((r) => r.id === action.returnId);
-  if (!sr) return { ok: false, message: 'Sales return not found.', db };
+  if (!sr) return { ok: false, message: i18n.t('ui.svcSalesReturnNotFound'), db };
   if (sr.approvalStatus === 'approved' || sr.approvalStatus === 'rejected') {
-    return { ok: false, message: 'Sales return already processed.', db };
+    return { ok: false, message: i18n.t('ui.svcSalesReturnProcessed'), db };
   }
   const invoice = bazar.salesInvoices.find((i) => i.id === sr.salesInvoiceId);
   if (!invoice) return fail(db, 'Original sales invoice not found for this return.');
@@ -2471,7 +2472,7 @@ export function createOrApproveSalesReturn(
   if (action.mode === 'reject') {
     return {
       ok: true,
-      message: `Sales Return ${sr.returnNumber} rejected.`,
+      message: i18n.t('ui.svcSalesReturnRejected', { number: sr.returnNumber }),
       entityId: sr.id,
       db: {
         ...db,
@@ -2594,7 +2595,7 @@ export function createOrApproveSalesReturn(
 
   return {
     ok: true,
-    message: `Sales Return ${sr.returnNumber} approved; stock restored and ${rupees(refundAmountPaise)} (incl. GST reversal ${rupees(gstReversalPaise)}) posted to the ledger.`,
+    message: i18n.t('ui.svcSalesReturnApproved', { number: sr.returnNumber, refund: rupees(refundAmountPaise), gst: rupees(gstReversalPaise) }),
     entityId: sr.id,
     db: {
       ...db,
@@ -2832,7 +2833,7 @@ export function recordBazarPayment(
 
   return {
     ok: true,
-    message: `Payment ${txRef} recorded and posted to ledger.`,
+    message: i18n.t('ui.svcPaymentRecorded', { ref: txRef }),
     entityId: id,
     db: {
       ...db,

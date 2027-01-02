@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import i18n from '../../i18n';
 import { NavLink, Outlet, useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import {
@@ -257,7 +258,7 @@ export const BazarLayout: React.FC = () => {
         >
           <div className="flex flex-wrap items-center gap-2 font-medium">
             <Store className="w-3.5 h-3.5 shrink-0" />
-            <span>Bachat Gat Bazar • Internal SHG Ecosystem B2B & B2C Marketplace</span>
+            <span>{i18n.t('ui.bachatGatBazarInternalShgEcosystemB2bB2cMarketplace')}</span>
             <label
               className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full border font-semibold cursor-pointer ${
                 demoMode
@@ -307,7 +308,7 @@ export const BazarLayout: React.FC = () => {
               value={currentOrg?.id || ''}
               onChange={(e) => switchOrganization(e.target.value)}
               disabled={orgSwitcherLocked}
-              aria-label={`${t('app.switchOrg')}${demoMode ? ' (Demo Mode)' : ''}`}
+              aria-label={`${t('app.switchOrg')}${demoMode ? i18n.t('ui.demoModeSuffix') : ''}`}
               title={
                 demoMode
                   ? 'Demo Mode: switching organization for exploration only'
@@ -336,7 +337,7 @@ export const BazarLayout: React.FC = () => {
               <select
                 value={session.activeRoleCode || ''}
                 onChange={(e) => switchRole(e.target.value)}
-                aria-label={`${t('app.switchRole')}${demoMode ? ' (Demo Mode)' : ''}`}
+                aria-label={`${t('app.switchRole')}${demoMode ? i18n.t('ui.demoModeSuffix') : ''}`}
                 title={demoMode ? 'Demo Mode: switching role for exploration only' : undefined}
                 className={`${demoMode ? 'block' : 'hidden md:block'} text-xs border rounded-lg px-2.5 py-1.5 max-w-[150px] md:max-w-none ${
                   demoMode
@@ -346,12 +347,12 @@ export const BazarLayout: React.FC = () => {
               >
                 {availableRoles.map((r) => (
                   <option key={r.id} value={r.code}>
-                    Role: {language === 'mr' ? r.nameMr : r.nameEn}
+                    {i18n.t('ui.roleColon', { role: language === 'mr' ? r.nameMr : r.nameEn })}
                   </option>
                 ))}
                 {session.activeRoleCode &&
                   !availableRoles.some((r) => r.code === session.activeRoleCode) && (
-                    <option value={session.activeRoleCode}>Role: {session.activeRoleCode}</option>
+                    <option value={session.activeRoleCode}>{i18n.t('ui.roleColon', { role: session.activeRoleCode })}</option>
                   )}
               </select>
             )}
@@ -378,7 +379,7 @@ export const BazarLayout: React.FC = () => {
         <main className="flex-1 overflow-y-auto p-4 sm:p-6">
           <div className="max-w-7xl mx-auto">
             {!bazarEnabledGlobally || !bazarEnabledForOrg ? (
-              <AccessRestricted reason="Bachat Gat Bazar is disabled at Platform or Organization settings." />
+              <AccessRestricted reason={i18n.t('ui.bachatGatBazarIsDisabledAtPlatformOrOrganiza602996')}/>
             ) : (
               <Outlet />
             )}

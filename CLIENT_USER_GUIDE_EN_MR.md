@@ -5,7 +5,7 @@
 **Languages / भाषा:** Bilingual — English & Marathi (द्विभाषिक — इंग्रजी व मराठी)  
 **Product / प्रणाली:** Multi-Tenant Self Help Group (SHG) ERP SaaS Platform / मल्टी-टेनंट स्वयंसाहाय्यता समूह (बचत गट) ईआरपी सास प्रणाली  
 **Version / आवृत्ती:** 2.0 (Mock Data + LocalStorage Release — Supabase RLS Ready)  
-**Live Local URL / वेब पत्ता:** `http://localhost:5173`
+**Live URL / वेब पत्ता:** https://iriteshai-ui.github.io/Bachat-Gat/
 
 ---
 
@@ -110,8 +110,8 @@ Platform (प्लॅटफॉर्म)
 | Control / नियंत्रण | Location / स्थान | Function (EN) | कार्य (मराठी) |
 | --- | --- | --- | --- |
 | **Demo Banner & Reset Demo Data** | Top Amber Strip | Shows non-production demo notice; restores original seeded database. | डेमो सूचना दाखवते आणि सर्व डेटा मूळ स्थितीत रीसेट करते. |
-| **Organization Switcher** | Top Header Left | Switches between Platform Admin (`⚡`) and tenant organizations (Org A / Org B / newly approved orgs). | प्लॅटफॉर्म मोड आणि विविध संस्थांमध्ये त्वरित बदल करण्यासाठी. |
-| **Active Role Switcher** | Top Header Left | Allows instant preview of permissions & data scoping across roles (demo feature). | विविध भूमिकांचे अधिकार व कार्यक्षेत्र तात्काळ तपासण्यासाठी. |
+| **Demo Mode + Organization Switcher** | Top Header | Demo Mode is OFF by default and the switcher is locked to your own organization. Turn Demo Mode ON only to explore other organizations in a demo (warning banner shown). | डेमो मोड मूलतः बंद असतो व स्विचर स्वतःच्या संस्थेपुरता मर्यादित असतो. डेमोसाठीच डेमो मोड चालू करा (इशारा पट्टी दिसते). |
+| **Active Role Switcher** | Top Header Left | Visible only when Demo Mode is ON; previews permissions & data scoping across roles. | फक्त डेमो मोड चालू असताना दिसतो; विविध भूमिकांचे अधिकार व कार्यक्षेत्र तपासण्यासाठी. |
 | **Language Toggle (`EN` / `मराठी`)** | Top Header Right | Switches entire UI, forms, chart labels, dates, and reports between English and Marathi. | संपूर्ण प्रणालीची भाषा इंग्रजी व मराठीमध्ये बदलते. |
 | **Notifications Bell** | Top Header Right | Displays unread alerts (pending approvals, EMI reminders, new org apps) with **Mark all read**. | प्रलंबित मंजुरी, हप्ता स्मरणपत्रे व नवीन अर्जांच्या सूचना दाखवते. |
 | **User Profile Badge & Sign Out** | Top Header Right | Shows logged-in user name, active role badge, and logs out to `/`. | वापरकर्त्याचे नाव, सक्रिय भूमिका आणि लॉगआउट बटण. |
@@ -426,7 +426,7 @@ Open without login. **Security principle:** All submissions create **pending app
 - **Anti-Abuse Verification checkbox** (Required)
 
 ### 8.4 Track Application Status (`/register/track`)
-- Enter **Reference Number** and click **Track**.
+- Enter **Reference Number + applicant mobile number** (full or last 4 digits) and click **Track**. / संदर्भ क्रमांक व अर्जदाराचा मोबाईल क्रमांक (पूर्ण किंवा शेवटचे ४ अंक) भरा.
 - **Sample Seeded Reference Numbers:**
   - `ORG-APP-2026-1042` — Konkan Krishi Mahila Federation (`under_review`)
   - `MEM-APP-2026-4410` — Neha Kulkarni (`submitted`)
@@ -495,3 +495,24 @@ Open without login. **Security principle:** All submissions create **pending app
 
 *Prepared for Client Onboarding & Training — Bachat Gat ERP v2.0 (English & Marathi Bilingual Edition).*  
 *ग्राहक प्रशिक्षण व प्रणाली वापरासाठी तयार केलेली अधिकृत मार्गदर्शिका — बचत गट ईआरपी आवृत्ती २.०.*
+
+
+---
+
+## 12. Demo Mode, Data Safety, Backup & Restore / डेमो मोड, डेटा सुरक्षा, बॅकअप व पुनर्स्थापना
+
+### Demo Mode / डेमो मोड
+- **EN:** Demo Mode is **OFF by default**. Users see only their own organization, role and scope. Turn Demo Mode ON (top bar) only to explore other roles/organizations in a demo; a warning banner appears and real permissions do not change. Platform Admin and Reset stay locked to real admins.
+- **मराठी:** डेमो मोड **मूलतः बंद (OFF)** असतो. वापरकर्त्याला फक्त स्वतःची संस्था, भूमिका व कार्यक्षेत्र दिसते. इतर भूमिका/संस्था दाखवण्यासाठीच वरच्या पट्टीतून डेमो मोड चालू (ON) करा; इशारा पट्टी दिसते व खरे अधिकार बदलत नाहीत.
+
+### Backup & Restore / बॅकअप व पुनर्स्थापना
+- **EN:** Org/Platform Admin → **Settings → Data Safety → Download Backup** saves a checksummed JSON file of the full database. **Restore** validates the file, shows a preview (date, organizations, record counts), asks for confirmation, and automatically downloads a backup of current data before replacing it. Reset Demo Data also downloads a backup first. Keep backup files safe — they contain all demo data.
+- **मराठी:** संस्था/प्लॅटफॉर्म प्रशासक → **Settings → Data Safety → Download Backup** ने संपूर्ण डेटाबेसची तपासणी-चिन्हासह JSON फाइल मिळते. **Restore** करताना फाइल तपासली जाते, पूर्वावलोकन (तारीख, संस्था, नोंदींची संख्या) दाखवले जाते, खात्री विचारली जाते व सध्याचा डेटा आधी आपोआप बॅकअप म्हणून उतरवला जातो. Reset Demo Data पूर्वीही बॅकअप आपोआप उतरतो.
+
+### Data Safety Warning / डेटा सुरक्षा इशारा
+- **EN:** Demo data is stored **only in this browser** (LocalStorage). It does not sync between devices or users and is lost if browser data is cleared. Download backups regularly. **Do not enter real member, KYC or financial data until the backend is live.** If data is damaged, a recovery screen offers restore-from-backup instead of deleting silently; if data changes in another tab, you will be warned before overwriting.
+- **मराठी:** डेमो डेटा **फक्त या ब्राउझरमध्ये** साठवला जातो. तो इतर उपकरणे/वापरकर्त्यांसोबत जुळत नाही व ब्राउझर डेटा पुसल्यास नाहीसा होतो. नियमित बॅकअप घ्या. **बॅकएंड सुरू होईपर्यंत खरे सदस्य/KYC/आर्थिक तपशील भरू नका.** डेटा खराब झाल्यास तो न पुसता बॅकअपमधून पुनर्स्थापना करण्याचा पर्याय दिसतो; दुसऱ्या टॅबमध्ये डेटा बदलल्यास इशारा मिळतो.
+
+### Application Tracking & Approvals / अर्ज मागोवा व मंजुरी
+- **EN:** Tracking an application now needs the **reference plus the applicant mobile number** (full or last 4 digits). Approving an SHG/member registration in Approvals **creates** the SHG/member; member loan and profile requests take effect on approval. Plan features and module switches are enforced; a suspended organization shows a clear blocked message to its users.
+- **मराठी:** अर्जाचा मागोवा घेण्यासाठी **संदर्भ क्रमांक व अर्जदाराचा मोबाईल क्रमांक** (पूर्ण किंवा शेवटचे ४ अंक) दोन्ही लागतात. Approvals मध्ये बचत गट/सदस्य नोंदणी मंजूर केल्यावर गट/सदस्य **प्रत्यक्ष तयार** होतो; सदस्य कर्ज व माहिती बदलाचे अर्ज मंजुरीनंतर लागू होतात. योजना वैशिष्ट्ये व मॉड्यूल स्विच लागू होतात; निलंबित संस्थेच्या वापरकर्त्यांना स्पष्ट संदेश दिसतो.

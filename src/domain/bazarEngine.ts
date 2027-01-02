@@ -561,7 +561,10 @@ export function computeBazarDashboardMetrics(params: {
   toDate?: string;
 }): BazarDashboardMetrics {
   const { bazar, organizationId, clusterId, shgId, assignedClusterIds, assignedShgIds, linkedMemberId, fromDate, toDate } = params;
-  const scoped = Boolean(linkedMemberId || assignedShgIds?.length || assignedClusterIds?.length);
+  // Presence of any scope parameter means a scoped actor — even an
+  // empty assignment list (which must see nothing, not everything).
+  const scoped =
+    linkedMemberId !== undefined || assignedShgIds !== undefined || assignedClusterIds !== undefined;
   const inScope = (rec: { clusterIds: (string | undefined)[]; shgIds: (string | undefined)[]; memberIds?: (string | undefined)[] }) => {
     if (!scoped) return true;
     if (linkedMemberId && rec.memberIds?.includes(linkedMemberId)) return true;
@@ -1082,4 +1085,100 @@ export function getBazarUnitPricePaise(
     return product.wholesaleRatePaise;
   }
   return product.retailRatePaise;
+}
+
+// ============================================================
+// GST netting + periodic inventory (COGS) summaries
+// ============================================================
+
+export interface GstNettingSummary {
+  /** GST charged on sales invoices in the set. */
+  outputGstPaise: number;
+  /** GST reversed by approved sales returns (mirrors the GL debit to GST Output). */
+  returnGstReversalPaise: number;
+  /** Output GST after return reversals. */
+  netOutputGstPaise: number;
+  /** GST paid on approved purchase bills (input credit). */
+  inputGstPaise: number;
+  /** Net output - input. Negative = excess input credit carried forward. */
+  netPayablePaise: number;
+}
+
+/**
+ * GST position for a set of documents (already scope/date filtered
+ * by the caller): net payable = (output GST - return reversal) -
+ * input GST. Return reversal uses the same cumulative-qty paise
+ * allocation as the sales-return approval in bazarService, so the
+ * summary ties to the GST Output GL head (2102) movements those
+ * approvals post.
+ */
+export function computeGstNetting(params: {
+  invoices: BazarSalesInvoice[];
+  bills: BazarPurchaseBill[];
+  salesReturns: BazarSalesReturn[];
+}): GstNettingSummary {
+  const outputGstPaise = params.invoices.reduce((s, i) => s + i.gstAmountPaise, 0);
+  const inputGstPaise = params.bills
+    .filter((b) => b.approvalStatus === 'approved')
+    .reduce((s, b) => s + b.gstAmountPaise, 0);
+
+  // Cumulative approved returned qty per invoice line.
+  const returnedByLine = new Map<string, number>();
+  for (const r of params.salesReturns) {
+    if (r.approvalStatus !== 'approved') continue;
+    const key = `${r.salesInvoiceId}::${r.productId}`;
+    returnedByLine.set(key, (returnedByLine.get(key) || 0) + r.returnQuantity);
+  }
+  let returnGstReversalPaise = 0;
+  for (const inv of params.invoices) {
+    for (const item of inv.items) {
+      const returnedQty = returnedByLine.get(`${inv.id}::${item.productId}`) || 0;
+      if (returnedQty <= 0 || item.quantity <= 0) continue;
+      returnGstReversalPaise +=
+        returnedQty >= item.quantity
+          ? item.gstPaise
+          : Math.round(item.gstPaise * (returnedQty / item.quantity));
+    }
+  }
+
+  const netOutputGstPaise = outputGstPaise - returnGstReversalPaise;
+  return {
+    outputGstPaise,
+    returnGstReversalPaise,
+    netOutputGstPaise,
+    inputGstPaise,
+    netPayablePaise: netOutputGstPaise - inputGstPaise,
+  };
+}
+
+export interface PeriodicCogsSummary {
+  openingStockPaise: number;
+  purchasesNetPaise: number;
+  closingStockPaise: number;
+  /** opening + purchases - closing (periodic inventory method). */
+  cogsPaise: number;
+  netSalesPaise: number;
+  grossProfitPaise: number;
+}
+
+/**
+ * Periodic-inventory COGS for reporting only: purchases are expensed
+ * as bought (no per-sale COGS posting), so the P&L view adjusts by
+ * opening/closing stock value instead of double-posting the GL.
+ * Closing stock therefore appears in the Bazar P&L/BS view even
+ * though the inventory GL head is not moved by this summary.
+ */
+export function computePeriodicCogs(params: {
+  openingStockPaise: number;
+  purchasesNetPaise: number;
+  closingStockPaise: number;
+  netSalesPaise: number;
+}): PeriodicCogsSummary {
+  const cogsPaise =
+    params.openingStockPaise + params.purchasesNetPaise - params.closingStockPaise;
+  return {
+    ...params,
+    cogsPaise,
+    grossProfitPaise: params.netSalesPaise - cogsPaise,
+  };
 }

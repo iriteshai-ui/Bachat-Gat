@@ -1,3 +1,4 @@
+import i18n from '../i18n';
 // ============================================================
 // Exact Monetary Arithmetic Utility (Integer Paise)
 // Never uses floating-point arithmetic for ledger calculations.
@@ -6,12 +7,55 @@
 
 import type { Language } from './types';
 
+/**
+ * Decimal-safe rupees -> paise parse, rounding half-up (on magnitude)
+ * at the paise boundary: '1.005' -> 101, '1.004' -> 100, '2.675' -> 268.
+ * The value is parsed from its decimal string form, never via float
+ * multiplication (1.005 * 100 is 100.49999... in IEEE-754).
+ *
+ * Strict: returns null for anything that is not a plain decimal
+ * number — 'abc123', '12a', '1,000', '', '1.2.3', NaN and Infinity
+ * are all rejected instead of being silently coerced. An optional
+ * leading '₹' and surrounding whitespace are accepted.
+ */
+export function parseRupeesToPaise(raw: string | number): number | null {
+  let text: string;
+  if (typeof raw === 'number') {
+    if (!Number.isFinite(raw)) return null;
+    // Shortest round-trip repr: String(1.005) === '1.005', so the
+    // decimal the caller typed is what gets rounded, not the float.
+    text = String(raw);
+    if (/[eE]/.test(text)) {
+      // Exponent form only for very large/small magnitudes; expand
+      // small values, reject absurd ones rather than guessing.
+      if (Math.abs(raw) >= 1e15) return null;
+      text = raw.toFixed(10).replace(/\.?0+$/, '');
+    }
+  } else {
+    text = raw.trim().replace(/^₹\s*/, '');
+  }
+  const m = /^([+-]?)(\d*)(?:\.(\d*))?$/.exec(text);
+  if (!m || (m[2] === '' && !m[3])) return null;
+  const sign = m[1] === '-' ? -1 : 1;
+  const intPart = m[2] === '' ? 0n : BigInt(m[2]);
+  const frac = m[3] ?? '';
+  const paiseFrac = BigInt((frac + '00').slice(0, 2));
+  // Third decimal digit >= 5 means the remainder is at least half a
+  // paise (0.005 rupee), so round the magnitude up.
+  const roundUp = frac.length > 2 && frac[2] >= '5' ? 1n : 0n;
+  const total = intPart * 100n + paiseFrac + roundUp;
+  if (total > BigInt(Number.MAX_SAFE_INTEGER)) return null;
+  return sign * Number(total);
+}
+
+/**
+ * Rupees -> paise for already-validated values. Invalid input yields
+ * 0 (never a silently salvaged number like 'abc123' -> ₹123); form
+ * code that must reject bad input should use parseRupeesToPaise or
+ * the validate* helpers and surface an error.
+ */
 export function toPaise(rupees: number | string): number {
-  const cleaned = typeof rupees === 'string' ? rupees.replace(/[^0-9.-]/g, '') : String(rupees);
-  if (!cleaned || cleaned === '-') return 0;
-  const parsed = Number(cleaned);
-  if (!Number.isFinite(parsed)) return 0;
-  return Math.round(parsed * 100);
+  return parseRupeesToPaise(rupees) ?? 0;
 }
 
 export function fromPaise(paise: number): number {
@@ -26,10 +70,33 @@ export function subPaise(a: number, b: number): number {
   return Math.round(a) - Math.round(b);
 }
 
+/**
+ * Percent -> basis points (1% = 100bp), decimal-safe round half-up:
+ * 2.675% -> 268bp (float 2.675 * 100 is 267.49999...). Non-finite
+ * input yields 0; callers validate the percent range separately.
+ */
+export function percentToBasisPoints(percent: number): number {
+  if (!Number.isFinite(percent)) return 0;
+  // parseRupeesToPaise is exactly "decimal x 100, half-up".
+  return parseRupeesToPaise(percent) ?? 0;
+}
+
 export function mulPercentPaise(amountPaise: number, percent: number): number {
-  // Multiply using basis points (percent * 100) to keep math integer-stable
-  const basisPoints = Math.round(percent * 100);
-  return Math.round((Math.round(amountPaise) * basisPoints) / 10000);
+  // Integer basis-point math with half-up (magnitude) rounding:
+  // amount * bp / 10000, computed in BigInt so large ledgers do not
+  // lose paise to float multiplication.
+  const basisPoints = percentToBasisPoints(percent);
+  const amount = BigInt(Math.round(amountPaise));
+  const numerator = amount * BigInt(basisPoints);
+  const denominator = 10000n;
+  const quotient = numerator / denominator;
+  const remainder = numerator % denominator;
+  const absRemainder = remainder < 0n ? -remainder : remainder;
+  const rounded =
+    absRemainder * 2n >= denominator
+      ? quotient + (numerator < 0n ? -1n : 1n)
+      : quotient;
+  return Number(rounded);
 }
 
 export function formatCurrency(paise: number, lang: Language = 'en', showDecimals = false): string {
@@ -118,15 +185,15 @@ export function parseNumericInput(raw: string | number): number | null {
 
 export function validatePositiveAmount(raw: string | number, label: string): string | null {
   const value = parseNumericInput(raw);
-  if (value === null) return `${label} must be a valid number.`;
-  if (value <= 0) return `${label} must be greater than zero.`;
+  if (value === null) return i18n.t('ui.mustBeValidNumber', { label });
+  if (value <= 0) return i18n.t('ui.mustBeGreaterThanZero', { label });
   return null;
 }
 
 export function validateNonNegativeAmount(raw: string | number, label: string): string | null {
   const value = parseNumericInput(raw);
-  if (value === null) return `${label} must be a valid number.`;
-  if (value < 0) return `${label} cannot be negative.`;
+  if (value === null) return i18n.t('ui.mustBeValidNumber', { label });
+  if (value < 0) return i18n.t('ui.cannotBeNegative', { label });
   return null;
 }
 
@@ -137,8 +204,8 @@ export function validatePercentRange(
   max: number
 ): string | null {
   const value = parseNumericInput(raw);
-  if (value === null) return `${label} must be a valid number.`;
-  if (value < min || value > max) return `${label} must be between ${min}% and ${max}%.`;
+  if (value === null) return i18n.t('ui.mustBeValidNumber', { label });
+  if (value < min || value > max) return i18n.t('ui.mustBeBetweenPercent', { label, min, max });
   return null;
 }
 
@@ -146,9 +213,9 @@ export function validatePercentRange(
 export function validateTenureMonths(raw: string | number): string | null {
   const value = parseNumericInput(raw);
   if (value === null || !Number.isInteger(value) || value <= 0) {
-    return 'Tenure must be a whole number of months greater than zero.';
+    return i18n.t('ui.tenureWholeMonths');
   }
-  if (value > 360) return 'Tenure cannot exceed 360 months.';
+  if (value > 360) return i18n.t('ui.tenureMax360');
   return null;
 }
 

@@ -1,4 +1,5 @@
 import React, { useMemo } from 'react';
+import i18n from '../../i18n';
 import { useTranslation } from 'react-i18next';
 import { useNavigate } from 'react-router-dom';
 import {
@@ -29,7 +30,7 @@ import { useApp } from '../../services/appContext';
 import { AccessRestricted, Badge, Button, Card, PageHeader, StatCard, StatusBadge } from '../../components/ui';
 import { deriveFinancialStatements } from '../../domain/accounting';
 import { FY_MONTHS, formatCurrency, formatCurrencyCompact, formatDate, fromPaise } from '../../domain/money';
-import { canAccessScopeRecord } from '../../domain/rbac';
+import { canAccessCluster, canAccessScopeRecord, isOrgWideScope } from '../../domain/rbac';
 
 const PIE_COLORS = ['#0f2942', '#1d4e89', '#059669', '#d97706', '#64748b'];
 
@@ -47,8 +48,11 @@ export const DashboardPage: React.FC = () => {
     const orgId = currentOrg.id;
     const scope = shgPerm.scope || clusterPerm.scope || orgPerm.scope;
 
+    const scopeLookup = { shgs: db.shgs, members: db.members };
     const clusters = db.clusters.filter(
-      (c) => c.organizationId === orgId && canAccessScopeRecord(clusterPerm.scope || orgPerm.scope, currentMembership, { clusterId: c.id })
+      (c) =>
+        c.organizationId === orgId &&
+        canAccessCluster(clusterPerm.scope || orgPerm.scope, currentMembership, c.id, scopeLookup)
     );
     const shgs = db.shgs.filter(
       (s) => s.organizationId === orgId && canAccessScopeRecord(scope, currentMembership, { clusterId: s.clusterId, shgId: s.id })
@@ -57,15 +61,27 @@ export const DashboardPage: React.FC = () => {
       (m) => m.organizationId === orgId && canAccessScopeRecord(scope, currentMembership, { clusterId: m.clusterId, shgId: m.shgId, memberId: m.id })
     );
     const savings = db.savingsEntries.filter(
-      (s) => s.organizationId === orgId && canAccessScopeRecord(scope, currentMembership, { clusterId: s.clusterId, shgId: s.shgId, memberId: s.memberId })
+      (s) => s.organizationId === orgId && canAccessScopeRecord(scope, currentMembership, { clusterId: s.clusterId, shgId: s.shgId, memberId: s.memberId }, scopeLookup)
     );
     const loans = db.loans.filter(
-      (l) => l.organizationId === orgId && canAccessScopeRecord(scope, currentMembership, { clusterId: l.clusterId, shgId: l.shgId, memberId: l.memberId })
+      (l) => l.organizationId === orgId && canAccessScopeRecord(scope, currentMembership, { clusterId: l.clusterId, shgId: l.shgId, memberId: l.memberId }, scopeLookup)
     );
-    const fds = db.fixedDeposits.filter((f) => f.organizationId === orgId);
-    const txs = db.transactions.filter((tx) => tx.organizationId === orgId);
+    // Aggregates follow the same scope: FDs, ledger statements
+    // (cash/bank, surplus), recent transactions and pending-approval
+    // counts must not leak org-wide figures to cluster/SHG/self users.
+    const fds = db.fixedDeposits.filter(
+      (f) => f.organizationId === orgId && canAccessScopeRecord(scope, currentMembership, f, scopeLookup)
+    );
+    const txs = db.transactions.filter(
+      (tx) => tx.organizationId === orgId && canAccessScopeRecord(scope, currentMembership, tx, scopeLookup)
+    );
     const accounts = db.accountHeads.filter((a) => a.organizationId === orgId);
-    const pendingApprovals = db.approvalRequests.filter((a) => a.organizationId === orgId && a.status === 'pending');
+    const pendingApprovals = db.approvalRequests.filter(
+      (a) =>
+        a.organizationId === orgId &&
+        a.status === 'pending' &&
+        canAccessScopeRecord(scope, currentMembership, a, scopeLookup)
+    );
 
     const statements = deriveFinancialStatements(accounts, txs);
 
@@ -129,12 +145,24 @@ export const DashboardPage: React.FC = () => {
   }, [db, currentOrg, currentMembership, clusterPerm.scope, shgPerm.scope, orgPerm.scope, language]);
 
   if (!currentOrg || !data) {
-    return <AccessRestricted reason="Select an organization tenant to view its ERP dashboard." />;
+    return <AccessRestricted reason={i18n.t('ui.selectAnOrganizationTenantToViewItsErpDashboard')}/>;
   }
 
-  const clusterUsage = checkLimit('maxClusters', db.clusters.filter((c) => c.organizationId === currentOrg.id).length);
-  const shgUsage = checkLimit('maxShgs', db.shgs.filter((s) => s.organizationId === currentOrg.id).length);
-  const memberUsage = checkLimit('maxMembers', db.members.filter((m) => m.organizationId === currentOrg.id).length);
+  // Plan usage is an org-wide figure: show it only to org-wide
+  // roles; scoped users see their own scope counts against the plan.
+  const orgWide = isOrgWideScope(shgPerm.scope || clusterPerm.scope || orgPerm.scope);
+  const clusterUsage = checkLimit(
+    'maxClusters',
+    orgWide ? db.clusters.filter((c) => c.organizationId === currentOrg.id).length : data.clusters.length
+  );
+  const shgUsage = checkLimit(
+    'maxShgs',
+    orgWide ? db.shgs.filter((s) => s.organizationId === currentOrg.id).length : data.shgs.length
+  );
+  const memberUsage = checkLimit(
+    'maxMembers',
+    orgWide ? db.members.filter((m) => m.organizationId === currentOrg.id).length : data.members.length
+  );
 
   return (
     <div className="space-y-5">
@@ -180,7 +208,7 @@ export const DashboardPage: React.FC = () => {
 
       {/* Charts */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
-        <Card className="lg:col-span-2" title={t('dashboard.monthlySavingsChart')} subtitle="FY 2026-27 (INR)">
+        <Card className="lg:col-span-2" title={t('dashboard.monthlySavingsChart')} subtitle={i18n.t('ui.fy202627Inr')}>
           <div className="h-[280px] w-full">
             <ResponsiveContainer width="100%" height="100%">
               <BarChart data={data.monthlySavings} margin={{ top: 8, right: 8, left: -12, bottom: 0 }}>
@@ -194,7 +222,7 @@ export const DashboardPage: React.FC = () => {
           </div>
         </Card>
 
-        <Card title={t('dashboard.loanDistributionChart')} subtitle="Outstanding Principal by SHG">
+        <Card title={t('dashboard.loanDistributionChart')} subtitle={i18n.t('ui.outstandingPrincipalByShg')}>
           <div className="h-[280px] w-full">
             {data.loanByShg.length === 0 ? (
               <div className="h-full flex items-center justify-center text-xs text-slate-400">{t('app.noData')}</div>
@@ -221,9 +249,7 @@ export const DashboardPage: React.FC = () => {
           className="lg:col-span-2"
           title={t('dashboard.recentTransactions')}
           action={
-            <Button size="sm" variant="ghost" onClick={() => navigate('/app/transactions')}>
-              View All →
-            </Button>
+            <Button size="sm" variant="ghost" onClick={() => navigate('/app/transactions')}>{i18n.t('ui.viewAll')} </Button>
           }
         >
           <div className="overflow-x-auto">
@@ -255,7 +281,7 @@ export const DashboardPage: React.FC = () => {
         </Card>
 
         {/* Subscription Usage & Cluster Snapshot */}
-        <Card title={t('dashboard.subscriptionUsage')} subtitle={`${currentPlan?.nameEn} Plan (Demo Mode)`}>
+        <Card title={t('dashboard.subscriptionUsage')} subtitle={i18n.t('ui.planDemoMode', { plan: currentPlan?.nameEn })}>
           <div className="space-y-4">
             {[
               { label: t('dashboard.totalClusters'), usage: clusterUsage },

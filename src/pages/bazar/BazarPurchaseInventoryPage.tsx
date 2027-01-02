@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react';
+import i18n from '../../i18n';
 import { useTranslation } from 'react-i18next';
 import type { ColumnDef } from '@tanstack/react-table';
 import {
@@ -16,6 +17,7 @@ import { bazarPackLabel, computeFormat3StockRegister, computePurchaseItemMetrics
 import type { BazarPurchaseBill, BazarStockMovement } from '../../domain/bazarTypes';
 import { formatCurrency, formatDate, fromPaise, toPaise, uid } from '../../domain/money';
 import { useApp } from '../../services/appContext';
+import { evaluateExportAccess } from '../../domain/entitlements';
 import {
   approveOrRejectPurchaseBill,
   createPurchaseBill,
@@ -40,7 +42,7 @@ import { BazarFormatsView } from '../../components/bazar/BazarFormatsView';
 
 export const BazarPurchaseInventoryPage: React.FC = () => {
   const { t } = useTranslation();
-  const { db, currentOrg, currentUser, currentMembership, session, can, mutateDb, notify } = useApp();
+  const { db, currentOrg, currentUser, currentMembership, session, can, entitlementCtx, mutateDb, notify } = useApp();
 
   const orgId = currentOrg?.id || '';
   const bazar = db.bazar;
@@ -116,8 +118,13 @@ export const BazarPurchaseInventoryPage: React.FC = () => {
     roleCode: roleCodes[0] || 'bazar_purchase_dept',
     roleCodes,
   };
-  const canExport =
-    can('bazar_purchase', 'export').allowed || can('bazar_inventory', 'export').allowed || can('bazar_reports', 'export').allowed;
+  // Role export permission AND plan export feature (evaluateExportAccess).
+  const exportDecision = evaluateExportAccess(
+    entitlementCtx,
+    can('bazar_purchase', 'export').allowed || can('bazar_inventory', 'export').allowed || can('bazar_reports', 'export').allowed
+  );
+  const canExport = exportDecision.allowed;
+  const exportDeniedReason = exportDecision.reason || i18n.t('ui.exportIsNotAvailable');
   const orgWidePurchase =
     isBazarOrgWideRole(roleCodes) ||
     roleCodes.some((r) => ['bazar_purchase_dept', 'bazar_inventory_mgr', 'accountant', 'treasurer'].includes(r));
@@ -130,7 +137,22 @@ export const BazarPurchaseInventoryPage: React.FC = () => {
       p.organizationId === orgId &&
       (orgWidePurchase || assignedShgs.includes(p.sellerShgId) || assignedClusters.includes(p.sellerClusterId))
   );
-  const orgSellers = (bazar?.sellers || []).filter((s) => s.organizationId === orgId);
+  const orgSellers = (bazar?.sellers || []).filter(
+    (s) =>
+      s.organizationId === orgId &&
+      (orgWidePurchase || assignedShgs.includes(s.shgId) || assignedClusters.includes(s.clusterId))
+  );
+  // Bills in scope ignoring date/supplier filters, for scoping the
+  // Format 1/2 registers that hang off purchase bills.
+  const scopedBillIds = new Set(
+    (bazar?.purchaseBills || [])
+      .filter(
+        (b) =>
+          b.organizationId === orgId &&
+          (orgWidePurchase || (b.shgId !== undefined && assignedShgs.includes(b.shgId)) || (b.clusterId !== undefined && assignedClusters.includes(b.clusterId)))
+      )
+      .map((b) => b.id)
+  );
 
   const sellerNameMap = useMemo(() => {
     const m = new Map<string, string>();
@@ -156,6 +178,7 @@ export const BazarPurchaseInventoryPage: React.FC = () => {
       (bazar?.goodsInward || []).filter(
         (r) =>
           r.organizationId === orgId &&
+          (orgWidePurchase || scopedBillIds.has(r.purchaseBillId)) &&
           (!fromDate || r.date >= fromDate) &&
           (!toDate || r.date <= toDate) &&
           (!supplierFilter || r.partyName === suppliers.find((s) => s.id === supplierFilter)?.name) &&
@@ -169,6 +192,7 @@ export const BazarPurchaseInventoryPage: React.FC = () => {
       (bazar?.purchaseRegister || []).filter(
         (r) =>
           r.organizationId === orgId &&
+          (orgWidePurchase || scopedBillIds.has(r.purchaseBillId)) &&
           (!fromDate || r.date >= fromDate) &&
           (!toDate || r.date <= toDate) &&
           (!supplierFilter || r.partyName === suppliers.find((s) => s.id === supplierFilter)?.name) &&
@@ -192,6 +216,7 @@ export const BazarPurchaseInventoryPage: React.FC = () => {
       (bazar?.stockMovements || []).filter(
         (m) =>
           m.organizationId === orgId &&
+          (orgWidePurchase || assignedShgs.includes(m.shgId) || (m.clusterId !== undefined && assignedClusters.includes(m.clusterId))) &&
           (!sellerFilter || m.sellerId === sellerFilter) &&
           (!fromDate || m.date >= fromDate) &&
           (!toDate || m.date <= toDate)
@@ -235,7 +260,7 @@ export const BazarPurchaseInventoryPage: React.FC = () => {
   }, [format2Rows, format2Mode]);
 
   if (!canView) {
-    return <AccessRestricted reason="You do not have permission to view Purchase or Inventory modules." />;
+    return <AccessRestricted reason={i18n.t('ui.noPermissionPurchaseInventory')} />;
   }
 
   const openNewBill = () => {
@@ -312,7 +337,7 @@ export const BazarPurchaseInventoryPage: React.FC = () => {
 
   const handleAddSupplier = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!supName.trim()) { notify('error', 'Supplier name is required.'); return; }
+    if (!supName.trim()) { notify('error', i18n.t('ui.supplierNameIsRequired')); return; }
     mutateDb((prev) => {
       if (!prev.bazar) return prev;
       return {
@@ -341,7 +366,7 @@ export const BazarPurchaseInventoryPage: React.FC = () => {
     setSupGst('');
     setSupMobile('');
     setSupAddress('');
-    notify('success', 'Supplier added.');
+    notify('success', i18n.t('ui.supplierAdded'));
   };
 
   const handleRecordStockMovement = (e: React.FormEvent) => {
@@ -371,7 +396,7 @@ export const BazarPurchaseInventoryPage: React.FC = () => {
   const billCols: ColumnDef<BazarPurchaseBill, unknown>[] = [
     {
       id: 'serial',
-      header: 'Sr / Invoice #',
+      header: i18n.t('ui.srInvoice'),
       accessorFn: (b) => `${b.invoiceNumber} ${b.serialNumber} ${b.partyName}`,
       cell: ({ row }) => {
         const b = row.original;
@@ -385,7 +410,7 @@ export const BazarPurchaseInventoryPage: React.FC = () => {
     },
     {
       id: 'supplier',
-      header: 'Party / Supplier',
+      header: i18n.t('ui.partySupplier'),
       accessorFn: (b) => b.partyName,
       cell: ({ row }) => {
         const b = row.original;
@@ -399,29 +424,27 @@ export const BazarPurchaseInventoryPage: React.FC = () => {
     },
     {
       id: 'type',
-      header: 'Type',
+      header: i18n.t('ui.type'),
       cell: ({ row }) => <Badge tone={row.original.purchaseType === 'credit' ? 'amber' : 'green'}>{row.original.purchaseType.toUpperCase()}</Badge>,
     },
-    { id: 'net', header: 'Net', cell: ({ row }) => formatCurrency(row.original.netAmountPaise) },
+    { id: 'net', header: i18n.t('ui.net'), cell: ({ row }) => formatCurrency(row.original.netAmountPaise) },
     { id: 'gst', header: 'GST', cell: ({ row }) => formatCurrency(row.original.gstAmountPaise) },
-    { id: 'gross', header: 'Gross Amount', cell: ({ row }) => <span className="font-bold text-navy-900">{formatCurrency(row.original.grossAmountPaise)}</span> },
-    { id: 'status', header: 'Approval', cell: ({ row }) => <StatusBadge status={row.original.approvalStatus} /> },
+    { id: 'gross', header: i18n.t('ui.grossAmount'), cell: ({ row }) => <span className="font-bold text-navy-900">{formatCurrency(row.original.grossAmountPaise)}</span> },
+    { id: 'status', header: i18n.t('ui.approval'), cell: ({ row }) => <StatusBadge status={row.original.approvalStatus} /> },
     {
       id: 'actions',
-      header: 'Actions',
+      header: i18n.t('app.actions'),
       cell: ({ row }) => {
         const b = row.original;
         return (
           <div className="flex flex-wrap gap-1">
-            <Button size="sm" variant="outline" onClick={() => setPreviewBill(b)}><FileText className="w-3 h-3" /> Bill / Print</Button>
+            <Button size="sm" variant="outline" onClick={() => setPreviewBill(b)}><FileText className="w-3 h-3" /> {i18n.t('ui.billPrint')}</Button>
             {b.approvalStatus === 'draft' && canCreatePurchase && (
               <Button
                 size="sm"
                 variant="outline"
                 onClick={() => { const res = submitBazarPurchaseBill(db, b.id, actor); if (res.ok) mutateDb(() => res.db); notify(res.ok ? 'success' : 'error', res.message); }}
-              >
-                Submit for Approval
-              </Button>
+              >{i18n.t('ui.submitForApproval')} </Button>
             )}
             {b.approvalStatus === 'approved' && canApprovePurchase && (
               <Button
@@ -429,8 +452,7 @@ export const BazarPurchaseInventoryPage: React.FC = () => {
                 variant="danger"
                 onClick={() => { const res = approveOrRejectPurchaseBill(db, b.id, 'rejected', actor, 'Rejected after approval — reversal'); if (res.ok) mutateDb(() => res.db); notify(res.ok ? 'success' : 'error', res.message); }}
               >
-                <X className="w-3 h-3" /> Reject / Reverse
-              </Button>
+                <X className="w-3 h-3" /> {i18n.t('ui.rejectReverse')} </Button>
             )}
             {(b.approvalStatus === 'submitted' || b.approvalStatus === 'under_review') && canApprovePurchase && (
               <>
@@ -441,8 +463,7 @@ export const BazarPurchaseInventoryPage: React.FC = () => {
                     { const res = approveOrRejectPurchaseBill(db, b.id, 'approved', actor); if (res.ok) mutateDb(() => res.db); notify(res.ok ? 'success' : 'error', res.message); }
                   }
                 >
-                  <Check className="w-3 h-3" /> Approve
-                </Button>
+                  <Check className="w-3 h-3" /> {i18n.t('app.approve')} </Button>
                 <Button
                   size="sm"
                   variant="danger"
@@ -450,8 +471,7 @@ export const BazarPurchaseInventoryPage: React.FC = () => {
                     { const res = approveOrRejectPurchaseBill(db, b.id, 'rejected', actor, 'Rate mismatch'); if (res.ok) mutateDb(() => res.db); notify(res.ok ? 'success' : 'error', res.message); }
                   }
                 >
-                  <X className="w-3 h-3" /> Reject
-                </Button>
+                  <X className="w-3 h-3" /> {i18n.t('app.reject')} </Button>
               </>
             )}
           </div>
@@ -462,14 +482,14 @@ export const BazarPurchaseInventoryPage: React.FC = () => {
 
   const exportCurrentTab = (asExcel: boolean) => {
     if (!canExport) {
-      notify('error', 'Your role does not have export permission.');
+      notify('error', exportDeniedReason);
       return;
     }
     if (tab === 'format1') {
       const headers = [
-        'Sr. No.', 'Invoice Number', 'Date', 'Name of Party', 'Category', 'Item Name / Product', 'Weight / Nos',
-        'Quantity', 'Scheme / Discount', 'GST % & Amt', 'Net Rate', 'Total', 'Direct Expense', 'Land Cost',
-        'Sale Return', 'Profit Margin %', 'Wholesale Qty', 'Wholesale Rate', 'Retail Rate', 'MRP', 'Remarks',
+        i18n.t('ui.srNo'), i18n.t('ui.invoiceNumber'), i18n.t('app.date'), i18n.t('ui.nameOfParty'), i18n.t('ui.category'), i18n.t('ui.itemNameProduct'), i18n.t('ui.weightNos'),
+        i18n.t('ui.quantity'), i18n.t('ui.schemeDiscount'), i18n.t('ui.gstAmt'), i18n.t('ui.netRate'), i18n.t('app.total'), i18n.t('ui.directExpense'), i18n.t('ui.landCost'),
+        'Sale Return', i18n.t('ui.profitMarginPercent'), i18n.t('ui.wholesaleQty'), 'Wholesale Rate', 'Retail Rate', 'MRP', 'Remarks',
       ];
       const rows = format1Rows.map((r, i) => [
         i + 1, r.invoiceNumber, r.date, r.partyName, r.category, r.itemName, r.weightOrNos, r.quantity,
@@ -478,30 +498,30 @@ export const BazarPurchaseInventoryPage: React.FC = () => {
         fromPaise(r.landCostPaise), r.saleReturnQty, `${r.profitMarginPercent}%`,
         r.wholesaleQty, fromPaise(r.wholesaleRatePaise), fromPaise(r.retailRatePaise), fromPaise(r.mrpPaise), r.remarks || '',
       ]);
-      if (asExcel) exportToExcel('Format1-Goods-Inward.xls', 'Format 1 Goods Inward Register', headers, rows);
+      if (asExcel) exportToExcel('Format1-Goods-Inward.xls', i18n.t('ui.format1GoodsInward'), headers, rows);
       else exportToCsv('Format1-Goods-Inward.csv', headers, rows);
     } else if (tab === 'format2') {
       const headers = [
-        'Sr. No.', 'Date', 'Invoice Number', 'Name of Party', 'Item Group', 'Item Code', 'Item / Product Name',
-        'Quantity Weight / Nos', 'Purchase Rate', 'Scheme / Discount', 'GST', 'Amount Debit', 'Amount Credit',
+        i18n.t('ui.srNo'), i18n.t('app.date'), i18n.t('ui.invoiceNumber'), i18n.t('ui.nameOfParty'), i18n.t('ui.itemGroup'), i18n.t('ui.itemCode'), i18n.t('ui.itemProductName'),
+        i18n.t('ui.quantityWeightNos'), i18n.t('ui.purchaseRate'), i18n.t('ui.schemeDiscount'), 'GST', i18n.t('ui.amountDebit'), i18n.t('ui.amountCredit'),
       ];
       const rows = format2Rows.map((r, i) => [
         i + 1, r.date, r.invoiceNumber, r.partyName, r.itemGroup, r.itemCode, r.itemName,
         r.quantityWeightOrNos, fromPaise(r.purchaseRatePaise), fromPaise(r.schemeOrDiscountPaise),
         fromPaise(r.gstPaise), fromPaise(r.amountDebitPaise), fromPaise(r.amountCreditPaise),
       ]);
-      if (asExcel) exportToExcel('Format2-Goods-Purchase-Register.xls', 'Format 2 Goods Purchase Register', headers, rows);
+      if (asExcel) exportToExcel('Format2-Goods-Purchase-Register.xls', i18n.t('ui.format2GoodsPurchase'), headers, rows);
       else exportToCsv('Format2-Goods-Purchase-Register.csv', headers, rows);
     } else {
       const headers = [
-        'Item Code', 'Group', 'Item Name', 'Seller / SHG Owner', 'Opening Stock', 'Purchase Qty', 'Purchase Return',
-        'Net Purchase', 'Sale Qty', 'Sale Return', 'Scrap / Damaged', 'Adjustments', 'Closing Stock',
+        i18n.t('ui.itemCode'), i18n.t('ui.group'), i18n.t('ui.itemName'), i18n.t('ui.sellerShgOwner'), i18n.t('ui.openingStock'), i18n.t('ui.purchaseQty'), i18n.t('ui.purchaseReturn'),
+        i18n.t('ui.netPurchase'), i18n.t('ui.saleQty'), i18n.t('ui.saleReturn'), i18n.t('ui.scrapDamaged'), i18n.t('ui.adjustments'), i18n.t('ui.closingStock'),
       ];
       const rows = format3Rows.map((r) => [
         r.itemCode, r.itemGroup, r.itemName, r.sellerName, r.openingStockQty, r.purchaseQty, r.purchaseReturnQty,
         r.netPurchaseQty, r.saleQty, r.saleReturnQty, r.scrapOrDamagedQty, r.adjustmentNetQty, r.closingStockQty,
       ]);
-      if (asExcel) exportToExcel('Format3-Goods-Stock-Register.xls', 'Format 3 Goods Stock Register', headers, rows);
+      if (asExcel) exportToExcel('Format3-Goods-Stock-Register.xls', i18n.t('ui.format3GoodsStock'), headers, rows);
       else exportToCsv('Format3-Goods-Stock-Register.csv', headers, rows);
     }
   };
@@ -510,13 +530,12 @@ export const BazarPurchaseInventoryPage: React.FC = () => {
     <div className="space-y-5">
       <PageHeader
         title={t('bazar.purchaseAndStock')}
-        subtitle="Purchase Bills (Pages 1 & 7) + Exact Formats 1, 2 & 3 with Automatic Inventory & Accounting Posting"
-        actions={
+        subtitle={i18n.t('ui.purchaseBillsPages17ExactFormats123WithAutomc3d968')} actions={
           <div className="flex flex-wrap gap-2 no-print">
             {canCreatePurchase && (
               <>
                 <Button size="sm" variant="outline" onClick={() => setSupModalOpen(true)}>+ Supplier</Button>
-                <Button size="sm" onClick={openNewBill}><Plus className="w-4 h-4" /> New Purchase Bill</Button>
+                <Button size="sm" onClick={openNewBill}><Plus className="w-4 h-4" /> {i18n.t('ui.newPurchaseBill')}</Button>
               </>
             )}
             {canCreateInventory && (
@@ -528,8 +547,7 @@ export const BazarPurchaseInventoryPage: React.FC = () => {
                   setStockModalOpen(true);
                 }}
               >
-                <ArrowLeftRight className="w-4 h-4" /> Stock Adjustment / Return / Transfer
-              </Button>
+                <ArrowLeftRight className="w-4 h-4" /> {i18n.t('ui.stockAdjustmentReturnTransfer')} </Button>
             )}
           </div>
         }
@@ -543,7 +561,7 @@ export const BazarPurchaseInventoryPage: React.FC = () => {
           { id: 'format1', label: t('bazar.format1Title'), count: format1Rows.length },
           { id: 'format2', label: t('bazar.format2Title'), count: format2Rows.length },
           { id: 'format3', label: t('bazar.format3Title'), count: format3Rows.length },
-          { id: 'stock_formats', label: 'Stock Report Formats (1–3)' },
+          { id: 'stock_formats', label: i18n.t('ui.stockReportFormats13') },
         ]}
       />
 
@@ -551,11 +569,12 @@ export const BazarPurchaseInventoryPage: React.FC = () => {
         <BazarFormatsView
           mode="stock"
           canExport={canExport}
+          onExportDenied={() => notify('error', exportDeniedReason)}
           bazar={orgWidePurchase ? bazar : { ...bazar, products: orgProducts, stockMovements: bazar.stockMovements.filter((m) => orgProducts.some((prod) => prod.id === m.productId)) }}
           organizationId={orgId}
-          clusters={db.clusters.filter((c) => c.organizationId === orgId)}
-          shgs={db.shgs.filter((s) => s.organizationId === orgId)}
-          members={db.members.filter((m) => m.organizationId === orgId)}
+          clusters={db.clusters.filter((c) => c.organizationId === orgId && (orgWidePurchase || assignedClusters.includes(c.id)))}
+          shgs={db.shgs.filter((s) => s.organizationId === orgId && (orgWidePurchase || assignedShgs.includes(s.id) || assignedClusters.includes(s.clusterId)))}
+          members={db.members.filter((m) => m.organizationId === orgId && (orgWidePurchase || assignedShgs.includes(m.shgId) || assignedClusters.includes(m.clusterId)))}
           fromDate={fromDate}
           toDate={toDate}
         />
@@ -564,33 +583,33 @@ export const BazarPurchaseInventoryPage: React.FC = () => {
       <Card className="no-print">
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5 items-end">
           <div>
-            <label className="block text-[11px] text-slate-500 mb-1">From Date</label>
+            <label className="block text-[11px] text-slate-500 mb-1">{i18n.t('ui.fromDate')}</label>
             <input type="date" className={inputCls} value={fromDate} onChange={(e) => setFromDate(e.target.value)} />
           </div>
           <div>
-            <label className="block text-[11px] text-slate-500 mb-1">To Date</label>
+            <label className="block text-[11px] text-slate-500 mb-1">{i18n.t('ui.toDate')}</label>
             <input type="date" className={inputCls} value={toDate} onChange={(e) => setToDate(e.target.value)} />
           </div>
           <div>
-            <label className="block text-[11px] text-slate-500 mb-1">Supplier</label>
+            <label className="block text-[11px] text-slate-500 mb-1">{i18n.t('ui.supplier')}</label>
             <select className={inputCls} value={supplierFilter} onChange={(e) => setSupplierFilter(e.target.value)}>
-              <option value="">All Suppliers</option>
+              <option value="">{i18n.t('ui.allSuppliers')}</option>
               {suppliers.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
             </select>
           </div>
           {tab === 'format3' ? (
             <div>
-              <label className="block text-[11px] text-slate-500 mb-1">Seller / SHG Owner</label>
+              <label className="block text-[11px] text-slate-500 mb-1">{i18n.t('ui.sellerShgOwner')}</label>
               <select className={inputCls} value={sellerFilter} onChange={(e) => setSellerFilter(e.target.value)}>
-                <option value="">All Sellers (Separate Pools)</option>
+                <option value="">{i18n.t('ui.allSellersSeparatePools')}</option>
                 {orgSellers.map((s) => <option key={s.id} value={s.id}>{s.shopNameEn || s.memberNameEn} ({s.shgNameEn})</option>)}
               </select>
             </div>
           ) : (
             <div>
-              <label className="block text-[11px] text-slate-500 mb-1">Group / Category</label>
+              <label className="block text-[11px] text-slate-500 mb-1">{i18n.t('ui.groupCategory')}</label>
               <select className={inputCls} value={categoryFilter} onChange={(e) => setCategoryFilter(e.target.value)}>
-                <option value="">All Item Groups</option>
+                <option value="">{i18n.t('ui.allItemGroups')}</option>
                 {(bazar?.categories || []).filter((c) => c.organizationId === orgId).map((c) => (
                   <option key={c.id} value={c.groupCode}>{c.groupCode} — {c.nameEn}</option>
                 ))}
@@ -604,47 +623,45 @@ export const BazarPurchaseInventoryPage: React.FC = () => {
                 <Button size="sm" variant="outline" onClick={() => exportCurrentTab(true)}><Download className="w-3.5 h-3.5" /> Excel</Button>
               </>
             )}
-            <Button size="sm" variant="outline" onClick={() => window.print()}><Printer className="w-3.5 h-3.5" /> Print</Button>
+            <Button size="sm" variant="outline" onClick={() => window.print()}><Printer className="w-3.5 h-3.5" /> {i18n.t('ui.print')}</Button>
           </div>
         </div>
       </Card>
 
       {tab === 'bills' && (
         <Card
-          title="Purchase Bill Register"
-          subtitle="Approval posts to Goods Inward (Format 1), Purchase Register (Format 2), Stock (Format 3), Creditors (Format 4/5) & Trading Goods Purchase Ledger without duplication"
-        >
-          <DataTable data={orgBills} columns={billCols} searchPlaceholder="Search invoice number, supplier..." />
+          title={i18n.t('ui.purchaseBillRegister')} subtitle={i18n.t('ui.approvalPostsToGoodsInwardFormat1PurchaseReg5b8f0e')}>
+          <DataTable data={orgBills} columns={billCols} searchPlaceholder={i18n.t('ui.searchInvoiceSupplier')} />
         </Card>
       )}
 
       {tab === 'format1' && (
-        <Card title={t('bazar.format1Title')} subtitle="Exact PDF Page 3 Register (21 columns)">
+        <Card title={t('bazar.format1Title')} subtitle={i18n.t('ui.exactPdfPage3Register21Columns')}>
           <div className="overflow-x-auto border border-surface-border rounded-lg">
             <table className="w-full text-[11px] text-left whitespace-nowrap">
               <thead className="bg-surface-muted border-b border-surface-border text-navy-900">
                 <tr>
-                  <th className="px-2 py-2">Sr.</th>
-                  <th className="px-2 py-2">Invoice No.</th>
-                  <th className="px-2 py-2">Date</th>
-                  <th className="px-2 py-2">Name of Party</th>
-                  <th className="px-2 py-2">Category</th>
-                  <th className="px-2 py-2">Item Name / Product</th>
-                  <th className="px-2 py-2">Wt / Nos</th>
-                  <th className="px-2 py-2 text-right">Qty</th>
-                  <th className="px-2 py-2 text-right">Scheme / Disc</th>
-                  <th className="px-2 py-2 text-right">GST % & Amt</th>
-                  <th className="px-2 py-2 text-right">Net Rate</th>
-                  <th className="px-2 py-2 text-right">Total</th>
-                  <th className="px-2 py-2 text-right">Direct Exp</th>
-                  <th className="px-2 py-2 text-right">Land Cost</th>
-                  <th className="px-2 py-2 text-right">Sale Return</th>
-                  <th className="px-2 py-2 text-right">Margin %</th>
-                  <th className="px-2 py-2 text-right">Whl Qty</th>
-                  <th className="px-2 py-2 text-right">Whl Rate</th>
-                  <th className="px-2 py-2 text-right">Ret Rate</th>
+                  <th className="px-2 py-2">{i18n.t('ui.sr')}</th>
+                  <th className="px-2 py-2">{i18n.t('ui.invoiceNo')}</th>
+                  <th className="px-2 py-2">{i18n.t('app.date')}</th>
+                  <th className="px-2 py-2">{i18n.t('ui.nameOfParty')}</th>
+                  <th className="px-2 py-2">{i18n.t('ui.category')}</th>
+                  <th className="px-2 py-2">{i18n.t('ui.itemNameProduct')}</th>
+                  <th className="px-2 py-2">{i18n.t('ui.wtNos')}</th>
+                  <th className="px-2 py-2 text-right">{i18n.t('ui.qty')}</th>
+                  <th className="px-2 py-2 text-right">{i18n.t('ui.schemeDisc')}</th>
+                  <th className="px-2 py-2 text-right">{i18n.t('ui.gstAmt')}</th>
+                  <th className="px-2 py-2 text-right">{i18n.t('ui.netRate')}</th>
+                  <th className="px-2 py-2 text-right">{i18n.t('app.total')}</th>
+                  <th className="px-2 py-2 text-right">{i18n.t('ui.directExp')}</th>
+                  <th className="px-2 py-2 text-right">{i18n.t('ui.landCost')}</th>
+                  <th className="px-2 py-2 text-right">{i18n.t('ui.saleReturn')}</th>
+                  <th className="px-2 py-2 text-right">{i18n.t('ui.margin')}</th>
+                  <th className="px-2 py-2 text-right">{i18n.t('ui.whlQty')}</th>
+                  <th className="px-2 py-2 text-right">{i18n.t('ui.whlRate')}</th>
+                  <th className="px-2 py-2 text-right">{i18n.t('ui.retRate')}</th>
                   <th className="px-2 py-2 text-right">MRP</th>
-                  <th className="px-2 py-2">Remarks</th>
+                  <th className="px-2 py-2">{i18n.t('ui.remarks')}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-surface-border">
@@ -682,13 +699,12 @@ export const BazarPurchaseInventoryPage: React.FC = () => {
       {tab === 'format2' && (
         <Card
           title={t('bazar.format2Title')}
-          subtitle="Exact PDF Page 4 Register + Party / Category / Item-wise Purchase Reports"
-          action={
+          subtitle={i18n.t('ui.exactPdfPage4RegisterPartyCategoryItemWisePu5c9c96')} action={
             <select className={`${inputCls} w-52`} value={format2Mode} onChange={(e) => setFormat2Mode(e.target.value as typeof format2Mode)}>
-              <option value="chronological">Register View (All Columns)</option>
-              <option value="party">Party-wise Purchase Report</option>
-              <option value="category">Category / Group-wise Report</option>
-              <option value="item">Item-wise Purchase Report</option>
+              <option value="chronological">{i18n.t('ui.registerViewAllColumns')}</option>
+              <option value="party">{i18n.t('ui.partyWisePurchaseReport')}</option>
+              <option value="category">{i18n.t('ui.categoryGroupWiseReport')}</option>
+              <option value="item">{i18n.t('ui.itemWisePurchaseReport')}</option>
             </select>
           }
         >
@@ -697,19 +713,19 @@ export const BazarPurchaseInventoryPage: React.FC = () => {
               <table className="w-full text-[11px] text-left whitespace-nowrap">
                 <thead className="bg-surface-muted border-b border-surface-border">
                   <tr>
-                    <th className="px-2 py-2">Sr.</th>
-                    <th className="px-2 py-2">Date</th>
-                    <th className="px-2 py-2">Invoice No.</th>
-                    <th className="px-2 py-2">Name of Party</th>
-                    <th className="px-2 py-2">Item Group</th>
-                    <th className="px-2 py-2">Item Code</th>
-                    <th className="px-2 py-2">Item / Product Name</th>
-                    <th className="px-2 py-2">Qty Wt / Nos</th>
-                    <th className="px-2 py-2 text-right">Purchase Rate</th>
-                    <th className="px-2 py-2 text-right">Scheme / Disc</th>
+                    <th className="px-2 py-2">{i18n.t('ui.sr')}</th>
+                    <th className="px-2 py-2">{i18n.t('app.date')}</th>
+                    <th className="px-2 py-2">{i18n.t('ui.invoiceNo')}</th>
+                    <th className="px-2 py-2">{i18n.t('ui.nameOfParty')}</th>
+                    <th className="px-2 py-2">{i18n.t('ui.itemGroup')}</th>
+                    <th className="px-2 py-2">{i18n.t('ui.itemCode')}</th>
+                    <th className="px-2 py-2">{i18n.t('ui.itemProductName')}</th>
+                    <th className="px-2 py-2">{i18n.t('ui.qtyWtNoscb33')}</th>
+                    <th className="px-2 py-2 text-right">{i18n.t('ui.purchaseRate')}</th>
+                    <th className="px-2 py-2 text-right">{i18n.t('ui.schemeDisc')}</th>
                     <th className="px-2 py-2 text-right">GST</th>
-                    <th className="px-2 py-2 text-right">Amount Debit</th>
-                    <th className="px-2 py-2 text-right">Amount Credit</th>
+                    <th className="px-2 py-2 text-right">{i18n.t('ui.amountDebit')}</th>
+                    <th className="px-2 py-2 text-right">{i18n.t('ui.amountCredit')}</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-surface-border">
@@ -737,11 +753,11 @@ export const BazarPurchaseInventoryPage: React.FC = () => {
             <table className="w-full text-xs text-left border border-surface-border rounded-lg">
               <thead className="bg-surface-muted border-b border-surface-border">
                 <tr>
-                  <th className="px-3 py-2">Grouping Key</th>
-                  <th className="px-3 py-2 text-right">Total Qty</th>
-                  <th className="px-3 py-2 text-right">Total GST</th>
-                  <th className="px-3 py-2 text-right">Purchase Debit</th>
-                  <th className="px-3 py-2 text-right">Credit Payable</th>
+                  <th className="px-3 py-2">{i18n.t('ui.groupingKey')}</th>
+                  <th className="px-3 py-2 text-right">{i18n.t('ui.totalQty')}</th>
+                  <th className="px-3 py-2 text-right">{i18n.t('ui.totalGst')}</th>
+                  <th className="px-3 py-2 text-right">{i18n.t('ui.purchaseDebit')}</th>
+                  <th className="px-3 py-2 text-right">{i18n.t('ui.creditPayable')}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-surface-border">
@@ -764,25 +780,24 @@ export const BazarPurchaseInventoryPage: React.FC = () => {
         <div className="space-y-4">
           <Card
             title={t('bazar.format3Title')}
-            subtitle="Opening + Net Purchases (Purchases - Returns) − Net Sales (Sales - Returns) − Scrap ± Adjustments = Closing Stock (Per Seller/SHG)"
-          >
+            subtitle={i18n.t('ui.openingNetPurchasesPurchasesReturnsNetSalesS585cc0')}>
             <div className="overflow-x-auto border border-surface-border rounded-lg">
               <table className="w-full text-[11px] text-left whitespace-nowrap">
                 <thead className="bg-surface-muted border-b border-surface-border">
                   <tr>
-                    <th className="px-2 py-2">Item Code</th>
-                    <th className="px-2 py-2">Group</th>
-                    <th className="px-2 py-2">Item Name</th>
-                    <th className="px-2 py-2">Seller / SHG Inventory Pool</th>
-                    <th className="px-2 py-2 text-right">A. Opening</th>
-                    <th className="px-2 py-2 text-right">Purchase</th>
-                    <th className="px-2 py-2 text-right">Purch Ret</th>
-                    <th className="px-2 py-2 text-right">B. Net Purch</th>
-                    <th className="px-2 py-2 text-right">Sale</th>
-                    <th className="px-2 py-2 text-right">Sale Ret</th>
-                    <th className="px-2 py-2 text-right">Scrap/Dmg</th>
-                    <th className="px-2 py-2 text-right">Adj/Xfer</th>
-                    <th className="px-2 py-2 text-right">D. Closing</th>
+                    <th className="px-2 py-2">{i18n.t('ui.itemCode')}</th>
+                    <th className="px-2 py-2">{i18n.t('ui.group')}</th>
+                    <th className="px-2 py-2">{i18n.t('ui.itemName')}</th>
+                    <th className="px-2 py-2">{i18n.t('ui.sellerShgInventoryPool')}</th>
+                    <th className="px-2 py-2 text-right">{i18n.t('ui.aOpening')}</th>
+                    <th className="px-2 py-2 text-right">{i18n.t('ui.purchase76b6')}</th>
+                    <th className="px-2 py-2 text-right">{i18n.t('ui.purchRet')}</th>
+                    <th className="px-2 py-2 text-right">{i18n.t('ui.bNetPurch')}</th>
+                    <th className="px-2 py-2 text-right">{i18n.t('ui.salef2cd')}</th>
+                    <th className="px-2 py-2 text-right">{i18n.t('ui.saleRet')}</th>
+                    <th className="px-2 py-2 text-right">{i18n.t('ui.scrapDmg')}</th>
+                    <th className="px-2 py-2 text-right">{i18n.t('ui.adjXfer')}</th>
+                    <th className="px-2 py-2 text-right">{i18n.t('ui.dClosing')}</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-surface-border">
@@ -813,17 +828,17 @@ export const BazarPurchaseInventoryPage: React.FC = () => {
             </div>
           </Card>
 
-          <Card title="Stock Activity Ledger (Purchase-side, Sale-side, Scrap & Transfers)">
+          <Card title={i18n.t('ui.stockActivityLedgerPurchaseSideSaleSideScrapb48028')}>
             <div className="overflow-x-auto max-h-64 overflow-y-auto border border-surface-border rounded-lg">
               <table className="w-full text-[11px] text-left">
                 <thead className="bg-surface-muted border-b border-surface-border sticky top-0">
                   <tr>
-                    <th className="px-2 py-2">Date</th>
-                    <th className="px-2 py-2">Ref / Bill No.</th>
-                    <th className="px-2 py-2">Item</th>
-                    <th className="px-2 py-2">Activity Type</th>
-                    <th className="px-2 py-2">Party / Notes</th>
-                    <th className="px-2 py-2 text-right">Qty</th>
+                    <th className="px-2 py-2">{i18n.t('app.date')}</th>
+                    <th className="px-2 py-2">{i18n.t('ui.refBillNo')}</th>
+                    <th className="px-2 py-2">{i18n.t('ui.item')}</th>
+                    <th className="px-2 py-2">{i18n.t('ui.activityType')}</th>
+                    <th className="px-2 py-2">{i18n.t('ui.partyNotes')}</th>
+                    <th className="px-2 py-2 text-right">{i18n.t('ui.qty')}</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-surface-border">
@@ -832,7 +847,7 @@ export const BazarPurchaseInventoryPage: React.FC = () => {
                       <td className="px-2 py-1.5">{m.date}</td>
                       <td className="px-2 py-1.5 font-mono">{m.referenceNumber}</td>
                       <td className="px-2 py-1.5">{m.itemCode} — {m.itemName}</td>
-                      <td className="px-2 py-1.5 capitalize">{m.movementType.replace(/_/g, ' ')}</td>
+                      <td className="px-2 py-1.5 capitalize">{i18n.t(`enums.${m.movementType}`, m.movementType.replace(/_/g, ' '))}</td>
                       <td className="px-2 py-1.5 text-slate-600">{m.partyName || m.notes || '-'}</td>
                       <td className="px-2 py-1.5 text-right font-semibold">{m.quantity}</td>
                     </tr>
@@ -844,10 +859,10 @@ export const BazarPurchaseInventoryPage: React.FC = () => {
         </div>
       )}
 
-      <Modal open={billModalOpen} onClose={() => setBillModalOpen(false)} title="Create Purchase Bill (PDF Pages 1 & 7)" size="xl">
+      <Modal open={billModalOpen} onClose={() => setBillModalOpen(false)} title={i18n.t('ui.createPurchaseBillPdfPages17')} size="xl">
         <form onSubmit={handleSaveBill} className="space-y-4">
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-            <FormField label="Party / Supplier Name" required>
+            <FormField label={i18n.t('ui.partySupplierName')} required>
               <select
                 className={inputCls}
                 value={billHeader.supplierId}
@@ -861,19 +876,19 @@ export const BazarPurchaseInventoryPage: React.FC = () => {
                 {suppliers.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
               </select>
             </FormField>
-            <FormField label="Invoice Number" required>
+            <FormField label={i18n.t('ui.invoiceNumber')} required>
               <input className={inputCls} value={billHeader.invoiceNumber} onChange={(e) => setBillHeader({ ...billHeader, invoiceNumber: e.target.value })} required />
             </FormField>
-            <FormField label="Invoice Date" required>
+            <FormField label={i18n.t('ui.invoiceDate')} required>
               <input type="date" className={inputCls} value={billHeader.invoiceDate} onChange={(e) => setBillHeader({ ...billHeader, invoiceDate: e.target.value })} required />
             </FormField>
-            <FormField label="GST Number">
+            <FormField label={i18n.t('ui.gstNumber')}>
               <input className={inputCls} value={billHeader.gstNumber} onChange={(e) => setBillHeader({ ...billHeader, gstNumber: e.target.value })} />
             </FormField>
-            <FormField label="Purchase Type" required>
+            <FormField label={i18n.t('ui.purchaseType')} required>
               <select className={inputCls} value={billHeader.purchaseType} onChange={(e) => setBillHeader({ ...billHeader, purchaseType: e.target.value as 'cash' | 'credit' })}>
-                <option value="credit">Credit (Posts to Sundry Creditor)</option>
-                <option value="cash">Cash (Immediate Cash Credit)</option>
+                <option value="credit">{i18n.t('ui.creditPostsToSundryCreditor')}</option>
+                <option value="cash">{i18n.t('ui.cashImmediateCashCredit')}</option>
               </select>
             </FormField>
           </div>
@@ -882,14 +897,14 @@ export const BazarPurchaseInventoryPage: React.FC = () => {
             <table className="w-full text-xs text-left">
               <thead className="bg-surface-muted border-b border-surface-border">
                 <tr>
-                  <th className="px-2 py-2">Catalog Link</th>
-                  <th className="px-2 py-2">Item Code / Name</th>
-                  <th className="px-2 py-2 w-20">Qty</th>
-                  <th className="px-2 py-2 w-24">Rate (₹)</th>
-                  <th className="px-2 py-2 w-24">Scheme (₹)</th>
-                  <th className="px-2 py-2 w-20">GST % (0–28)</th>
-                  <th className="px-2 py-2 w-24">Direct Exp / unit (₹)</th>
-                  <th className="px-2 py-2 w-24 text-right">Total</th>
+                  <th className="px-2 py-2">{i18n.t('ui.catalogLink')}</th>
+                  <th className="px-2 py-2">{i18n.t('ui.itemCodeName')}</th>
+                  <th className="px-2 py-2 w-20">{i18n.t('ui.qty')}</th>
+                  <th className="px-2 py-2 w-24">{i18n.t('ui.rate1249')}</th>
+                  <th className="px-2 py-2 w-24">{i18n.t('ui.scheme')}</th>
+                  <th className="px-2 py-2 w-20">{i18n.t('ui.gst028')}</th>
+                  <th className="px-2 py-2 w-24">{i18n.t('ui.directExpUnit')}</th>
+                  <th className="px-2 py-2 w-24 text-right">{i18n.t('app.total')}</th>
                   <th className="px-2 py-2"></th>
                 </tr>
               </thead>
@@ -935,7 +950,7 @@ export const BazarPurchaseInventoryPage: React.FC = () => {
                             );
                           }}
                         >
-                          <option value="">Custom Item</option>
+                          <option value="">{i18n.t('ui.customItem')}</option>
                           {orgProducts.map((p) => <option key={p.id} value={p.id}>{p.itemCode} — {p.nameEn}</option>)}
                         </select>
                       </td>
@@ -989,56 +1004,55 @@ export const BazarPurchaseInventoryPage: React.FC = () => {
                 ])
               }
             >
-              <Plus className="w-3.5 h-3.5" /> Add Purchase Item
-            </Button>
+              <Plus className="w-3.5 h-3.5" /> {i18n.t('ui.addPurchaseItem')} </Button>
 
             <div className="text-xs text-right space-y-0.5 bg-surface-muted px-4 py-2 rounded-lg">
-              <div>Net Amount: <strong>{formatCurrency(billComputedTotals.netPaise)}</strong></div>
-              <div>GST Total: <strong>{formatCurrency(billComputedTotals.gstPaise)}</strong></div>
-              <div className="text-sm text-navy-900">Gross Amount: <strong>{formatCurrency(billComputedTotals.grossPaise)}</strong></div>
+              <div>{i18n.t('ui.netAmount')} <strong>{formatCurrency(billComputedTotals.netPaise)}</strong></div>
+              <div>{i18n.t('ui.gstTotal')} <strong>{formatCurrency(billComputedTotals.gstPaise)}</strong></div>
+              <div className="text-sm text-navy-900">{i18n.t('ui.grossAmountece5')} <strong>{formatCurrency(billComputedTotals.grossPaise)}</strong></div>
             </div>
           </div>
 
           <label className="flex items-center gap-2 text-xs">
             <input type="checkbox" checked={billHeader.submitImmediately} onChange={(e) => setBillHeader({ ...billHeader, submitImmediately: e.target.checked })} />
-            <span>Submit immediately for Approval</span>
+            <span>{i18n.t('ui.submitImmediatelyForApproval')}</span>
           </label>
 
           <div className="flex justify-end gap-2 pt-2 border-t border-surface-border">
-            <Button type="button" variant="outline" size="sm" onClick={() => setBillModalOpen(false)}>Cancel</Button>
-            <Button type="submit" size="sm">Save Purchase Bill</Button>
+            <Button type="button" variant="outline" size="sm" onClick={() => setBillModalOpen(false)}>{i18n.t('app.cancel')}</Button>
+            <Button type="submit" size="sm">{i18n.t('ui.savePurchaseBill')}</Button>
           </div>
         </form>
       </Modal>
 
-      <Modal open={Boolean(previewBill)} onClose={() => setPreviewBill(null)} title={previewBill ? `Purchase Bill — ${previewBill.invoiceNumber}` : ''} size="lg">
+      <Modal open={Boolean(previewBill)} onClose={() => setPreviewBill(null)} title={previewBill ? i18n.t('ui.purchaseBillTitle2', { number: previewBill.invoiceNumber }) : ''} size="lg">
         {previewBill && (
           <div className="space-y-4 text-xs">
             <div className="flex justify-between items-start border-b border-surface-border pb-3">
               <div>
                 <div className="text-base font-bold text-navy-900">{currentOrg?.nameEn} — PURCHASE BILL</div>
-                <div className="text-slate-500">Serial: {previewBill.serialNumber} • Type: {previewBill.purchaseType.toUpperCase()}</div>
+                <div className="text-slate-500">{i18n.t('ui.serialType', { serial: previewBill.serialNumber, type: previewBill.purchaseType.toUpperCase() })}</div>
               </div>
-              <Button size="sm" variant="outline" className="no-print" onClick={() => window.print()}><Printer className="w-3.5 h-3.5" /> Print / PDF</Button>
+              <Button size="sm" variant="outline" className="no-print" onClick={() => window.print()}><Printer className="w-3.5 h-3.5" /> {i18n.t('app.printPdf')}</Button>
             </div>
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 bg-surface-muted p-2.5 rounded">
-              <div><strong>Party:</strong> {previewBill.partyName}</div>
-              <div><strong>Invoice #:</strong> {previewBill.invoiceNumber}</div>
-              <div><strong>Date:</strong> {previewBill.invoiceDate}</div>
-              <div><strong>GSTIN:</strong> {previewBill.gstNumber || 'N/A'}</div>
+              <div><strong>{i18n.t('ui.party')}</strong> {previewBill.partyName}</div>
+              <div><strong>{i18n.t('ui.invoice')}</strong> {previewBill.invoiceNumber}</div>
+              <div><strong>{i18n.t('ui.date0d8d')}</strong> {previewBill.invoiceDate}</div>
+              <div><strong>{i18n.t('ui.gstin')}</strong> {previewBill.gstNumber || 'N/A'}</div>
             </div>
             <table className="w-full border border-surface-border text-xs">
               <thead className="bg-surface-muted">
                 <tr>
-                  <th className="border px-2 py-1.5">Sr.</th>
-                  <th className="border px-2 py-1.5">Item Code</th>
-                  <th className="border px-2 py-1.5">Group</th>
-                  <th className="border px-2 py-1.5">Item Name</th>
-                  <th className="border px-2 py-1.5 text-right">Qty</th>
-                  <th className="border px-2 py-1.5 text-right">Rate</th>
-                  <th className="border px-2 py-1.5 text-right">Scheme</th>
-                  <th className="border px-2 py-1.5 text-right">GST %</th>
-                  <th className="border px-2 py-1.5 text-right">Total</th>
+                  <th className="border px-2 py-1.5">{i18n.t('ui.sr')}</th>
+                  <th className="border px-2 py-1.5">{i18n.t('ui.itemCode')}</th>
+                  <th className="border px-2 py-1.5">{i18n.t('ui.group')}</th>
+                  <th className="border px-2 py-1.5">{i18n.t('ui.itemName')}</th>
+                  <th className="border px-2 py-1.5 text-right">{i18n.t('ui.qty')}</th>
+                  <th className="border px-2 py-1.5 text-right">{i18n.t('ui.rate')}</th>
+                  <th className="border px-2 py-1.5 text-right">{i18n.t('ui.scheme8274')}</th>
+                  <th className="border px-2 py-1.5 text-right">{i18n.t('ui.gsta711')}</th>
+                  <th className="border px-2 py-1.5 text-right">{i18n.t('app.total')}</th>
                 </tr>
               </thead>
               <tbody>
@@ -1059,10 +1073,10 @@ export const BazarPurchaseInventoryPage: React.FC = () => {
             </table>
             <div className="flex justify-end">
               <div className="w-64 space-y-1 text-xs border border-surface-border p-3 rounded-lg bg-surface-muted">
-                <div className="flex justify-between"><span>Net Amount:</span><strong>{formatCurrency(previewBill.netAmountPaise)}</strong></div>
-                <div className="flex justify-between"><span>GST:</span><strong>{formatCurrency(previewBill.gstAmountPaise)}</strong></div>
+                <div className="flex justify-between"><span>{i18n.t('ui.netAmount')}</span><strong>{formatCurrency(previewBill.netAmountPaise)}</strong></div>
+                <div className="flex justify-between"><span>{i18n.t('ui.gst')}</span><strong>{formatCurrency(previewBill.gstAmountPaise)}</strong></div>
                 <div className="flex justify-between text-sm text-navy-900 border-t border-surface-border pt-1">
-                  <span>Gross Amount:</span><strong>{formatCurrency(previewBill.grossAmountPaise)}</strong>
+                  <span>{i18n.t('ui.grossAmountece5')}</span><strong>{formatCurrency(previewBill.grossAmountPaise)}</strong>
                 </div>
               </div>
             </div>
@@ -1070,22 +1084,22 @@ export const BazarPurchaseInventoryPage: React.FC = () => {
         )}
       </Modal>
 
-      <Modal open={supModalOpen} onClose={() => setSupModalOpen(false)} title="Add Bazar Supplier" size="sm">
+      <Modal open={supModalOpen} onClose={() => setSupModalOpen(false)} title={i18n.t('ui.addBazarSupplier')} size="sm">
         <form onSubmit={handleAddSupplier} className="space-y-3">
-          <FormField label="Supplier / Party Name" required><input className={inputCls} value={supName} onChange={(e) => setSupName(e.target.value)} required /></FormField>
-          <FormField label="GST Number"><input className={inputCls} value={supGst} onChange={(e) => setSupGst(e.target.value)} /></FormField>
-          <FormField label="Mobile"><input className={inputCls} value={supMobile} onChange={(e) => setSupMobile(e.target.value)} /></FormField>
-          <FormField label="Address"><input className={inputCls} value={supAddress} onChange={(e) => setSupAddress(e.target.value)} /></FormField>
+          <FormField label={i18n.t('ui.supplierPartyName')} required><input className={inputCls} value={supName} onChange={(e) => setSupName(e.target.value)} required /></FormField>
+          <FormField label={i18n.t('ui.gstNumber')}><input className={inputCls} value={supGst} onChange={(e) => setSupGst(e.target.value)} /></FormField>
+          <FormField label={i18n.t('ui.mobile')}><input className={inputCls} value={supMobile} onChange={(e) => setSupMobile(e.target.value)} /></FormField>
+          <FormField label={i18n.t('ui.address')}><input className={inputCls} value={supAddress} onChange={(e) => setSupAddress(e.target.value)} /></FormField>
           <div className="flex justify-end gap-2">
-            <Button type="button" variant="outline" size="sm" onClick={() => setSupModalOpen(false)}>Cancel</Button>
-            <Button type="submit" size="sm">Save Supplier</Button>
+            <Button type="button" variant="outline" size="sm" onClick={() => setSupModalOpen(false)}>{i18n.t('app.cancel')}</Button>
+            <Button type="submit" size="sm">{i18n.t('ui.saveSupplier')}</Button>
           </div>
         </form>
       </Modal>
 
-      <Modal open={stockModalOpen} onClose={() => setStockModalOpen(false)} title="Record Stock Adjustment / Return / Scrap / Transfer" size="md">
+      <Modal open={stockModalOpen} onClose={() => setStockModalOpen(false)} title={i18n.t('ui.recordStockAdjustmentReturnScrapTransfer')} size="md">
         <form onSubmit={handleRecordStockMovement} className="space-y-3">
-          <FormField label="Source Seller Product Pool" required>
+          <FormField label={i18n.t('ui.sourceSellerProductPool')} required>
             <select className={inputCls} value={stockForm.productId} onChange={(e) => setStockForm({ ...stockForm, productId: e.target.value })} required>
               <option value="">-- Select Seller Product --</option>
               {orgProducts.map((p) => (
@@ -1094,22 +1108,22 @@ export const BazarPurchaseInventoryPage: React.FC = () => {
             </select>
           </FormField>
           <div className="grid grid-cols-2 gap-3">
-            <FormField label="Movement Type" required>
+            <FormField label={i18n.t('ui.movementType')} required>
               <select className={inputCls} value={stockForm.movementType} onChange={(e) => setStockForm({ ...stockForm, movementType: e.target.value as BazarStockMovement['movementType'] })}>
-                <option value="adjustment_in">Stock Adjustment (+ In)</option>
-                <option value="adjustment_out">Stock Adjustment (- Out)</option>
-                <option value="scrap">Scrap Goods (- Out)</option>
-                <option value="damaged">Damaged Goods (- Out)</option>
-                <option value="purchase_return">Purchase Return to Supplier (- Out)</option>
-                <option value="transfer_out">Inter-Seller Stock Transfer</option>
+                <option value="adjustment_in">{i18n.t('ui.stockAdjustmentIn')}</option>
+                <option value="adjustment_out">{i18n.t('ui.stockAdjustmentOut')}</option>
+                <option value="scrap">{i18n.t('ui.scrapGoodsOut')}</option>
+                <option value="damaged">{i18n.t('ui.damagedGoodsOut')}</option>
+                <option value="purchase_return">{i18n.t('ui.purchaseReturnToSupplierOut')}</option>
+                <option value="transfer_out">{i18n.t('ui.interSellerStockTransfer')}</option>
               </select>
             </FormField>
-            <FormField label="Quantity" required>
+            <FormField label={i18n.t('ui.quantity')} required>
               <input type="number" min={1} className={inputCls} value={stockForm.quantity} onChange={(e) => setStockForm({ ...stockForm, quantity: e.target.value })} required />
             </FormField>
           </div>
           {stockForm.movementType === 'transfer_out' && (
-            <FormField label="Destination Seller Product Pool" required>
+            <FormField label={i18n.t('ui.destinationSellerProductPool')} required>
               <select className={inputCls} value={stockForm.targetProductId} onChange={(e) => setStockForm({ ...stockForm, targetProductId: e.target.value })} required>
                 <option value="">-- Choose Destination Product --</option>
                 {orgProducts.filter((p) => p.id !== stockForm.productId).map((p) => (
@@ -1120,25 +1134,25 @@ export const BazarPurchaseInventoryPage: React.FC = () => {
           )}
           {stockForm.movementType === 'purchase_return' && (
             <div className="grid grid-cols-2 gap-3">
-              <FormField label="Supplier (for Creditor Debit Note)">
+              <FormField label={i18n.t('ui.supplierForCreditorDebitNote')}>
                 <select className={inputCls} value={stockForm.supplierId} onChange={(e) => setStockForm({ ...stockForm, supplierId: e.target.value })}>
                   <option value="">-- Select Supplier --</option>
                   {suppliers.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
                 </select>
               </FormField>
-              <FormField label="Credit Note Value (₹)">
+              <FormField label={i18n.t('ui.creditNoteValue')}>
                 <input type="number" step="0.01" className={inputCls} value={stockForm.returnAmountRs} onChange={(e) => setStockForm({ ...stockForm, returnAmountRs: e.target.value })} />
               </FormField>
             </div>
           )}
           <div className="grid grid-cols-2 gap-3">
-            <FormField label="Date" required><input type="date" className={inputCls} value={stockForm.date} onChange={(e) => setStockForm({ ...stockForm, date: e.target.value })} required /></FormField>
-            <FormField label="Reference Voucher / Slip #" required><input className={inputCls} value={stockForm.referenceNumber} onChange={(e) => setStockForm({ ...stockForm, referenceNumber: e.target.value })} required /></FormField>
+            <FormField label={i18n.t('app.date')} required><input type="date" className={inputCls} value={stockForm.date} onChange={(e) => setStockForm({ ...stockForm, date: e.target.value })} required /></FormField>
+            <FormField label={i18n.t('ui.referenceVoucherSlip')} required><input className={inputCls} value={stockForm.referenceNumber} onChange={(e) => setStockForm({ ...stockForm, referenceNumber: e.target.value })} required /></FormField>
           </div>
-          <FormField label="Reason / Notes"><input className={inputCls} value={stockForm.notes} onChange={(e) => setStockForm({ ...stockForm, notes: e.target.value })} /></FormField>
+          <FormField label={i18n.t('ui.reasonNotes')}><input className={inputCls} value={stockForm.notes} onChange={(e) => setStockForm({ ...stockForm, notes: e.target.value })} /></FormField>
           <div className="flex justify-end gap-2">
-            <Button type="button" variant="outline" size="sm" onClick={() => setStockModalOpen(false)}>Cancel</Button>
-            <Button type="submit" size="sm">Post Stock Movement</Button>
+            <Button type="button" variant="outline" size="sm" onClick={() => setStockModalOpen(false)}>{i18n.t('app.cancel')}</Button>
+            <Button type="submit" size="sm">{i18n.t('ui.postStockMovement')}</Button>
           </div>
         </form>
       </Modal>

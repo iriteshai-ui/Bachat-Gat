@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import i18n from '../i18n';
 import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { AlertTriangle, KeyRound, ShieldCheck } from 'lucide-react';
@@ -39,7 +40,7 @@ export const LoginPage: React.FC = () => {
       landing?.preferredRole ? [landing.preferredRole] : undefined
     );
     if (!res.ok || !res.user) {
-      setError(res.error || 'Login failed');
+      setError(res.error || i18n.t('ui.loginFailed'));
       return;
     }
     navigate(landingForUser(res.user).route);
@@ -64,14 +65,13 @@ export const LoginPage: React.FC = () => {
         <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
           <Card
             title={t('app.login')}
-            subtitle="Demo authentication — password for all accounts: demo123"
-          >
+            subtitle={i18n.t('ui.demoAuthenticationPasswordForAllAccountsDemo123')}>
             <div className="mb-4 p-3 rounded-lg bg-amber-50 border border-amber-200 flex items-start gap-2 text-xs text-amber-900">
               <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
               <span>{t('app.demoBanner')}</span>
             </div>
             <form onSubmit={handleSubmit} className="space-y-3">
-              <FormField label="Email" required>
+              <FormField label={i18n.t('ui.email')} required>
                 <input
                   type="email"
                   className={inputCls}
@@ -80,7 +80,7 @@ export const LoginPage: React.FC = () => {
                   required
                 />
               </FormField>
-              <FormField label="Password (demo123)" required>
+              <FormField label={i18n.t('ui.passwordDemo123')} required>
                 <input
                   type="password"
                   className={inputCls}
@@ -108,9 +108,7 @@ export const LoginPage: React.FC = () => {
           </Card>
 
           <Card
-            title="All Demo Accounts"
-            subtitle="Click any row to sign in immediately with that role & tenant"
-          >
+            title={i18n.t('ui.allDemoAccounts')} subtitle={i18n.t('ui.clickAnyRowToSignInImmediatelyWithThatRoleTenant')}>
             <div className="space-y-1.5 max-h-[340px] overflow-y-auto pr-1">
               {db.users.map((u) => {
                 const membership = db.memberships.find((m) => m.userId === u.id && m.active);

@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react';
+import i18n from '../../i18n';
 import { useTranslation } from 'react-i18next';
 import type { ColumnDef } from '@tanstack/react-table';
 import { Check, Download, FileText, IndianRupee, Printer, RotateCcw, X } from 'lucide-react';
@@ -6,6 +7,7 @@ import { isBazarOrgWideRole } from '../../domain/bazarEngine';
 import type { BazarPayment, BazarSalesInvoice, BazarSalesReturn } from '../../domain/bazarTypes';
 import { formatCurrency, formatDate, fromPaise, toPaise } from '../../domain/money';
 import { useApp } from '../../services/appContext';
+import { evaluateExportAccess } from '../../domain/entitlements';
 import { createOrApproveSalesReturn, recordBazarPayment } from '../../services/bazarService';
 import { exportToCsv, exportToExcel } from '../../services/exportUtils';
 import {
@@ -25,7 +27,7 @@ import { BazarFormatsView } from '../../components/bazar/BazarFormatsView';
 
 export const BazarSalesPaymentsPage: React.FC = () => {
   const { t } = useTranslation();
-  const { db, currentOrg, currentUser, currentMembership, session, can, mutateDb, notify } = useApp();
+  const { db, currentOrg, currentUser, currentMembership, session, can, entitlementCtx, mutateDb, notify } = useApp();
 
   const orgId = currentOrg?.id || '';
   const bazar = db.bazar;
@@ -67,7 +69,10 @@ export const BazarSalesPaymentsPage: React.FC = () => {
   const isPrivileged = isBazarOrgWideRole(roleCodes) || roleCodes.some((r) => ['accountant', 'treasurer'].includes(r));
   const isShgScoped = roleCodes.some((r) => ['bazar_shg_rep', 'shg_admin', 'secretary', 'accountant'].includes(r));
   const isClusterScoped = roleCodes.some((r) => ['cluster_admin', 'bazar_cluster_rep'].includes(r));
-  const canExport = can('bazar_sales', 'export').allowed || can('bazar_reports', 'export').allowed;
+  // Role export permission AND plan export feature (evaluateExportAccess).
+  const exportDecision = evaluateExportAccess(entitlementCtx, can('bazar_sales', 'export').allowed || can('bazar_reports', 'export').allowed);
+  const canExport = exportDecision.allowed;
+  const exportDeniedReason = exportDecision.reason || i18n.t('ui.exportIsNotAvailable');
   const canCreatePay = can('bazar_sales', 'create').allowed || can('bazar_seller', 'create').allowed || can('bazar_admin', 'create').allowed;
   const canApproveReturn = can('bazar_sales', 'approve').allowed || can('bazar_admin', 'approve').allowed;
 
@@ -124,7 +129,7 @@ export const BazarSalesPaymentsPage: React.FC = () => {
   );
 
   if (!canView) {
-    return <AccessRestricted reason="You do not have permission to view Bazar Sales or Payments." />;
+    return <AccessRestricted reason={i18n.t('ui.noPermissionBazarSales')} />;
   }
 
   const getDuePaise = (inv: BazarSalesInvoice) => {
@@ -157,7 +162,7 @@ export const BazarSalesPaymentsPage: React.FC = () => {
     e.preventDefault();
     const linkedInv = invoices.find((i) => i.id === payForm.salesInvoiceId);
     if (payForm.amountRs.trim() === '' || !Number.isFinite(Number(payForm.amountRs))) {
-      notify('error', 'Payment amount must be a valid number greater than ₹0.');
+      notify('error', i18n.t('ui.paymentAmountMustBeAValidNumberGreaterThan0'));
       return;
     }
     const res = recordBazarPayment(
@@ -206,7 +211,7 @@ export const BazarSalesPaymentsPage: React.FC = () => {
   const invoiceCols: ColumnDef<BazarSalesInvoice, unknown>[] = [
     {
       id: 'num',
-      header: 'Sales Invoice #',
+      header: i18n.t('ui.salesInvoice'),
       accessorFn: (inv) => `${inv.invoiceNumber} ${inv.orderNumber} ${inv.buyerName} ${inv.sellerName}`,
       cell: ({ row }) => {
         const inv = row.original;
@@ -218,10 +223,10 @@ export const BazarSalesPaymentsPage: React.FC = () => {
         );
       },
     },
-    { id: 'seller', header: 'Seller', accessorKey: 'sellerName' },
+    { id: 'seller', header: i18n.t('ui.seller'), accessorKey: 'sellerName' },
     {
       id: 'buyer',
-      header: 'Buyer',
+      header: i18n.t('ui.buyer'),
       accessorFn: (inv) => inv.buyerName,
       cell: ({ row }) => {
         const inv = row.original;
@@ -233,28 +238,28 @@ export const BazarSalesPaymentsPage: React.FC = () => {
         );
       },
     },
-    { id: 'net', header: 'Net', cell: ({ row }) => formatCurrency(row.original.netAmountPaise) },
+    { id: 'net', header: i18n.t('ui.net'), cell: ({ row }) => formatCurrency(row.original.netAmountPaise) },
     { id: 'gst', header: 'GST', cell: ({ row }) => formatCurrency(row.original.gstAmountPaise) },
-    { id: 'gross', header: 'Gross Total', cell: ({ row }) => <span className="font-bold text-navy-900">{formatCurrency(row.original.grossAmountPaise)}</span> },
+    { id: 'gross', header: i18n.t('ui.grossTotal75bb'), cell: ({ row }) => <span className="font-bold text-navy-900">{formatCurrency(row.original.grossAmountPaise)}</span> },
     {
       id: 'due',
-      header: 'Balance Due',
+      header: i18n.t('ui.balanceDue69a5'),
       cell: ({ row }) => {
         const due = getDuePaise(row.original);
         return <span className={due > 0 ? 'font-bold text-rose-700' : 'text-emerald-700'}>{formatCurrency(due)}</span>;
       },
     },
-    { id: 'payStatus', header: 'Payment', cell: ({ row }) => <StatusBadge status={row.original.paymentStatus} /> },
+    { id: 'payStatus', header: i18n.t('ui.payment'), cell: ({ row }) => <StatusBadge status={row.original.paymentStatus} /> },
     {
       id: 'actions',
-      header: 'Actions',
+      header: i18n.t('app.actions'),
       cell: ({ row }) => {
         const inv = row.original;
         return (
           <div className="flex flex-wrap gap-1">
-            <Button size="sm" variant="outline" onClick={() => setPreviewInvoice(inv)}><FileText className="w-3 h-3" /> Invoice / Print</Button>
+            <Button size="sm" variant="outline" onClick={() => setPreviewInvoice(inv)}><FileText className="w-3 h-3" /> {i18n.t('ui.invoicePrint')}</Button>
             {getDuePaise(inv) > 0 && canCreatePay && (
-              <Button size="sm" variant="success" onClick={() => openReceivePayment(inv)}><IndianRupee className="w-3 h-3" /> Record Receipt</Button>
+              <Button size="sm" variant="success" onClick={() => openReceivePayment(inv)}><IndianRupee className="w-3 h-3" /> {i18n.t('ui.recordReceipt')}</Button>
             )}
           </div>
         );
@@ -265,19 +270,19 @@ export const BazarSalesPaymentsPage: React.FC = () => {
   const returnCols: ColumnDef<BazarSalesReturn, unknown>[] = [
     {
       id: 'num',
-      header: 'Return # / Date',
+      header: i18n.t('ui.returnDate'),
       accessorFn: (r) => `${r.returnNumber} ${r.originalInvoiceNumber} ${r.itemName} ${r.buyerName}`,
       cell: ({ row }) => <div><div className="font-mono font-bold">{row.original.returnNumber}</div><div className="text-[11px] text-slate-500">{row.original.returnDate}</div></div>,
     },
-    { id: 'inv', header: 'Orig. Invoice', cell: ({ row }) => <span className="font-mono text-xs">{row.original.originalInvoiceNumber}</span> },
-    { id: 'parties', header: 'Buyer → Seller', cell: ({ row }) => <span className="text-xs">{row.original.buyerName} → {row.original.sellerName}</span> },
-    { id: 'item', header: 'Item & Qty', cell: ({ row }) => <span>{row.original.itemName} × <strong>{row.original.returnQuantity}</strong></span> },
-    { id: 'reason', header: 'Reason', cell: ({ row }) => <span className="text-xs text-slate-600">{row.original.returnReason}</span> },
-    { id: 'refund', header: 'Refund / Adj', cell: ({ row }) => <strong>{formatCurrency(row.original.refundAmountPaise)}</strong> },
-    { id: 'status', header: 'Approval', cell: ({ row }) => <StatusBadge status={row.original.approvalStatus} /> },
+    { id: 'inv', header: i18n.t('ui.origInvoice'), cell: ({ row }) => <span className="font-mono text-xs">{row.original.originalInvoiceNumber}</span> },
+    { id: 'parties', header: i18n.t('ui.buyerSeller'), cell: ({ row }) => <span className="text-xs">{row.original.buyerName} → {row.original.sellerName}</span> },
+    { id: 'item', header: i18n.t('ui.itemQty'), cell: ({ row }) => <span>{row.original.itemName} × <strong>{row.original.returnQuantity}</strong></span> },
+    { id: 'reason', header: i18n.t('ui.reason'), cell: ({ row }) => <span className="text-xs text-slate-600">{row.original.returnReason}</span> },
+    { id: 'refund', header: i18n.t('ui.refundAdj'), cell: ({ row }) => <strong>{formatCurrency(row.original.refundAmountPaise)}</strong> },
+    { id: 'status', header: i18n.t('ui.approval'), cell: ({ row }) => <StatusBadge status={row.original.approvalStatus} /> },
     {
       id: 'actions',
-      header: 'Actions',
+      header: i18n.t('app.actions'),
       cell: ({ row }) => {
         const r = row.original;
         return (r.approvalStatus === 'submitted' || r.approvalStatus === 'under_review') && canApproveReturn ? (
@@ -289,8 +294,7 @@ export const BazarSalesPaymentsPage: React.FC = () => {
                 { const res = createOrApproveSalesReturn(db, { mode: 'approve', returnId: r.id }, actor); if (res.ok) mutateDb(() => res.db); notify(res.ok ? 'success' : 'error', res.message); }
               }
             >
-              <Check className="w-3 h-3" /> Approve
-            </Button>
+              <Check className="w-3 h-3" /> {i18n.t('app.approve')} </Button>
             <Button
               size="sm"
               variant="danger"
@@ -298,8 +302,7 @@ export const BazarSalesPaymentsPage: React.FC = () => {
                 { const res = createOrApproveSalesReturn(db, { mode: 'reject', returnId: r.id }, actor); if (res.ok) mutateDb(() => res.db); notify(res.ok ? 'success' : 'error', res.message); }
               }
             >
-              <X className="w-3 h-3" /> Reject
-            </Button>
+              <X className="w-3 h-3" /> {i18n.t('app.reject')} </Button>
           </div>
         ) : null;
       },
@@ -309,24 +312,24 @@ export const BazarSalesPaymentsPage: React.FC = () => {
   const paymentCols: ColumnDef<BazarPayment, unknown>[] = [
     {
       id: 'id',
-      header: 'Tx ID / Date',
+      header: i18n.t('ui.txIdDate'),
       accessorFn: (p) => `${p.transactionId} ${p.invoiceNumber} ${p.payer} ${p.payee} ${p.referenceNumber}`,
       cell: ({ row }) => <div><div className="font-mono font-bold">{row.original.transactionId}</div><div className="text-[11px] text-slate-500">{row.original.transactionDate}</div></div>,
     },
-    { id: 'dir', header: 'Direction', cell: ({ row }) => <Badge tone={row.original.direction === 'customer_receipt' ? 'green' : row.original.direction === 'supplier_payment' ? 'navy' : 'amber'}>{row.original.direction.replace(/_/g, ' ')}</Badge> },
-    { id: 'inv', header: 'Invoice #', cell: ({ row }) => <span className="font-mono text-xs">{row.original.invoiceNumber}</span> },
-    { id: 'flow', header: 'Payer → Payee', cell: ({ row }) => <span className="text-xs">{row.original.payer} → {row.original.payee}</span> },
-    { id: 'mode', header: 'Mode / Ref', cell: ({ row }) => <span className="text-xs">{row.original.paymentMode.toUpperCase()} ({row.original.referenceNumber})</span> },
-    { id: 'amt', header: 'Amount', cell: ({ row }) => <strong>{formatCurrency(row.original.amountPaise)}</strong> },
-    { id: 'status', header: 'Status', cell: ({ row }) => <StatusBadge status={row.original.paymentStatus} /> },
+    { id: 'dir', header: i18n.t('ui.direction'), cell: ({ row }) => <Badge tone={row.original.direction === 'customer_receipt' ? 'green' : row.original.direction === 'supplier_payment' ? 'navy' : 'amber'}>{i18n.t(`enums.${row.original.direction}`, row.original.direction.replace(/_/g, ' '))}</Badge> },
+    { id: 'inv', header: i18n.t('ui.invoice42f6'), cell: ({ row }) => <span className="font-mono text-xs">{row.original.invoiceNumber}</span> },
+    { id: 'flow', header: i18n.t('ui.payerPayee'), cell: ({ row }) => <span className="text-xs">{row.original.payer} → {row.original.payee}</span> },
+    { id: 'mode', header: i18n.t('ui.modeRef'), cell: ({ row }) => <span className="text-xs">{row.original.paymentMode.toUpperCase()} ({row.original.referenceNumber})</span> },
+    { id: 'amt', header: i18n.t('app.amount'), cell: ({ row }) => <strong>{formatCurrency(row.original.amountPaise)}</strong> },
+    { id: 'status', header: i18n.t('app.status'), cell: ({ row }) => <StatusBadge status={row.original.paymentStatus} /> },
   ];
 
   const exportSalesRegister = (asExcel: boolean) => {
     if (!canExport) {
-      notify('error', 'Your role does not have export permission.');
+      notify('error', exportDeniedReason);
       return;
     }
-    const headers = ['Date', 'Sales Invoice Number', 'Seller', 'Buyer', 'Product(s)', 'Total Qty', 'Discount', 'GST', 'Total Amount', 'Payment Status'];
+    const headers = [i18n.t('app.date'), i18n.t('ui.salesInvoiceNumber'), i18n.t('ui.seller'), i18n.t('ui.buyer'), i18n.t('ui.productS'), i18n.t('ui.totalQty'), i18n.t('ui.discount'), 'GST', i18n.t('ui.totalAmount'), i18n.t('ui.paymentStatus2ea7')];
     const rows = invoices.map((inv) => [
       inv.invoiceDate,
       inv.invoiceNumber,
@@ -349,8 +352,7 @@ export const BazarSalesPaymentsPage: React.FC = () => {
     <div className="space-y-5">
       <PageHeader
         title={t('bazar.salesAndPayments')}
-        subtitle="Finalized Sales Invoices, Bazar Sales Register, Sales Return Register & Payment Management"
-        actions={
+        subtitle={i18n.t('ui.finalizedSalesInvoicesBazarSalesRegisterSale4f4b35')} actions={
           <div className="flex flex-wrap gap-2 no-print">
             {invoices.length > 0 && (
               <Button
@@ -362,8 +364,7 @@ export const BazarSalesPaymentsPage: React.FC = () => {
                   setRetModalOpen(true);
                 }}
               >
-                <RotateCcw className="w-4 h-4" /> Sales Return Request
-              </Button>
+                <RotateCcw className="w-4 h-4" /> {i18n.t('ui.salesReturnRequest')} </Button>
             )}
             {canCreatePay && (
               <Button
@@ -374,8 +375,7 @@ export const BazarSalesPaymentsPage: React.FC = () => {
                   else setPayModalOpen(true);
                 }}
               >
-                <IndianRupee className="w-4 h-4" /> Record Payment / Refund
-              </Button>
+                <IndianRupee className="w-4 h-4" /> {i18n.t('ui.recordPaymentRefund')} </Button>
             )}
           </div>
         }
@@ -385,11 +385,11 @@ export const BazarSalesPaymentsPage: React.FC = () => {
         activeId={tab}
         onChange={(k) => setTab(k as typeof tab)}
         tabs={[
-          { id: 'invoices', label: 'Sales Invoices', count: invoices.length },
-          { id: 'register', label: 'Bazar Sales Register', count: invoices.length },
-          { id: 'sale_formats', label: 'Sale Formats (1–7)' },
-          { id: 'returns', label: 'Sales Return Register', count: salesReturns.length },
-          { id: 'payments', label: 'Payment Ledger', count: payments.length },
+          { id: 'invoices', label: i18n.t('ui.salesInvoices'), count: invoices.length },
+          { id: 'register', label: i18n.t('ui.bazarSalesRegister'), count: invoices.length },
+          { id: 'sale_formats', label: i18n.t('ui.saleFormats17') },
+          { id: 'returns', label: i18n.t('ui.salesReturnRegister'), count: salesReturns.length },
+          { id: 'payments', label: i18n.t('ui.paymentLedger'), count: payments.length },
         ]}
       />
 
@@ -397,11 +397,12 @@ export const BazarSalesPaymentsPage: React.FC = () => {
         <BazarFormatsView
           mode="sale"
           canExport={canExport}
+          onExportDenied={() => notify('error', exportDeniedReason)}
           bazar={{ ...bazar, salesInvoices: invoices, salesReturns: bazar.salesReturns.filter((r) => invoices.some((inv) => inv.id === r.salesInvoiceId)), payments: bazar.payments.filter((pay) => pay.salesInvoiceId !== undefined && invoices.some((inv) => inv.id === pay.salesInvoiceId)) }}
           organizationId={orgId}
-          clusters={db.clusters.filter((c) => c.organizationId === orgId)}
-          shgs={db.shgs.filter((s) => s.organizationId === orgId)}
-          members={db.members.filter((m) => m.organizationId === orgId)}
+          clusters={db.clusters.filter((c) => c.organizationId === orgId && (isPrivileged || assignedClusters.includes(c.id)))}
+          shgs={db.shgs.filter((s) => s.organizationId === orgId && (isPrivileged || assignedShgs.includes(s.id) || assignedClusters.includes(s.clusterId)))}
+          members={db.members.filter((m) => m.organizationId === orgId && (isPrivileged || assignedShgs.includes(m.shgId) || assignedClusters.includes(m.clusterId) || m.id === linkedMemberId))}
           fromDate={fromDate}
           toDate={toDate}
         />
@@ -411,44 +412,44 @@ export const BazarSalesPaymentsPage: React.FC = () => {
         <div className="flex flex-wrap items-end justify-between gap-3">
           <div className="flex flex-wrap gap-3">
             <div>
-              <label className="block text-[11px] text-slate-500 mb-1">From Date</label>
+              <label className="block text-[11px] text-slate-500 mb-1">{i18n.t('ui.fromDate')}</label>
               <input type="date" className={inputCls} value={fromDate} onChange={(e) => setFromDate(e.target.value)} />
             </div>
             <div>
-              <label className="block text-[11px] text-slate-500 mb-1">To Date</label>
+              <label className="block text-[11px] text-slate-500 mb-1">{i18n.t('ui.toDate')}</label>
               <input type="date" className={inputCls} value={toDate} onChange={(e) => setToDate(e.target.value)} />
             </div>
           </div>
           <div className="flex gap-1.5">
             <Button size="sm" variant="outline" onClick={() => exportSalesRegister(false)}><Download className="w-3.5 h-3.5" /> CSV</Button>
             <Button size="sm" variant="outline" onClick={() => exportSalesRegister(true)}><Download className="w-3.5 h-3.5" /> Excel</Button>
-            <Button size="sm" variant="outline" onClick={() => window.print()}><Printer className="w-3.5 h-3.5" /> Print</Button>
+            <Button size="sm" variant="outline" onClick={() => window.print()}><Printer className="w-3.5 h-3.5" /> {i18n.t('ui.print')}</Button>
           </div>
         </div>
       </Card>
 
       {tab === 'invoices' && (
-        <Card title="Finalized Sales Invoices" subtitle="Delivery never auto-marks invoices as paid — payments are tracked independently below">
-          <DataTable data={invoices} columns={invoiceCols} searchPlaceholder="Search invoice number, buyer, seller..." />
+        <Card title={i18n.t('ui.finalizedSalesInvoices')} subtitle={i18n.t('ui.deliveryNeverAutoMarksInvoicesAsPaidPaymentsee5998')}>
+          <DataTable data={invoices} columns={invoiceCols} searchPlaceholder={i18n.t('ui.searchInvoiceBuyerSeller')} />
         </Card>
       )}
 
       {tab === 'register' && (
-        <Card title="Bazar Marketplace Sales Register" subtitle="Itemized sales register view clearly separated from Purchase Formats 1–7">
+        <Card title={i18n.t('ui.bazarMarketplaceSalesRegister')} subtitle={i18n.t('ui.itemizedSalesRegisterViewClearlySeparatedFro2b49f1')}>
           <div className="overflow-x-auto border border-surface-border rounded-lg">
             <table className="w-full text-xs text-left">
               <thead className="bg-surface-muted border-b border-surface-border">
                 <tr>
-                  <th className="px-3 py-2">Date</th>
-                  <th className="px-3 py-2">Sales Invoice #</th>
-                  <th className="px-3 py-2">Seller</th>
-                  <th className="px-3 py-2">Buyer</th>
-                  <th className="px-3 py-2">Product(s)</th>
-                  <th className="px-3 py-2 text-right">Qty</th>
-                  <th className="px-3 py-2 text-right">Discount</th>
+                  <th className="px-3 py-2">{i18n.t('app.date')}</th>
+                  <th className="px-3 py-2">{i18n.t('ui.salesInvoice')}</th>
+                  <th className="px-3 py-2">{i18n.t('ui.seller')}</th>
+                  <th className="px-3 py-2">{i18n.t('ui.buyer')}</th>
+                  <th className="px-3 py-2">{i18n.t('ui.productS')}</th>
+                  <th className="px-3 py-2 text-right">{i18n.t('ui.qty')}</th>
+                  <th className="px-3 py-2 text-right">{i18n.t('ui.discount')}</th>
                   <th className="px-3 py-2 text-right">GST</th>
-                  <th className="px-3 py-2 text-right">Total Amount</th>
-                  <th className="px-3 py-2">Payment Status</th>
+                  <th className="px-3 py-2 text-right">{i18n.t('ui.totalAmount')}</th>
+                  <th className="px-3 py-2">{i18n.t('ui.paymentStatus2ea7')}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-surface-border">
@@ -473,18 +474,18 @@ export const BazarSalesPaymentsPage: React.FC = () => {
       )}
 
       {tab === 'returns' && (
-        <Card title="Sales Return Register" subtitle="Approved sales returns automatically restore seller stock and adjust receivable/refund balances">
-          <DataTable data={salesReturns} columns={returnCols} searchPlaceholder="Search return number, invoice, item..." />
+        <Card title={i18n.t('ui.salesReturnRegister')} subtitle={i18n.t('ui.approvedSalesReturnsAutomaticallyRestoreSellf63fc3')}>
+          <DataTable data={salesReturns} columns={returnCols} searchPlaceholder={i18n.t('ui.searchReturnInvoiceItem')} />
         </Card>
       )}
 
       {tab === 'payments' && (
-        <Card title="Payment & Settlement Ledger" subtitle="Cash / Bank / UPI / Credit settlements and customer refunds posted to ERP Ledger">
-          <DataTable data={payments} columns={paymentCols} searchPlaceholder="Search transaction ID, invoice, payer..." />
+        <Card title={i18n.t('ui.paymentSettlementLedger')} subtitle={i18n.t('ui.cashBankUpiCreditSettlementsAndCustomerRefun8253d2')}>
+          <DataTable data={payments} columns={paymentCols} searchPlaceholder={i18n.t('ui.searchTxInvoicePayer')} />
         </Card>
       )}
 
-      <Modal open={Boolean(previewInvoice)} onClose={() => setPreviewInvoice(null)} title={previewInvoice ? `Sales Invoice — ${previewInvoice.invoiceNumber}` : ''} size="lg">
+      <Modal open={Boolean(previewInvoice)} onClose={() => setPreviewInvoice(null)} title={previewInvoice ? i18n.t('ui.salesInvoiceTitle', { number: previewInvoice.invoiceNumber }) : ''} size="lg">
         {previewInvoice && (
           <div className="space-y-4 text-xs">
             <div className="flex justify-between items-start border-b border-surface-border pb-3">
@@ -492,22 +493,22 @@ export const BazarSalesPaymentsPage: React.FC = () => {
                 <div className="text-base font-bold text-navy-900">{currentOrg?.nameEn} — BAZAR SALES INVOICE</div>
                 <div className="text-slate-500">Order Ref: {previewInvoice.orderNumber} • Date: {previewInvoice.invoiceDate}</div>
               </div>
-              <Button size="sm" variant="outline" className="no-print" onClick={() => window.print()}><Printer className="w-3.5 h-3.5" /> Print / PDF</Button>
+              <Button size="sm" variant="outline" className="no-print" onClick={() => window.print()}><Printer className="w-3.5 h-3.5" /> {i18n.t('app.printPdf')}</Button>
             </div>
             <div className="grid grid-cols-2 gap-3 bg-surface-muted p-3 rounded">
-              <div><div className="font-bold text-navy-900">Seller Enterprise</div><div>{previewInvoice.sellerName}</div></div>
+              <div><div className="font-bold text-navy-900">{i18n.t('ui.sellerEnterprise')}</div><div>{previewInvoice.sellerName}</div></div>
               <div><div className="font-bold text-navy-900">Buyer ({previewInvoice.buyerType.replace('_', ' ')})</div><div>{previewInvoice.buyerName}</div></div>
             </div>
             <table className="w-full border border-surface-border text-xs">
               <thead className="bg-surface-muted">
                 <tr>
-                  <th className="border px-2 py-1.5">Item Code</th>
-                  <th className="border px-2 py-1.5">Product</th>
-                  <th className="border px-2 py-1.5">Unit / Wt</th>
-                  <th className="border px-2 py-1.5 text-right">Qty</th>
-                  <th className="border px-2 py-1.5 text-right">Sale Rate</th>
+                  <th className="border px-2 py-1.5">{i18n.t('ui.itemCode')}</th>
+                  <th className="border px-2 py-1.5">{i18n.t('ui.product')}</th>
+                  <th className="border px-2 py-1.5">{i18n.t('ui.unitWt')}</th>
+                  <th className="border px-2 py-1.5 text-right">{i18n.t('ui.qty')}</th>
+                  <th className="border px-2 py-1.5 text-right">{i18n.t('ui.saleRate')}</th>
                   <th className="border px-2 py-1.5 text-right">GST</th>
-                  <th className="border px-2 py-1.5 text-right">Total</th>
+                  <th className="border px-2 py-1.5 text-right">{i18n.t('app.total')}</th>
                 </tr>
               </thead>
               <tbody>
@@ -526,31 +527,31 @@ export const BazarSalesPaymentsPage: React.FC = () => {
             </table>
             <div className="flex justify-between items-end">
               <div className="space-y-1">
-                <div><strong>Payment Mode:</strong> {previewInvoice.paymentMode.toUpperCase()}</div>
-                <div><strong>Status:</strong> <StatusBadge status={previewInvoice.paymentStatus} /></div>
+                <div><strong>{i18n.t('ui.paymentMode')}</strong> {previewInvoice.paymentMode.toUpperCase()}</div>
+                <div><strong>{i18n.t('ui.status')}</strong> <StatusBadge status={previewInvoice.paymentStatus} /></div>
               </div>
               <div className="w-60 space-y-1 bg-surface-muted p-3 rounded border border-surface-border">
-                <div className="flex justify-between"><span>Net Amount:</span><strong>{formatCurrency(previewInvoice.netAmountPaise)}</strong></div>
-                <div className="flex justify-between"><span>GST:</span><strong>{formatCurrency(previewInvoice.gstAmountPaise)}</strong></div>
-                <div className="flex justify-between text-sm text-navy-900 border-t pt-1"><span>Gross Total:</span><strong>{formatCurrency(previewInvoice.grossAmountPaise)}</strong></div>
-                <div className="flex justify-between text-emerald-700"><span>Paid:</span><strong>{formatCurrency(previewInvoice.paidAmountPaise)}</strong></div>
-                <div className="flex justify-between text-rose-700"><span>Balance Due:</span><strong>{formatCurrency(getDuePaise(previewInvoice))}</strong></div>
+                <div className="flex justify-between"><span>{i18n.t('ui.netAmount')}</span><strong>{formatCurrency(previewInvoice.netAmountPaise)}</strong></div>
+                <div className="flex justify-between"><span>{i18n.t('ui.gst')}</span><strong>{formatCurrency(previewInvoice.gstAmountPaise)}</strong></div>
+                <div className="flex justify-between text-sm text-navy-900 border-t pt-1"><span>{i18n.t('ui.grossTotal')}</span><strong>{formatCurrency(previewInvoice.grossAmountPaise)}</strong></div>
+                <div className="flex justify-between text-emerald-700"><span>{i18n.t('ui.paid482a')}</span><strong>{formatCurrency(previewInvoice.paidAmountPaise)}</strong></div>
+                <div className="flex justify-between text-rose-700"><span>{i18n.t('ui.balanceDue')}</span><strong>{formatCurrency(getDuePaise(previewInvoice))}</strong></div>
               </div>
             </div>
           </div>
         )}
       </Modal>
 
-      <Modal open={payModalOpen} onClose={() => setPayModalOpen(false)} title="Record Bazar Payment / Customer Refund" size="md">
+      <Modal open={payModalOpen} onClose={() => setPayModalOpen(false)} title={i18n.t('ui.recordBazarPaymentCustomerRefund')} size="md">
         <form onSubmit={handleSavePayment} className="space-y-3">
           <div className="grid grid-cols-2 gap-3">
-            <FormField label="Transaction Type">
+            <FormField label={i18n.t('ui.transactionType')}>
               <select className={inputCls} value={payForm.direction} onChange={(e) => setPayForm({ ...payForm, direction: e.target.value as BazarPayment['direction'] })}>
-                <option value="customer_receipt">Customer Payment Receipt</option>
-                <option value="customer_refund">Customer Refund</option>
+                <option value="customer_receipt">{i18n.t('ui.customerPaymentReceipt')}</option>
+                <option value="customer_refund">{i18n.t('ui.customerRefund')}</option>
               </select>
             </FormField>
-            <FormField label="Linked Sales Invoice">
+            <FormField label={i18n.t('ui.linkedSalesInvoice')}>
               <select
                 className={inputCls}
                 value={payForm.salesInvoiceId}
@@ -573,33 +574,33 @@ export const BazarSalesPaymentsPage: React.FC = () => {
             </FormField>
           </div>
           <div className="grid grid-cols-2 gap-3">
-            <FormField label="Payer" required><input className={inputCls} value={payForm.payer} onChange={(e) => setPayForm({ ...payForm, payer: e.target.value })} required /></FormField>
-            <FormField label="Payee" required><input className={inputCls} value={payForm.payee} onChange={(e) => setPayForm({ ...payForm, payee: e.target.value })} required /></FormField>
+            <FormField label={i18n.t('ui.payer')} required><input className={inputCls} value={payForm.payer} onChange={(e) => setPayForm({ ...payForm, payer: e.target.value })} required /></FormField>
+            <FormField label={i18n.t('ui.payee')} required><input className={inputCls} value={payForm.payee} onChange={(e) => setPayForm({ ...payForm, payee: e.target.value })} required /></FormField>
           </div>
           <div className="grid grid-cols-3 gap-3">
-            <FormField label="Date" required><input type="date" className={inputCls} value={payForm.transactionDate} onChange={(e) => setPayForm({ ...payForm, transactionDate: e.target.value })} required /></FormField>
-            <FormField label="Mode" required>
+            <FormField label={i18n.t('app.date')} required><input type="date" className={inputCls} value={payForm.transactionDate} onChange={(e) => setPayForm({ ...payForm, transactionDate: e.target.value })} required /></FormField>
+            <FormField label={i18n.t('ui.mode')} required>
               <select className={inputCls} value={payForm.paymentMode} onChange={(e) => setPayForm({ ...payForm, paymentMode: e.target.value as BazarPayment['paymentMode'] })}>
                 <option value="upi">UPI</option>
-                <option value="bank">Bank Transfer</option>
-                <option value="cash">Cash</option>
-                <option value="other">Other</option>
+                <option value="bank">{i18n.t('ui.bankTransfer')}</option>
+                <option value="cash">{i18n.t('finance.cash')}</option>
+                <option value="other">{i18n.t('ui.other')}</option>
               </select>
             </FormField>
-            <FormField label="Amount (₹)" required><input type="number" step="0.01" className={inputCls} value={payForm.amountRs} onChange={(e) => setPayForm({ ...payForm, amountRs: e.target.value })} required /></FormField>
+            <FormField label={i18n.t('ui.amounteea8')} required><input type="number" step="0.01" className={inputCls} value={payForm.amountRs} onChange={(e) => setPayForm({ ...payForm, amountRs: e.target.value })} required /></FormField>
           </div>
-          <FormField label="Reference Number" required><input className={inputCls} value={payForm.referenceNumber} onChange={(e) => setPayForm({ ...payForm, referenceNumber: e.target.value })} required /></FormField>
-          <FormField label="Remarks"><input className={inputCls} value={payForm.remarks} onChange={(e) => setPayForm({ ...payForm, remarks: e.target.value })} /></FormField>
+          <FormField label={i18n.t('public.refNumber')} required><input className={inputCls} value={payForm.referenceNumber} onChange={(e) => setPayForm({ ...payForm, referenceNumber: e.target.value })} required /></FormField>
+          <FormField label={i18n.t('ui.remarks')}><input className={inputCls} value={payForm.remarks} onChange={(e) => setPayForm({ ...payForm, remarks: e.target.value })} /></FormField>
           <div className="flex justify-end gap-2">
-            <Button type="button" variant="outline" size="sm" onClick={() => setPayModalOpen(false)}>Cancel</Button>
-            <Button type="submit" size="sm">Record Payment</Button>
+            <Button type="button" variant="outline" size="sm" onClick={() => setPayModalOpen(false)}>{i18n.t('app.cancel')}</Button>
+            <Button type="submit" size="sm">{i18n.t('ui.recordPayment')}</Button>
           </div>
         </form>
       </Modal>
 
-      <Modal open={retModalOpen} onClose={() => setRetModalOpen(false)} title="Submit Sales Return Request" size="sm">
+      <Modal open={retModalOpen} onClose={() => setRetModalOpen(false)} title={i18n.t('ui.submitSalesReturnRequest')} size="sm">
         <form onSubmit={handleCreateReturn} className="space-y-3">
-          <FormField label="Original Sales Invoice" required>
+          <FormField label={i18n.t('ui.originalSalesInvoice')} required>
             <select
               className={inputCls}
               value={retForm.salesInvoiceId}
@@ -612,16 +613,16 @@ export const BazarSalesPaymentsPage: React.FC = () => {
               {invoices.map((i) => <option key={i.id} value={i.id}>{i.invoiceNumber} — {i.buyerName}</option>)}
             </select>
           </FormField>
-          <FormField label="Item to Return" required>
+          <FormField label={i18n.t('ui.itemToReturn')} required>
             <select className={inputCls} value={retForm.productId} onChange={(e) => setRetForm({ ...retForm, productId: e.target.value })} required>
               {(selectedReturnInv?.items || []).map((it) => <option key={it.id} value={it.productId}>{it.itemName} (Sold: {it.quantity})</option>)}
             </select>
           </FormField>
-          <FormField label="Return Quantity" required><input type="number" min={1} className={inputCls} value={retForm.returnQty} onChange={(e) => setRetForm({ ...retForm, returnQty: e.target.value })} required /></FormField>
-          <FormField label="Return Reason" required><input className={inputCls} value={retForm.reason} onChange={(e) => setRetForm({ ...retForm, reason: e.target.value })} required /></FormField>
+          <FormField label={i18n.t('ui.returnQuantity')} required><input type="number" min={1} className={inputCls} value={retForm.returnQty} onChange={(e) => setRetForm({ ...retForm, returnQty: e.target.value })} required /></FormField>
+          <FormField label={i18n.t('ui.returnReason')} required><input className={inputCls} value={retForm.reason} onChange={(e) => setRetForm({ ...retForm, reason: e.target.value })} required /></FormField>
           <div className="flex justify-end gap-2">
-            <Button type="button" variant="outline" size="sm" onClick={() => setRetModalOpen(false)}>Cancel</Button>
-            <Button type="submit" size="sm">Submit Return</Button>
+            <Button type="button" variant="outline" size="sm" onClick={() => setRetModalOpen(false)}>{i18n.t('app.cancel')}</Button>
+            <Button type="submit" size="sm">{i18n.t('ui.submitReturn')}</Button>
           </div>
         </form>
       </Modal>

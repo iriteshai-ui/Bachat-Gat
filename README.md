@@ -2,6 +2,12 @@
 
 A modular, bilingual (**English / मराठी**), multi-tenant ERP SaaS platform for managing Self Help Groups (SHGs / बचत गट), powered by React, TypeScript, Vite, Tailwind CSS, Recharts, TanStack Table, i18next, and a swappable Repository abstraction (`MockRepository` ↔ `SupabaseRepository`).
 
+## Live Demo
+
+https://iriteshai-ui.github.io/Bachat-Gat/ (GitHub Pages, auto-deploys from `main`)
+
+> **Data safety:** demo data lives in your browser (LocalStorage) only — it does not sync between devices/users. Download a backup regularly (Settings → Data Safety). Do not enter real member/KYC/financial data until the backend is live.
+
 ## Run Locally
 
 ```bash
@@ -53,6 +59,8 @@ Open `http://localhost:5173` in your browser.
 - Organization onboarding (pending): `ORG-APP-2026-1042`
 - Member registration (pending): `MEM-APP-2026-4410`
 
+Tracking requires the reference **plus** the applicant mobile number (full or last 4 digits).
+
 ## Architecture Highlights
 
 - **Exact Integer-Paise Money Arithmetic** (`src/domain/money.ts`) — eliminates floating-point ledger drift.
@@ -63,3 +71,13 @@ Open `http://localhost:5173` in your browser.
 - **Repository Pattern** (`src/repositories/`) — UI communicates via `AppContext` & `IDataRepository`, ready for drop-in `SupabaseRepository` with PostgreSQL Row Level Security (`organization_id`).
 
 > **Note:** Demo authentication and LocalStorage persistence are strictly non-production. Use the **Reset Demo Data** button in the top amber bar at any time to restore the initial seeded dataset.
+
+
+## Demo Mode, Isolation & Data Safety (Phase 1–4)
+
+- **Demo Mode toggle (default OFF):** with Demo Mode OFF, users are locked to their own organization/role and scope; route guards block member/platform cross-access. Turn Demo Mode ON only to explore other roles/organizations during a demo — a warning banner is shown and it does not change real permissions.
+- **Maker-checker:** makers cannot approve their own loans/vouchers/bills; checker role and amount limits are enforced (e.g. Bazar purchase bills: `purchase@…` creates, `bazar.checker@…` approves).
+- **Entitlements:** plan features/module toggles gate member portal, public registration, Bazar, exports, custom fields and limits; a suspended organization blocks its users with a clear message.
+- **Backup & restore (Settings → Data Safety, Org/Platform Admin):** download a checksummed JSON backup of the full database; restore validates the file, shows a preview, and auto-downloads a backup of current data before replacing. Reset Demo Data also auto-downloads a backup first.
+- **Recovery & multi-tab:** corrupt/older data opens a recovery screen (restore from backup or reset) instead of being silently wiped; if data changes in another tab you are warned before overwriting. Save failures show a visible warning.
+- **Approvals create real records:** approving SHG/member registration creates the SHG/member; member loan/profile requests apply on approval.

@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import i18n from '../../i18n';
 import { useTranslation } from 'react-i18next';
 import {
   Activity,
@@ -25,11 +26,12 @@ import {
 import { STANDARD_TEN_ACCOUNT_HEADS } from '../../domain/accounting';
 import { formatCurrency, formatDate, uid } from '../../domain/money';
 import type { SubscriptionPlanId } from '../../domain/types';
+import { exceededLimits, tenantUsage } from '../../domain/entitlements';
 
 export const PlatformDashboard: React.FC = () => {
   const { db, language, isPlatformAdmin } = useApp();
   if (!isPlatformAdmin) {
-    return <AccessRestricted reason="Platform administration is restricted to Platform Admin users." />;
+    return <AccessRestricted reason={i18n.t('ui.platformAdministrationIsRestrictedToPlatformf28948')}/>;
   }
   const activeOrgs = db.organizations.filter((o) => o.status === 'active').length;
   const pendingApps = db.organizationApplications.filter(
@@ -39,30 +41,29 @@ export const PlatformDashboard: React.FC = () => {
   return (
     <div className="space-y-5">
       <PageHeader
-        title={language === 'mr' ? 'प्लॅटफॉर्म आढावा' : 'Platform Admin Overview'}
-        subtitle="Multi-tenant health, onboarding queue, and subscription telemetry (tenant financial details remain isolated)."
-        badge={<Badge tone="navy">Platform Scope</Badge>}
+        title={i18n.t('ui.platformAdminOverview')}
+        subtitle={i18n.t('ui.multiTenantHealthOnboardingQueueAndSubscript03cb48')} badge={<Badge tone="navy">{i18n.t('ui.platformScope')}</Badge>}
       />
 
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-        <StatCard label="Active Tenants" value={activeOrgs} sublabel={`${db.organizations.length} total registered`} icon={<Building2 className="w-5 h-5" />} />
-        <StatCard label="Pending Applications" value={pendingApps} sublabel="Awaiting platform review" icon={<ShieldAlert className="w-5 h-5" />} tone="amber" />
-        <StatCard label="Total Clusters / SHGs" value={`${db.clusters.length} / ${db.shgs.length}`} sublabel="Across all tenants" icon={<Layers className="w-5 h-5" />} tone="blue" />
-        <StatCard label="Total Registered Members" value={db.members.length} sublabel="Aggregate usage count" icon={<Users className="w-5 h-5" />} tone="emerald" />
+        <StatCard label={i18n.t('ui.activeTenants')} value={activeOrgs} sublabel={i18n.t('ui.totalRegistered', { count: db.organizations.length })} icon={<Building2 className="w-5 h-5" />} />
+        <StatCard label={i18n.t('ui.pendingApplications')} value={pendingApps} sublabel={i18n.t('ui.awaitingPlatformReview')} icon={<ShieldAlert className="w-5 h-5" />} tone="amber" />
+        <StatCard label={i18n.t('ui.totalClustersShgs')} value={`${db.clusters.length} / ${db.shgs.length}`} sublabel={i18n.t('ui.acrossAllTenants')} icon={<Layers className="w-5 h-5" />} tone="blue" />
+        <StatCard label={i18n.t('ui.totalRegisteredMembers')} value={db.members.length} sublabel={i18n.t('ui.aggregateUsageCount')} icon={<Users className="w-5 h-5" />} tone="emerald" />
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-        <Card title="Tenant Usage Statistics" subtitle="Operational counts only — no unauthorized financial inspection">
+        <Card title={i18n.t('ui.tenantUsageStatistics')} subtitle={i18n.t('ui.operationalCountsOnlyNoUnauthorizedFinancial3cc86b')}>
           <div className="overflow-x-auto">
             <table className="w-full text-xs text-left">
               <thead className="bg-navy-50 text-navy-800 border-b border-surface-border">
                 <tr>
-                  <th className="px-3 py-2">Organization</th>
-                  <th className="px-3 py-2">Plan</th>
-                  <th className="px-3 py-2">Clusters</th>
-                  <th className="px-3 py-2">SHGs</th>
-                  <th className="px-3 py-2">Members</th>
-                  <th className="px-3 py-2">Status</th>
+                  <th className="px-3 py-2">{i18n.t('ui.organization')}</th>
+                  <th className="px-3 py-2">{i18n.t('ui.plan')}</th>
+                  <th className="px-3 py-2">{i18n.t('ui.clusters')}</th>
+                  <th className="px-3 py-2">{i18n.t('ui.shgs')}</th>
+                  <th className="px-3 py-2">{i18n.t('dataSafety.members')}</th>
+                  <th className="px-3 py-2">{i18n.t('app.status')}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-surface-border">
@@ -84,19 +85,17 @@ export const PlatformDashboard: React.FC = () => {
           </div>
         </Card>
 
-        <Card title="System Health & Activity" subtitle="Global platform telemetry">
+        <Card title={i18n.t('ui.systemHealthActivity')} subtitle={i18n.t('ui.globalPlatformTelemetry')}>
           <div className="grid grid-cols-2 gap-3 mb-4">
             <div className="p-3 rounded-lg bg-emerald-50 border border-emerald-200 text-xs">
               <div className="flex items-center gap-1.5 font-semibold text-emerald-900">
-                <Activity className="w-3.5 h-3.5" /> Data Engine
-              </div>
-              <p className="text-emerald-700 mt-1">MockRepository Active (LocalStorage v2)</p>
+                <Activity className="w-3.5 h-3.5" /> {i18n.t('ui.dataEngine')} </div>
+              <p className="text-emerald-700 mt-1">{i18n.t('ui.mockrepositoryActiveLocalstorageV2')}</p>
             </div>
             <div className="p-3 rounded-lg bg-sky-50 border border-sky-200 text-xs">
               <div className="flex items-center gap-1.5 font-semibold text-sky-900">
-                <CheckCircle2 className="w-3.5 h-3.5" /> Privacy Boundary
-              </div>
-              <p className="text-sky-700 mt-1">Tenant Financial Isolation Enforced</p>
+                <CheckCircle2 className="w-3.5 h-3.5" /> {i18n.t('ui.privacyBoundary')} </div>
+              <p className="text-sky-700 mt-1">{i18n.t('ui.tenantFinancialIsolationEnforced')}</p>
             </div>
           </div>
           {/* Platform-scope activity only: action/resource/status, never tenant
@@ -124,18 +123,32 @@ export const PlatformDashboard: React.FC = () => {
 };
 
 export const PlatformOrgsPage: React.FC = () => {
-  const { db, mutateDb, notify, language, currentUser, isPlatformAdmin } = useApp();
+  const { db, mutateDb, guardedMutateDb, notify, language, currentUser, isPlatformAdmin } = useApp();
 
   const approveApplication = (appId: string) => {
     if (!isPlatformAdmin) return;
     const app = db.organizationApplications.find((a) => a.id === appId);
     if (!app) return;
+    // Idempotent: a decided application never provisions a second tenant.
+    if (app.status === 'approved' || app.createdOrganizationId) {
+      notify('info', i18n.t('ui.applicationAlreadyApprovedNoDup', { ref: app.referenceNumber }));
+      return;
+    }
+    if (app.status === 'rejected') {
+      notify('error', i18n.t('ui.applicationRejectedCannotApprove', { ref: app.referenceNumber }));
+      return;
+    }
     const newOrgId = uid('org');
     const code = `ORG-${app.district.slice(0, 3).toUpperCase()}-${String(db.organizations.length + 1).padStart(2, '0')}`;
     const now = new Date().toISOString();
 
-    mutateDb(
-      (prev) => ({
+    const savedApprove = guardedMutateDb(
+      'platform_orgs',
+      'approve',
+      (prev) => {
+        const current = prev.organizationApplications.find((a) => a.id === appId);
+        if (!current || current.status === 'approved' || current.createdOrganizationId) return prev;
+        return {
         ...prev,
         organizations: [
           ...prev.organizations,
@@ -162,7 +175,11 @@ export const PlatformOrgsPage: React.FC = () => {
             expectedShgs: app.expectedShgs,
             financialYearStartMonth: 4,
             memberPortalEnabled: true,
-            makerCheckerEnabled: true,
+            // Trial plan does not include maker-checker or Bazar; toggles
+            // must not promise features the plan excludes. They can be
+            // enabled after a plan upgrade.
+            makerCheckerEnabled: false,
+            bazarEnabled: false,
             defaultInterestRateAnnual: 12,
             interestCalculationMethod: 'reducing_balance',
             monthlySavingsTargetPaise: 50000,
@@ -202,7 +219,8 @@ export const PlatformOrgsPage: React.FC = () => {
               }
             : a
         ),
-      }),
+        };
+      },
       {
         action: 'ORG_APP_APPROVED',
         resource: 'platform_orgs',
@@ -211,14 +229,20 @@ export const PlatformOrgsPage: React.FC = () => {
         organizationId: null,
       }
     );
-    notify('success', `Organization "${app.organizationName}" created and activated.`);
+    if (savedApprove) notify('success', i18n.t('ui.organizationCreatedActivated', { name: app.organizationName }));
   };
 
   const rejectApplication = (appId: string) => {
     if (!isPlatformAdmin) return;
     const app = db.organizationApplications.find((a) => a.id === appId);
     if (!app) return;
-    mutateDb(
+    if (app.status === 'approved' || app.status === 'rejected') {
+      notify('error', i18n.t('ui.applicationAlreadyStatus', { ref: app.referenceNumber, status: i18n.t(`status.${app.status}`, app.status) }));
+      return;
+    }
+    const savedReject = guardedMutateDb(
+      'platform_orgs',
+      'reject',
       (prev) => ({
         ...prev,
         organizationApplications: prev.organizationApplications.map((a) =>
@@ -235,15 +259,21 @@ export const PlatformOrgsPage: React.FC = () => {
         organizationId: null,
       }
     );
-    notify('warning', 'Application marked as rejected.');
+    if (savedReject) notify('warning', i18n.t('ui.applicationMarkedAsRejected'));
   };
 
   const toggleOrgStatus = (orgId: string) => {
     if (!isPlatformAdmin) return;
     const org = db.organizations.find((o) => o.id === orgId);
     if (!org) return;
+    if (org.status !== 'active' && org.status !== 'suspended') {
+      notify('error', i18n.t('ui.orgStatusOnlyActiveSuspend', { org: org.nameEn, status: i18n.t(`status.${org.status}`, org.status) }));
+      return;
+    }
     const nextStatus = org.status === 'active' ? 'suspended' : 'active';
-    mutateDb(
+    const savedToggle = guardedMutateDb(
+      'platform_orgs',
+      'edit',
       (prev) => ({
         ...prev,
         organizations: prev.organizations.map((o) =>
@@ -259,33 +289,59 @@ export const PlatformOrgsPage: React.FC = () => {
         severity: nextStatus === 'suspended' ? 'warning' : 'info',
       }
     );
-    notify('info', `${org.nameEn} is now ${nextStatus}.`);
+    if (!savedToggle) return;
+    notify(
+      nextStatus === 'suspended' ? 'warning' : 'success',
+      nextStatus === 'suspended'
+        ? `${org.nameEn} suspended. Its users are now blocked from the ERP, Member Portal and Bazar until reactivated (Platform Admin support view and Demo Mode exploration excepted).`
+        : `${org.nameEn} reactivated. Its users can sign in and use the ERP again.`
+    );
   };
 
   const changePlan = (orgId: string, planId: SubscriptionPlanId) => {
     if (!isPlatformAdmin) return;
-    mutateDb(
+    const org = db.organizations.find((o) => o.id === orgId);
+    const plan = db.subscriptionPlans.find((pl) => pl.id === planId);
+    if (!org || !plan) return;
+    if (org.subscriptionPlanId === planId) return;
+    // Downgrades are allowed, but existing records above the new limits
+    // are grandfathered and new creation stays blocked until usage fits.
+    const exceeded = exceededLimits(plan, tenantUsage(db, orgId));
+    const savedPlan = guardedMutateDb(
+      'platform_plans',
+      'edit',
       (prev) => ({
         ...prev,
         organizations: prev.organizations.map((o) => (o.id === orgId ? { ...o, subscriptionPlanId: planId } : o)),
+        organizationSubscriptions: prev.organizationSubscriptions.map((sub) =>
+          sub.organizationId === orgId ? { ...sub, planId } : sub
+        ),
       }),
       { action: 'ORG_PLAN_CHANGED', resource: 'platform_plans', entityId: orgId, details: `Changed plan to ${planId}`, organizationId: null }
     );
-    notify('success', `Subscription plan updated to ${planId.toUpperCase()}.`);
+    if (!savedPlan) return;
+    if (exceeded.length > 0) {
+      notify(
+        'warning',
+        `Plan changed to ${plan.nameEn}, but current usage exceeds it (${exceeded
+          .map((e) => `${e.label} ${e.current}/${e.max}`)
+          .join(', ')}). Existing records remain; adding more is blocked until usage fits or the plan is upgraded. Plan features/toggles now apply immediately.`
+      );
+    } else {
+      notify('success', i18n.t('ui.planUpdated', { plan: plan.nameEn, org: org.nameEn }));
+    }
   };
 
   if (!isPlatformAdmin) {
-    return <AccessRestricted reason="Platform administration is restricted to Platform Admin users." />;
+    return <AccessRestricted reason={i18n.t('ui.platformAdministrationIsRestrictedToPlatformf28948')}/>;
   }
 
   return (
     <div className="space-y-5">
       <PageHeader
-        title="Tenants & Organization Onboarding"
-        subtitle="Review public onboarding submissions, provision isolated tenants, and manage status."
-      />
+        title={i18n.t('ui.tenantsOrganizationOnboarding')} subtitle={i18n.t('ui.reviewPublicOnboardingSubmissionsProvisionIsa8c3e6')}/>
 
-      <Card title="Onboarding Applications Queue" subtitle="Submitted via Public Registration Portal (/register/organization)">
+      <Card title={i18n.t('ui.onboardingApplicationsQueue')} subtitle={i18n.t('ui.submittedViaPublicRegistrationPortalRegisterd76c2a')}>
         <div className="space-y-3">
           {db.organizationApplications.map((app) => (
             <div key={app.id} className="p-4 rounded-xl border border-surface-border bg-surface-muted/40 flex flex-wrap items-start justify-between gap-4">
@@ -305,11 +361,9 @@ export const PlatformOrgsPage: React.FC = () => {
               {(app.status === 'submitted' || app.status === 'under_review') && (
                 <div className="flex items-center gap-2">
                   <Button size="sm" variant="success" onClick={() => approveApplication(app.id)}>
-                    <CheckCircle2 className="w-3.5 h-3.5" /> Approve & Provision
-                  </Button>
+                    <CheckCircle2 className="w-3.5 h-3.5" /> {i18n.t('ui.approveProvision')} </Button>
                   <Button size="sm" variant="danger" onClick={() => rejectApplication(app.id)}>
-                    <XCircle className="w-3.5 h-3.5" /> Reject
-                  </Button>
+                    <XCircle className="w-3.5 h-3.5" /> {i18n.t('app.reject')} </Button>
                 </div>
               )}
             </div>
@@ -317,17 +371,17 @@ export const PlatformOrgsPage: React.FC = () => {
         </div>
       </Card>
 
-      <Card title="Registered Tenant Organizations">
+      <Card title={i18n.t('ui.registeredTenantOrganizations')}>
         <div className="overflow-x-auto">
           <table className="w-full text-xs text-left">
             <thead className="bg-navy-50 text-navy-800 border-b border-surface-border">
               <tr>
-                <th className="px-3 py-2.5">Code / Name</th>
-                <th className="px-3 py-2.5">District</th>
-                <th className="px-3 py-2.5">Subscription Plan</th>
-                <th className="px-3 py-2.5">Clusters / SHGs / Members</th>
-                <th className="px-3 py-2.5">Status</th>
-                <th className="px-3 py-2.5 text-right">Actions</th>
+                <th className="px-3 py-2.5">{i18n.t('ui.codeName')}</th>
+                <th className="px-3 py-2.5">{i18n.t('ui.district')}</th>
+                <th className="px-3 py-2.5">{i18n.t('ui.subscriptionPlan')}</th>
+                <th className="px-3 py-2.5">{i18n.t('ui.clustersShgsMembersUsers')}</th>
+                <th className="px-3 py-2.5">{i18n.t('app.status')}</th>
+                <th className="px-3 py-2.5 text-right">{i18n.t('app.actions')}</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-surface-border">
@@ -352,7 +406,11 @@ export const PlatformOrgsPage: React.FC = () => {
                   <td className="px-3 py-3 tabular-nums">
                     {db.clusters.filter((c) => c.organizationId === org.id).length} /{' '}
                     {db.shgs.filter((shg) => shg.organizationId === org.id).length} /{' '}
-                    {db.members.filter((m) => m.organizationId === org.id).length}
+                    {db.members.filter((m) => m.organizationId === org.id).length} /{' '}
+                    {tenantUsage(db, org.id).users}
+                    {org.status === 'suspended' && (
+                      <span className="block text-[10px] text-rose-700 font-semibold">{i18n.t('ui.usersBlockedUntilReactivated')}</span>
+                    )}
                   </td>
                   <td className="px-3 py-3"><StatusBadge status={org.status} /></td>
                   <td className="px-3 py-3 text-right space-x-2">
@@ -361,7 +419,7 @@ export const PlatformOrgsPage: React.FC = () => {
                       variant={org.status === 'active' ? 'danger' : 'success'}
                       onClick={() => toggleOrgStatus(org.id)}
                     >
-                      {org.status === 'active' ? 'Suspend' : 'Activate'}
+                      {org.status === 'active' ? i18n.t('ui.suspend') : i18n.t('ui.activate')}
                     </Button>
                   </td>
                 </tr>
@@ -377,14 +435,12 @@ export const PlatformOrgsPage: React.FC = () => {
 export const PlatformPlansPage: React.FC = () => {
   const { db, language, isPlatformAdmin } = useApp();
   if (!isPlatformAdmin) {
-    return <AccessRestricted reason="Platform administration is restricted to Platform Admin users." />;
+    return <AccessRestricted reason={i18n.t('ui.platformAdministrationIsRestrictedToPlatformf28948')}/>;
   }
   return (
     <div className="space-y-5">
       <PageHeader
-        title="Subscription Plans & Entitlements (Demo Mode)"
-        subtitle="Configurable tenant limits and module entitlements — no payment gateway integrated in v2.0 milestone."
-      />
+        title={i18n.t('ui.subscriptionPlansEntitlementsDemoMode')} subtitle={i18n.t('ui.enforcedEntitlementsPlanFeaturesGateModulesRa431e9')}/>
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
         {db.subscriptionPlans.map((plan) => (
           <Card key={plan.id} className="flex flex-col">
@@ -400,11 +456,13 @@ export const PlatformPlansPage: React.FC = () => {
               <span className="text-xs font-normal text-slate-500"> / mo</span>
             </p>
             <div className="mt-4 pt-3 border-t border-surface-border space-y-1.5 text-xs text-slate-600">
-              <p>Clusters: <strong className="text-navy-900">{plan.limits.maxClusters}</strong></p>
-              <p>SHGs: <strong className="text-navy-900">{plan.limits.maxShgs}</strong></p>
-              <p>Members: <strong className="text-navy-900">{plan.limits.maxMembers}</strong></p>
-              <p>Users: <strong className="text-navy-900">{plan.limits.maxUsers}</strong></p>
-              <p>Custom Fields: <strong className="text-navy-900">{plan.limits.maxCustomFields}</strong></p>
+              <p>{i18n.t('ui.clusters7000')} <strong className="text-navy-900">{plan.limits.maxClusters}</strong></p>
+              <p>{i18n.t('ui.shgsb51f')} <strong className="text-navy-900">{plan.limits.maxShgs}</strong></p>
+              <p>{i18n.t('ui.members')} <strong className="text-navy-900">{plan.limits.maxMembers}</strong></p>
+              <p>{i18n.t('ui.users')} <strong className="text-navy-900">{plan.limits.maxUsers}</strong></p>
+              <p>{i18n.t('ui.customFields')} <strong className="text-navy-900">{plan.limits.maxCustomFields}</strong></p>
+              <p>{i18n.t('ui.storage')} <strong className="text-navy-900">{plan.limits.maxStorageMb} MB</strong></p>
+              <p>{i18n.t('ui.organizationsOnPlan')} <strong className="text-navy-900">{db.organizations.filter((o) => o.subscriptionPlanId === plan.id).length}</strong></p>
             </div>
             <div className="mt-4 pt-3 border-t border-surface-border flex flex-wrap gap-1">
               {Object.entries(plan.features).map(([k, enabled]) => (
@@ -421,29 +479,29 @@ export const PlatformPlansPage: React.FC = () => {
 };
 
 export const PlatformSettingsPage: React.FC = () => {
-  const { db, mutateDb, notify, isPlatformAdmin } = useApp();
+  const { db, mutateDb, guardedMutateDb, notify, isPlatformAdmin } = useApp();
   const [form, setForm] = useState(db.platformSettings);
   const { t } = useTranslation();
 
   if (!isPlatformAdmin) {
-    return <AccessRestricted reason="Platform administration is restricted to Platform Admin users." />;
+    return <AccessRestricted reason={i18n.t('ui.platformAdministrationIsRestrictedToPlatformf28948')}/>;
   }
 
   return (
     <div className="space-y-5 max-w-3xl">
-      <PageHeader title="Platform-Wide Settings" subtitle="Configure global modules, registration policy, and defaults." />
+      <PageHeader title={i18n.t('ui.platformWideSettings')} subtitle={i18n.t('ui.configureGlobalModulesRegistrationPolicyAndDefaults')}/>
       <Card>
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-          <FormField label="Platform Name (EN)">
+          <FormField label={i18n.t('ui.platformNameEn')}>
             <input className={inputCls} value={form.platformNameEn} onChange={(e) => setForm({ ...form, platformNameEn: e.target.value })} />
           </FormField>
-          <FormField label="Platform Name (MR)">
+          <FormField label={i18n.t('ui.platformNameMr')}>
             <input className={inputCls} value={form.platformNameMr} onChange={(e) => setForm({ ...form, platformNameMr: e.target.value })} />
           </FormField>
-          <FormField label="Support Email">
+          <FormField label={i18n.t('ui.supportEmail')}>
             <input className={inputCls} value={form.supportEmail} onChange={(e) => setForm({ ...form, supportEmail: e.target.value })} />
           </FormField>
-          <FormField label="Default Language">
+          <FormField label={i18n.t('ui.defaultLanguage')}>
             <select className={inputCls} value={form.defaultLanguage} onChange={(e) => setForm({ ...form, defaultLanguage: e.target.value as 'en' | 'mr' })}>
               <option value="en">English</option>
               <option value="mr">Marathi (मराठी)</option>
@@ -454,9 +512,10 @@ export const PlatformSettingsPage: React.FC = () => {
         <div className="mt-5 pt-4 border-t border-surface-border space-y-2.5 text-sm">
           <label className="flex items-center gap-2">
             <input type="checkbox" checked={form.allowPublicOrgRegistration} onChange={(e) => setForm({ ...form, allowPublicOrgRegistration: e.target.checked })} />
-            <span>Allow Public Organization Registration (/register/organization)</span>
+            <span>{i18n.t('ui.allowPublicOrganizationRegistrationRegisterO3cc761')}</span>
           </label>
-          <p className="text-xs font-semibold text-slate-500 pt-2">Global Modules</p>
+          <p className="text-xs font-semibold text-slate-500 pt-2">{i18n.t('ui.globalModules')}</p>
+          <p className="text-[11px] text-slate-500">{i18n.t('ui.theseSwitchesAreEnforcedImmediatelyDisabling5529e2')} </p>
           <div className="grid grid-cols-2 gap-2 text-xs">
             {Object.entries(form.globalModules).map(([k, v]) => (
               <label key={k} className="flex items-center gap-2">
@@ -475,13 +534,18 @@ export const PlatformSettingsPage: React.FC = () => {
           <Button
             onClick={() => {
               if (!isPlatformAdmin) return;
-              mutateDb((prev) => ({ ...prev, platformSettings: form }), {
-                action: 'PLATFORM_SETTINGS_UPDATED',
-                resource: 'platform_settings',
-                details: 'Updated global platform configuration',
-                organizationId: null,
-              });
-              notify('success', 'Platform settings saved.');
+              const saved = guardedMutateDb(
+                'platform_settings',
+                'configure',
+                (prev) => ({ ...prev, platformSettings: form }),
+                {
+                  action: 'PLATFORM_SETTINGS_UPDATED',
+                  resource: 'platform_settings',
+                  details: 'Updated global platform configuration',
+                  organizationId: null,
+                }
+              );
+              if (saved) notify('success', i18n.t('ui.platformSettingsSaved'));
             }}
           >
             {t('app.save')}

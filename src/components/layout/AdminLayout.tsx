@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import i18n from '../../i18n';
 import { NavLink, Outlet, useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import {
@@ -289,7 +290,7 @@ export const AdminLayout: React.FC = () => {
           onClick={() => setCollapsed((c) => !c)}
           className="hidden lg:flex w-full items-center justify-center gap-1.5 py-1.5 rounded-lg text-navy-300 hover:bg-navy-800 hover:text-white text-xs"
         >
-          {collapsed ? <ChevronRight className="w-4 h-4" /> : <><ChevronLeft className="w-4 h-4" /><span>Collapse</span></>}
+          {collapsed ? <ChevronRight className="w-4 h-4" /> : <><ChevronLeft className="w-4 h-4" /><span>{i18n.t('ui.collapse')}</span></>}
         </button>
       </div>
     </div>
@@ -384,7 +385,7 @@ export const AdminLayout: React.FC = () => {
                   navigate(val === '__PLATFORM__' ? '/app/platform' : '/app');
                 }}
                 disabled={orgSwitcherLocked}
-                aria-label={`${t('app.switchOrg')}${demoMode ? ' (Demo Mode)' : ''}`}
+                aria-label={`${t('app.switchOrg')}${demoMode ? i18n.t('ui.demoModeSuffix') : ''}`}
                 title={
                   demoMode
                     ? 'Demo Mode: switching organization for exploration only'
@@ -418,7 +419,7 @@ export const AdminLayout: React.FC = () => {
                 value={session.activeRoleCode || ''}
                 onChange={(e) => switchRole(e.target.value)}
                 disabled={roleSwitcherLocked}
-                aria-label={`${t('app.switchRole')}${demoMode ? ' (Demo Mode)' : ''}`}
+                aria-label={`${t('app.switchRole')}${demoMode ? i18n.t('ui.demoModeSuffix') : ''}`}
                 title={
                   demoMode
                     ? 'Demo Mode: switching role for exploration only'
@@ -499,7 +500,7 @@ export const AdminLayout: React.FC = () => {
                 <p className="text-xs font-semibold text-navy-900">
                   {language === 'mr' ? currentUser?.nameMr || currentUser?.name : currentUser?.name}
                 </p>
-                <Badge tone="navy">{session.activeRoleCode?.replace(/_/g, ' ') || 'guest'}</Badge>
+                <Badge tone="navy">{session.activeRoleCode?.replace(/_/g, ' ') || i18n.t('ui.guest')}</Badge>
               </div>
             </div>
 

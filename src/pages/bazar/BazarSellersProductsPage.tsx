@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react';
+import i18n from '../../i18n';
 import { useTranslation } from 'react-i18next';
 import type { ColumnDef } from '@tanstack/react-table';
 import { Check, Edit3, PackagePlus, Plus, Store, Tag, X } from 'lucide-react';
@@ -80,7 +81,18 @@ export const BazarSellersProductsPage: React.FC = () => {
   const isMemberSellerOnly =
     currentMembership?.roleCodes.includes('bazar_seller') && !can('bazar_admin', 'view').allowed;
   const assignedShgs = currentMembership?.assignedShgIds || [];
+  const assignedClusters = currentMembership?.assignedClusterIds || [];
   const linkedMemberId = currentMembership?.linkedMemberId;
+  // Org-wide only with bazar_admin view; everyone else is limited to
+  // their assigned cluster/SHG (or their own seller record). The old
+  // "no assigned SHGs means see all" rule leaked the full register
+  // to cluster-scoped and self users.
+  const isOrgWideSellers = can('bazar_admin', 'view').allowed;
+  const sellerInScope = (clusterId: string, shgId: string, memberId: string) =>
+    isOrgWideSellers ||
+    assignedClusters.includes(clusterId) ||
+    assignedShgs.includes(shgId) ||
+    (linkedMemberId !== undefined && memberId === linkedMemberId);
 
   const roleCodes = session.activeRoleCode ? [session.activeRoleCode] : currentMembership?.roleCodes || [];
   const actor = {
@@ -95,10 +107,11 @@ export const BazarSellersProductsPage: React.FC = () => {
       (bazar?.sellers || []).filter(
         (s) =>
           s.organizationId === orgId &&
-          (assignedShgs.length === 0 || assignedShgs.includes(s.shgId)) &&
+          sellerInScope(s.clusterId, s.shgId, s.memberId) &&
           (!isMemberSellerOnly || !linkedMemberId || s.memberId === linkedMemberId)
       ),
-    [bazar, orgId, assignedShgs, isMemberSellerOnly, linkedMemberId]
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [bazar, orgId, assignedShgs, assignedClusters, isOrgWideSellers, isMemberSellerOnly, linkedMemberId]
   );
 
   const orgCategories = useMemo(
@@ -116,10 +129,11 @@ export const BazarSellersProductsPage: React.FC = () => {
       (bazar?.products || []).filter(
         (p) =>
           p.organizationId === orgId &&
-          (assignedShgs.length === 0 || assignedShgs.includes(p.sellerShgId)) &&
+          sellerInScope(p.sellerClusterId, p.sellerShgId, p.sellerMemberId) &&
           (!isMemberSellerOnly || !linkedMemberId || p.sellerMemberId === linkedMemberId)
       ),
-    [bazar, orgId, assignedShgs, isMemberSellerOnly, linkedMemberId]
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [bazar, orgId, assignedShgs, assignedClusters, isOrgWideSellers, isMemberSellerOnly, linkedMemberId]
   );
 
   const eligibleMembers = useMemo(
@@ -128,14 +142,15 @@ export const BazarSellersProductsPage: React.FC = () => {
         (m) =>
           m.organizationId === orgId &&
           m.status === 'active' &&
-          (assignedShgs.length === 0 || assignedShgs.includes(m.shgId)) &&
+          sellerInScope(m.clusterId, m.shgId, m.id) &&
           !(bazar?.sellers || []).some((s) => s.organizationId === orgId && s.memberId === m.id)
       ),
-    [db.members, bazar, orgId, assignedShgs]
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [db.members, bazar, orgId, assignedShgs, assignedClusters, isOrgWideSellers, linkedMemberId]
   );
 
   if (!canView) {
-    return <AccessRestricted reason="You do not have permission to manage Bazar sellers or products." />;
+    return <AccessRestricted reason={i18n.t('ui.noPermissionBazarSellers')} />;
   }
 
   const approvedSellers = orgSellers.filter((s) => s.approvalStatus === 'approved');
@@ -226,24 +241,24 @@ export const BazarSellersProductsPage: React.FC = () => {
     const cat = orgCategories.find((c) => c.id === prodForm.categoryId);
     const seller = orgSellers.find((s) => s.id === prodForm.sellerId);
     if (!seller || !cat) {
-      notify('error', 'Select an approved seller and product category.');
+      notify('error', i18n.t('ui.selectAnApprovedSellerAndProductCategory'));
       return;
     }
 
     const numericFields: Array<[string, string]> = [
-      ['Purchase rate', prodForm.purchaseRateRs],
-      ['Direct expense', prodForm.directExpenseRs],
-      ['Wholesale rate', prodForm.wholesaleRateRs],
-      ['Retail rate', prodForm.retailRateRs],
+      [i18n.t('ui.purchaseRateLabel'), prodForm.purchaseRateRs],
+      [i18n.t('ui.directExpenseLabel'), prodForm.directExpenseRs],
+      [i18n.t('ui.wholesaleRateLabel'), prodForm.wholesaleRateRs],
+      [i18n.t('ui.retailRateLabel'), prodForm.retailRateRs],
       ['MRP', prodForm.mrpRs],
-      ['GST percent', prodForm.gstPercent],
-      ['Discount', prodForm.discountRs],
-      ['Opening stock', prodForm.openingStockQty],
-      ['Minimum stock', prodForm.minimumStockQty],
+      [i18n.t('ui.gstPercentLabel'), prodForm.gstPercent],
+      [i18n.t('ui.discount'), prodForm.discountRs],
+      [i18n.t('ui.openingStockLabel'), prodForm.openingStockQty],
+      [i18n.t('ui.minimumStockLabel'), prodForm.minimumStockQty],
     ];
     const badField = numericFields.find(([, v]) => v.trim() === '' || !Number.isFinite(Number(v)));
     if (badField) {
-      notify('error', `${badField[0]} must be a valid number.`);
+      notify('error', i18n.t('ui.fieldMustBeValidNumber', { field: badField[0] }));
       return;
     }
     const res = createOrUpdateBazarProduct(
@@ -288,7 +303,7 @@ export const BazarSellersProductsPage: React.FC = () => {
 
   const handleAddCategory = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!catCode.trim() || !catNameEn.trim()) { notify('error', 'Category code and name are required.'); return; }
+    if (!catCode.trim() || !catNameEn.trim()) { notify('error', i18n.t('ui.categoryCodeAndNameAreRequired')); return; }
     const now = new Date().toISOString().slice(0, 10);
     mutateDb((prev) => {
       if (!prev.bazar) return prev;
@@ -321,12 +336,12 @@ export const BazarSellersProductsPage: React.FC = () => {
     setCatNameEn('');
     setCatNameMr('');
     setCatSubs('');
-    notify('success', 'Product category added.');
+    notify('success', i18n.t('ui.productCategoryAdded'));
   };
 
   const handleAddUnit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!unitCode.trim() || !unitNameEn.trim()) { notify('error', 'Unit code and name are required.'); return; }
+    if (!unitCode.trim() || !unitNameEn.trim()) { notify('error', i18n.t('ui.unitCodeAndNameAreRequired')); return; }
     mutateDb((prev) => {
       if (!prev.bazar) return prev;
       return {
@@ -350,13 +365,13 @@ export const BazarSellersProductsPage: React.FC = () => {
     setUnitCode('');
     setUnitNameEn('');
     setUnitNameMr('');
-    notify('success', 'Measurement unit added.');
+    notify('success', i18n.t('ui.measurementUnitAdded'));
   };
 
   const sellerCols: ColumnDef<BazarSeller, unknown>[] = [
     {
       id: 'code',
-      header: 'ERP Member Ref',
+      header: i18n.t('ui.erpMemberRef'),
       accessorFn: (s) => `${s.memberNameEn} ${s.shopNameEn || ''} ${s.shgNameEn}`,
       cell: ({ row }) => {
         const s = row.original;
@@ -366,7 +381,7 @@ export const BazarSellersProductsPage: React.FC = () => {
     },
     {
       id: 'name',
-      header: 'Enterprise & Member',
+      header: i18n.t('ui.enterpriseMember'),
       accessorFn: (s) => s.shopNameEn || s.memberNameEn,
       cell: ({ row }) => {
         const s = row.original;
@@ -380,7 +395,7 @@ export const BazarSellersProductsPage: React.FC = () => {
     },
     {
       id: 'org',
-      header: 'SHG & Cluster',
+      header: i18n.t('ui.shgCluster'),
       cell: ({ row }) => {
         const s = row.original;
         return (
@@ -391,11 +406,11 @@ export const BazarSellersProductsPage: React.FC = () => {
         );
       },
     },
-    { id: 'date', header: 'Reg. Date', accessorKey: 'registrationDate' },
-    { id: 'status', header: 'Approval', cell: ({ row }) => <StatusBadge status={row.original.approvalStatus} /> },
+    { id: 'date', header: i18n.t('ui.regDate'), accessorKey: 'registrationDate' },
+    { id: 'status', header: i18n.t('ui.approval'), cell: ({ row }) => <StatusBadge status={row.original.approvalStatus} /> },
     {
       id: 'actions',
-      header: 'Actions',
+      header: i18n.t('app.actions'),
       cell: ({ row }) => {
         const s = row.original;
         return (
@@ -407,9 +422,7 @@ export const BazarSellersProductsPage: React.FC = () => {
                 onClick={() =>
                   { const res = transitionBazarSellerStatus(db, s.id, 'submitted', actor); if (res.ok) mutateDb(() => res.db); notify(res.ok ? 'success' : 'error', res.message); }
                 }
-              >
-                Submit
-              </Button>
+              >{i18n.t('ui.submit')} </Button>
             )}
             {canApprove && (s.approvalStatus === 'submitted' || s.approvalStatus === 'under_review') && (
               <>
@@ -420,9 +433,7 @@ export const BazarSellersProductsPage: React.FC = () => {
                     onClick={() =>
                       { const res = transitionBazarSellerStatus(db, s.id, 'under_review', actor); if (res.ok) mutateDb(() => res.db); notify(res.ok ? 'success' : 'error', res.message); }
                     }
-                  >
-                    Review
-                  </Button>
+                  >{i18n.t('app.review')} </Button>
                 )}
                 <Button
                   size="sm"
@@ -431,8 +442,7 @@ export const BazarSellersProductsPage: React.FC = () => {
                     { const res = transitionBazarSellerStatus(db, s.id, 'approved', actor); if (res.ok) mutateDb(() => res.db); notify(res.ok ? 'success' : 'error', res.message); }
                   }
                 >
-                  <Check className="w-3 h-3" /> Approve
-                </Button>
+                  <Check className="w-3 h-3" /> {i18n.t('app.approve')} </Button>
                 <Button
                   size="sm"
                   variant="danger"
@@ -440,8 +450,7 @@ export const BazarSellersProductsPage: React.FC = () => {
                     { const res = transitionBazarSellerStatus(db, s.id, 'rejected', actor, 'Incomplete KYC'); if (res.ok) mutateDb(() => res.db); notify(res.ok ? 'success' : 'error', res.message); }
                   }
                 >
-                  <X className="w-3 h-3" /> Reject
-                </Button>
+                  <X className="w-3 h-3" /> {i18n.t('app.reject')} </Button>
               </>
             )}
           </div>
@@ -453,7 +462,7 @@ export const BazarSellersProductsPage: React.FC = () => {
   const productCols: ColumnDef<BazarProduct, unknown>[] = [
     {
       id: 'itemCode',
-      header: 'Item / Group',
+      header: i18n.t('ui.itemGroupf109'),
       accessorFn: (p) => `${p.itemCode} ${p.nameEn} ${p.nameMr} ${p.groupCode}`,
       cell: ({ row }) => {
         const p = row.original;
@@ -467,7 +476,7 @@ export const BazarSellersProductsPage: React.FC = () => {
     },
     {
       id: 'name',
-      header: 'Product Name',
+      header: i18n.t('ui.productName'),
       accessorFn: (p) => p.nameEn,
       cell: ({ row }) => {
         const p = row.original;
@@ -481,7 +490,7 @@ export const BazarSellersProductsPage: React.FC = () => {
     },
     {
       id: 'seller',
-      header: 'Owner Seller',
+      header: i18n.t('ui.ownerSeller'),
       cell: ({ row }) => {
         const p = row.original;
         const s = orgSellers.find((sel) => sel.id === p.sellerId);
@@ -490,20 +499,20 @@ export const BazarSellersProductsPage: React.FC = () => {
     },
     {
       id: 'rates',
-      header: 'Cost / Rates',
+      header: i18n.t('ui.costRates'),
       cell: ({ row }) => {
         const p = row.original;
         return (
           <div className="text-[11px] space-y-0.5">
-            <div>Landed: <strong>{formatCurrency(p.landedCostPaise)}</strong></div>
-            <div>Whl: {formatCurrency(p.wholesaleRatePaise)} • Ret: {formatCurrency(p.retailRatePaise)} / {bazarPackLabel(p.weight, p.unit)}</div>
+            <div>{i18n.t('ui.landed')} <strong>{formatCurrency(p.landedCostPaise)}</strong></div>
+            <div>{i18n.t('ui.whlRetPack', { whl: formatCurrency(p.wholesaleRatePaise), ret: formatCurrency(p.retailRatePaise), pack: bazarPackLabel(p.weight, p.unit) })}</div>
           </div>
         );
       },
     },
     {
       id: 'stock',
-      header: 'Stock',
+      header: i18n.t('ui.stock'),
       cell: ({ row }) => {
         const p = row.original;
         const availableQty = deriveBazarAvailableQty(p, bazar?.stockMovements || []);
@@ -514,17 +523,16 @@ export const BazarSellersProductsPage: React.FC = () => {
         );
       },
     },
-    { id: 'status', header: 'Approval', cell: ({ row }) => <StatusBadge status={row.original.approvalStatus} /> },
+    { id: 'status', header: i18n.t('ui.approval'), cell: ({ row }) => <StatusBadge status={row.original.approvalStatus} /> },
     {
       id: 'actions',
-      header: 'Actions',
+      header: i18n.t('app.actions'),
       cell: ({ row }) => {
         const p = row.original;
         return (
           <div className="flex flex-wrap gap-1">
             <Button size="sm" variant="outline" onClick={() => openEditProductModal(p)}>
-              <Edit3 className="w-3 h-3" /> Edit
-            </Button>
+              <Edit3 className="w-3 h-3" /> {i18n.t('app.edit')} </Button>
             {p.approvalStatus === 'draft' && (
               <Button
                 size="sm"
@@ -532,9 +540,7 @@ export const BazarSellersProductsPage: React.FC = () => {
                 onClick={() =>
                   { const res = transitionBazarProductApproval(db, p.id, 'submitted', actor); if (res.ok) mutateDb(() => res.db); notify(res.ok ? 'success' : 'error', res.message); }
                 }
-              >
-                Submit
-              </Button>
+              >{i18n.t('ui.submit')} </Button>
             )}
             {canApprove && p.approvalStatus === 'submitted' && (
               <>
@@ -544,18 +550,14 @@ export const BazarSellersProductsPage: React.FC = () => {
                   onClick={() =>
                     { const res = transitionBazarProductApproval(db, p.id, 'approved', actor); if (res.ok) mutateDb(() => res.db); notify(res.ok ? 'success' : 'error', res.message); }
                   }
-                >
-                  Approve
-                </Button>
+                >{i18n.t('app.approve')} </Button>
                 <Button
                   size="sm"
                   variant="danger"
                   onClick={() =>
                     { const res = transitionBazarProductApproval(db, p.id, 'rejected', actor, 'Review failed'); if (res.ok) mutateDb(() => res.db); notify(res.ok ? 'success' : 'error', res.message); }
                   }
-                >
-                  Reject
-                </Button>
+                >{i18n.t('app.reject')} </Button>
               </>
             )}
           </div>
@@ -571,15 +573,12 @@ export const BazarSellersProductsPage: React.FC = () => {
     <div className="space-y-5">
       <PageHeader
         title={t('bazar.sellersAndProducts')}
-        subtitle="Member Seller Onboarding linked to ERP Member Master + Configurable Product & Category Master"
-        actions={
+        subtitle={i18n.t('ui.memberSellerOnboardingLinkedToErpMemberMaste8e8cb7')} actions={
           <div className="flex flex-wrap gap-2">
             <Button size="sm" variant="outline" onClick={() => setSellerModalOpen(true)}>
-              <Store className="w-4 h-4" /> Register Member Seller
-            </Button>
+              <Store className="w-4 h-4" /> {i18n.t('ui.registerMemberSeller')} </Button>
             <Button size="sm" onClick={openNewProductModal} disabled={approvedSellers.length === 0}>
-              <PackagePlus className="w-4 h-4" /> Add Product
-            </Button>
+              <PackagePlus className="w-4 h-4" /> {i18n.t('ui.addProduct')} </Button>
           </div>
         }
       />
@@ -588,57 +587,56 @@ export const BazarSellersProductsPage: React.FC = () => {
         activeId={tab}
         onChange={(k) => setTab(k as typeof tab)}
         tabs={[
-          { id: 'products', label: 'Product Master', count: orgProducts.length },
-          { id: 'sellers', label: 'Member Sellers', count: orgSellers.length },
+          { id: 'products', label: i18n.t('ui.productMaster'), count: orgProducts.length },
+          { id: 'sellers', label: i18n.t('ui.memberSellers'), count: orgSellers.length },
           ...(can('bazar_admin', 'view').allowed
-            ? [{ id: 'config', label: 'Categories & Units', count: orgCategories.length }]
+            ? [{ id: 'config', label: i18n.t('ui.categoriesUnits'), count: orgCategories.length }]
             : []),
         ]}
       />
 
       {tab === 'sellers' && (
-        <Card title="Registered SHG Member Sellers" subtitle="Workflow: Draft → Submitted → Under Review → Approved / Rejected">
-          <DataTable data={orgSellers} columns={sellerCols} searchPlaceholder="Search seller, enterprise, SHG..." />
+        <Card title={i18n.t('ui.registeredShgMemberSellers')} subtitle={i18n.t('ui.workflowDraftSubmittedUnderReviewApprovedRejected')}>
+          <DataTable data={orgSellers} columns={sellerCols} searchPlaceholder={i18n.t('ui.searchSellerEnterpriseShg')} />
         </Card>
       )}
 
       {tab === 'products' && (
-        <Card title="Bazar Product Catalog Master" subtitle="Per-seller stock ownership with wholesale, retail, MRP & GST tracking">
-          <DataTable data={orgProducts} columns={productCols} searchPlaceholder="Search item code, product name, group..." />
+        <Card title={i18n.t('ui.bazarProductCatalogMaster')} subtitle={i18n.t('ui.perSellerStockOwnershipWithWholesaleRetailMrce2762')}>
+          <DataTable data={orgProducts} columns={productCols} searchPlaceholder={i18n.t('ui.searchItemCodeProductGroup')} />
         </Card>
       )}
 
       {tab === 'config' && (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-          <Card title="Configurable Product Categories & Groups" subtitle="Non-hardcoded item groups for products & Format 6">
+          <Card title={i18n.t('ui.configurableProductCategoriesGroups')} subtitle={i18n.t('ui.nonHardcodedItemGroupsForProductsFormat6')}>
             <div className="space-y-2 mb-4">
               {orgCategories.map((c) => (
                 <div key={c.id} className="p-2.5 rounded-lg border border-surface-border flex items-center justify-between gap-2 text-xs">
                   <div>
                     <span className="font-mono font-bold text-navy-900">{c.groupCode}</span> — {c.nameEn} ({c.nameMr})
-                    <div className="text-[11px] text-slate-500">Subcategories: {c.subcategories.map((s) => s.nameEn).join(', ') || 'None'}</div>
+                    <div className="text-[11px] text-slate-500">{i18n.t('ui.subcategoriesList', { list: c.subcategories.map((s) => s.nameEn).join(', ') || i18n.t('ui.none') })}</div>
                   </div>
-                  <Badge tone={c.active ? 'green' : 'slate'}>{c.active ? 'Active' : 'Inactive'}</Badge>
+                  <Badge tone={c.active ? 'green' : 'slate'}>{c.active ? i18n.t('app.active') : i18n.t('app.inactive')}</Badge>
                 </div>
               ))}
             </div>
             <form onSubmit={handleAddCategory} className="space-y-2.5 pt-3 border-t border-surface-border">
               <div className="text-xs font-semibold text-navy-900 flex items-center gap-1.5">
-                <Tag className="w-3.5 h-3.5" /> Add Product Category
-              </div>
+                <Tag className="w-3.5 h-3.5" /> {i18n.t('ui.addProductCategory')} </div>
               <div className="grid grid-cols-3 gap-2">
-                <input className={inputCls} placeholder="Code (e.g. DRY)" value={catCode} onChange={(e) => setCatCode(e.target.value)} required />
-                <input className={inputCls} placeholder="Name (EN)" value={catNameEn} onChange={(e) => setCatNameEn(e.target.value)} required />
+                <input className={inputCls} placeholder={i18n.t('ui.codeEGDry')} value={catCode} onChange={(e) => setCatCode(e.target.value)} required />
+                <input className={inputCls} placeholder={i18n.t('ui.nameEn')} value={catNameEn} onChange={(e) => setCatNameEn(e.target.value)} required />
                 <input className={inputCls} placeholder="नाव (MR)" value={catNameMr} onChange={(e) => setCatNameMr(e.target.value)} />
               </div>
               <div className="flex gap-2">
-                <input className={inputCls} placeholder="Subcategories (comma separated)" value={catSubs} onChange={(e) => setCatSubs(e.target.value)} />
-                <Button size="sm" type="submit"><Plus className="w-4 h-4" /> Add</Button>
+                <input className={inputCls} placeholder={i18n.t('ui.subcategoriesCommaSeparated')} value={catSubs} onChange={(e) => setCatSubs(e.target.value)} />
+                <Button size="sm" type="submit"><Plus className="w-4 h-4" /> {i18n.t('ui.add')}</Button>
               </div>
             </form>
           </Card>
 
-          <Card title="Configurable Units of Measurement" subtitle="Used across Product Master, Goods Demand Form, and Registers">
+          <Card title={i18n.t('ui.configurableUnitsOfMeasurement')} subtitle={i18n.t('ui.usedAcrossProductMasterGoodsDemandFormAndRegisters')}>
             <div className="flex flex-wrap gap-2 mb-4">
               {orgUnits.map((u) => (
                 <div key={u.id} className="px-3 py-1.5 rounded-lg border border-surface-border bg-surface-muted text-xs">
@@ -647,21 +645,21 @@ export const BazarSellersProductsPage: React.FC = () => {
               ))}
             </div>
             <form onSubmit={handleAddUnit} className="space-y-2.5 pt-3 border-t border-surface-border">
-              <div className="text-xs font-semibold text-navy-900">Add Measurement Unit</div>
+              <div className="text-xs font-semibold text-navy-900">{i18n.t('ui.addMeasurementUnit')}</div>
               <div className="grid grid-cols-3 gap-2">
-                <input className={inputCls} placeholder="Code (e.g. TIN)" value={unitCode} onChange={(e) => setUnitCode(e.target.value)} required />
-                <input className={inputCls} placeholder="Name (EN)" value={unitNameEn} onChange={(e) => setUnitNameEn(e.target.value)} required />
+                <input className={inputCls} placeholder={i18n.t('ui.codeEGTin')} value={unitCode} onChange={(e) => setUnitCode(e.target.value)} required />
+                <input className={inputCls} placeholder={i18n.t('ui.nameEn')} value={unitNameEn} onChange={(e) => setUnitNameEn(e.target.value)} required />
                 <input className={inputCls} placeholder="नाव (MR)" value={unitNameMr} onChange={(e) => setUnitNameMr(e.target.value)} />
               </div>
-              <Button size="sm" type="submit"><Plus className="w-4 h-4" /> Add Unit</Button>
+              <Button size="sm" type="submit"><Plus className="w-4 h-4" /> {i18n.t('ui.addUnit')}</Button>
             </form>
           </Card>
         </div>
       )}
 
-      <Modal open={sellerModalOpen} onClose={() => setSellerModalOpen(false)} title="Register Existing ERP Member as Seller" size="md">
+      <Modal open={sellerModalOpen} onClose={() => setSellerModalOpen(false)} title={i18n.t('ui.registerExistingErpMemberAsSeller')} size="md">
         <form onSubmit={handleRegisterSeller} className="space-y-3">
-          <FormField label="Select Active ERP Member" required hint="No duplicate member record is created; master data stays in ERP">
+          <FormField label={i18n.t('ui.selectActiveErpMember')} required hint={i18n.t('ui.noDuplicateMemberRecord')}>
             <select className={inputCls} value={selMemberId} onChange={(e) => setSelMemberId(e.target.value)} required>
               <option value="">-- Choose Registered Member --</option>
               {eligibleMembers.map((m) => (
@@ -670,28 +668,28 @@ export const BazarSellersProductsPage: React.FC = () => {
             </select>
           </FormField>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <FormField label="Enterprise / Shop Name (English)" required>
+            <FormField label={i18n.t('ui.enterpriseShopNameEnglish')} required>
               <input className={inputCls} value={selShopEn} onChange={(e) => setSelShopEn(e.target.value)} required />
             </FormField>
-            <FormField label="Enterprise Name (Marathi)">
+            <FormField label={i18n.t('ui.enterpriseNameMarathi')}>
               <input className={inputCls} value={selShopMr} onChange={(e) => setSelShopMr(e.target.value)} />
             </FormField>
           </div>
           <label className="flex items-center gap-2 text-xs">
             <input type="checkbox" checked={selSubmitNow} onChange={(e) => setSelSubmitNow(e.target.checked)} />
-            <span>Submit immediately for Bazar Admin Approval</span>
+            <span>{i18n.t('ui.submitImmediatelyForBazarAdminApproval')}</span>
           </label>
           <div className="flex justify-end gap-2 pt-2">
-            <Button type="button" variant="outline" size="sm" onClick={() => setSellerModalOpen(false)}>Cancel</Button>
-            <Button type="submit" size="sm">Register Seller</Button>
+            <Button type="button" variant="outline" size="sm" onClick={() => setSellerModalOpen(false)}>{i18n.t('app.cancel')}</Button>
+            <Button type="submit" size="sm">{i18n.t('ui.registerSeller')}</Button>
           </div>
         </form>
       </Modal>
 
-      <Modal open={prodModalOpen} onClose={() => setProdModalOpen(false)} title={editingProd ? 'Edit Product' : 'Add New Bazar Product'} size="lg">
+      <Modal open={prodModalOpen} onClose={() => setProdModalOpen(false)} title={editingProd ? i18n.t('ui.editProduct') : i18n.t('ui.addNewBazarProduct')} size="lg">
         <form onSubmit={handleSaveProduct} className="space-y-3">
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-            <FormField label="Approved Seller Owner" required>
+            <FormField label={i18n.t('ui.approvedSellerOwner')} required>
               <select className={inputCls} value={prodForm.sellerId} onChange={(e) => setProdForm({ ...prodForm, sellerId: e.target.value })} required disabled={Boolean(editingProd)}>
                 <option value="">-- Select Approved Seller --</option>
                 {approvedSellers.map((s) => (
@@ -699,17 +697,17 @@ export const BazarSellersProductsPage: React.FC = () => {
                 ))}
               </select>
             </FormField>
-            <FormField label="Item Code" required><input className={inputCls} value={prodForm.itemCode} onChange={(e) => setProdForm({ ...prodForm, itemCode: e.target.value })} required /></FormField>
+            <FormField label={i18n.t('ui.itemCode')} required><input className={inputCls} value={prodForm.itemCode} onChange={(e) => setProdForm({ ...prodForm, itemCode: e.target.value })} required /></FormField>
             <FormField label="SKU" required><input className={inputCls} value={prodForm.sku} onChange={(e) => setProdForm({ ...prodForm, sku: e.target.value })} required /></FormField>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <FormField label="Item Name (English)" required><input className={inputCls} value={prodForm.nameEn} onChange={(e) => setProdForm({ ...prodForm, nameEn: e.target.value })} required /></FormField>
-            <FormField label="Item Name (Marathi)"><input className={inputCls} value={prodForm.nameMr} onChange={(e) => setProdForm({ ...prodForm, nameMr: e.target.value })} /></FormField>
+            <FormField label={i18n.t('ui.itemNameEnglish')} required><input className={inputCls} value={prodForm.nameEn} onChange={(e) => setProdForm({ ...prodForm, nameEn: e.target.value })} required /></FormField>
+            <FormField label={i18n.t('ui.itemNameMarathi')}><input className={inputCls} value={prodForm.nameMr} onChange={(e) => setProdForm({ ...prodForm, nameMr: e.target.value })} /></FormField>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
-            <FormField label="Category & Group" required>
+            <FormField label={i18n.t('ui.categoryGroup')} required>
               <select
                 className={inputCls}
                 value={prodForm.categoryId}
@@ -722,44 +720,44 @@ export const BazarSellersProductsPage: React.FC = () => {
                 {orgCategories.map((c) => <option key={c.id} value={c.id}>{c.groupCode} — {c.nameEn}</option>)}
               </select>
             </FormField>
-            <FormField label="Subcategory"><input className={inputCls} value={prodForm.subcategoryName} onChange={(e) => setProdForm({ ...prodForm, subcategoryName: e.target.value })} /></FormField>
-            <FormField label="Unit" required>
+            <FormField label={i18n.t('ui.subcategory')}><input className={inputCls} value={prodForm.subcategoryName} onChange={(e) => setProdForm({ ...prodForm, subcategoryName: e.target.value })} /></FormField>
+            <FormField label={i18n.t('ui.unit')} required>
               <select className={inputCls} value={prodForm.unit} onChange={(e) => setProdForm({ ...prodForm, unit: e.target.value })}>
                 {orgUnits.map((u) => <option key={u.id} value={u.nameEn}>{u.nameEn}</option>)}
               </select>
             </FormField>
-            <FormField label="Pack Weight / Spec" required><input className={inputCls} value={prodForm.weight} onChange={(e) => setProdForm({ ...prodForm, weight: e.target.value })} required /></FormField>
+            <FormField label={i18n.t('ui.packWeightSpec')} required><input className={inputCls} value={prodForm.weight} onChange={(e) => setProdForm({ ...prodForm, weight: e.target.value })} required /></FormField>
           </div>
 
-          <FormField label="Product Description"><input className={inputCls} value={prodForm.description} onChange={(e) => setProdForm({ ...prodForm, description: e.target.value })} /></FormField>
+          <FormField label={i18n.t('ui.productDescription')}><input className={inputCls} value={prodForm.description} onChange={(e) => setProdForm({ ...prodForm, description: e.target.value })} /></FormField>
 
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 bg-surface-muted p-3 rounded-lg">
-            <FormField label="Purchase Rate (₹)" required><input type="number" step="0.01" className={inputCls} value={prodForm.purchaseRateRs} onChange={(e) => setProdForm({ ...prodForm, purchaseRateRs: e.target.value })} required /></FormField>
-            <FormField label="Direct Expense (₹)"><input type="number" step="0.01" className={inputCls} value={prodForm.directExpenseRs} onChange={(e) => setProdForm({ ...prodForm, directExpenseRs: e.target.value })} /></FormField>
-            <FormField label="Landed Cost (Auto)"><div className="h-9 flex items-center px-3 rounded-lg bg-white border border-surface-border text-xs font-bold text-navy-900">₹{previewLandedCostRs.toFixed(2)}</div></FormField>
-            <FormField label="GST % (0–28)"><input type="number" step="0.5" className={inputCls} value={prodForm.gstPercent} onChange={(e) => setProdForm({ ...prodForm, gstPercent: e.target.value })} /></FormField>
-            <FormField label="Wholesale Rate (₹)" required><input type="number" step="0.01" className={inputCls} value={prodForm.wholesaleRateRs} onChange={(e) => setProdForm({ ...prodForm, wholesaleRateRs: e.target.value })} required /></FormField>
-            <FormField label="Retail Rate (₹)" required><input type="number" step="0.01" className={inputCls} value={prodForm.retailRateRs} onChange={(e) => setProdForm({ ...prodForm, retailRateRs: e.target.value })} required /></FormField>
-            <FormField label="MRP (₹)" required><input type="number" step="0.01" className={inputCls} value={prodForm.mrpRs} onChange={(e) => setProdForm({ ...prodForm, mrpRs: e.target.value })} required /></FormField>
-            <FormField label="Discount / Scheme (₹)"><input type="number" step="0.01" className={inputCls} value={prodForm.discountRs} onChange={(e) => setProdForm({ ...prodForm, discountRs: e.target.value })} /></FormField>
+            <FormField label={i18n.t('ui.purchaseRatead4a')} required><input type="number" step="0.01" className={inputCls} value={prodForm.purchaseRateRs} onChange={(e) => setProdForm({ ...prodForm, purchaseRateRs: e.target.value })} required /></FormField>
+            <FormField label={i18n.t('ui.directExpense')}><input type="number" step="0.01" className={inputCls} value={prodForm.directExpenseRs} onChange={(e) => setProdForm({ ...prodForm, directExpenseRs: e.target.value })} /></FormField>
+            <FormField label={i18n.t('ui.landedCostAuto')}><div className="h-9 flex items-center px-3 rounded-lg bg-white border border-surface-border text-xs font-bold text-navy-900">₹{previewLandedCostRs.toFixed(2)}</div></FormField>
+            <FormField label={i18n.t('ui.gst028')}><input type="number" step="0.5" className={inputCls} value={prodForm.gstPercent} onChange={(e) => setProdForm({ ...prodForm, gstPercent: e.target.value })} /></FormField>
+            <FormField label={i18n.t('ui.wholesaleRate')} required><input type="number" step="0.01" className={inputCls} value={prodForm.wholesaleRateRs} onChange={(e) => setProdForm({ ...prodForm, wholesaleRateRs: e.target.value })} required /></FormField>
+            <FormField label={i18n.t('ui.retailRate')} required><input type="number" step="0.01" className={inputCls} value={prodForm.retailRateRs} onChange={(e) => setProdForm({ ...prodForm, retailRateRs: e.target.value })} required /></FormField>
+            <FormField label={i18n.t('ui.mrp29c9')} required><input type="number" step="0.01" className={inputCls} value={prodForm.mrpRs} onChange={(e) => setProdForm({ ...prodForm, mrpRs: e.target.value })} required /></FormField>
+            <FormField label={i18n.t('ui.discountScheme')}><input type="number" step="0.01" className={inputCls} value={prodForm.discountRs} onChange={(e) => setProdForm({ ...prodForm, discountRs: e.target.value })} /></FormField>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-            <FormField label="Opening Stock Qty"><input type="number" className={inputCls} value={prodForm.openingStockQty} onChange={(e) => setProdForm({ ...prodForm, openingStockQty: e.target.value })} disabled={Boolean(editingProd)} /></FormField>
-            <FormField label="Minimum Stock Alert"><input type="number" className={inputCls} value={prodForm.minimumStockQty} onChange={(e) => setProdForm({ ...prodForm, minimumStockQty: e.target.value })} /></FormField>
-            <FormField label="Barcode (Optional)"><input className={inputCls} value={prodForm.barcode} onChange={(e) => setProdForm({ ...prodForm, barcode: e.target.value })} /></FormField>
+            <FormField label={i18n.t('ui.openingStockQty')}><input type="number" className={inputCls} value={prodForm.openingStockQty} onChange={(e) => setProdForm({ ...prodForm, openingStockQty: e.target.value })} disabled={Boolean(editingProd)} /></FormField>
+            <FormField label={i18n.t('ui.minimumStockAlert')}><input type="number" className={inputCls} value={prodForm.minimumStockQty} onChange={(e) => setProdForm({ ...prodForm, minimumStockQty: e.target.value })} /></FormField>
+            <FormField label={i18n.t('ui.barcodeOptional')}><input className={inputCls} value={prodForm.barcode} onChange={(e) => setProdForm({ ...prodForm, barcode: e.target.value })} /></FormField>
           </div>
 
           <div className="flex flex-wrap items-center gap-4 text-xs pt-1">
-            <label className="flex items-center gap-2"><input type="checkbox" checked={prodForm.active} onChange={(e) => setProdForm({ ...prodForm, active: e.target.checked })} /><span>Active Status</span></label>
+            <label className="flex items-center gap-2"><input type="checkbox" checked={prodForm.active} onChange={(e) => setProdForm({ ...prodForm, active: e.target.checked })} /><span>{i18n.t('ui.activeStatus')}</span></label>
             {!editingProd && (
-              <label className="flex items-center gap-2"><input type="checkbox" checked={prodForm.submitForApproval} onChange={(e) => setProdForm({ ...prodForm, submitForApproval: e.target.checked })} /><span>Submit Immediately for Approval</span></label>
+              <label className="flex items-center gap-2"><input type="checkbox" checked={prodForm.submitForApproval} onChange={(e) => setProdForm({ ...prodForm, submitForApproval: e.target.checked })} /><span>{i18n.t('ui.submitImmediatelyForApprovaldf48')}</span></label>
             )}
           </div>
 
           <div className="flex justify-end gap-2 pt-2">
-            <Button type="button" variant="outline" size="sm" onClick={() => setProdModalOpen(false)}>Cancel</Button>
-            <Button type="submit" size="sm">Save Product</Button>
+            <Button type="button" variant="outline" size="sm" onClick={() => setProdModalOpen(false)}>{i18n.t('app.cancel')}</Button>
+            <Button type="submit" size="sm">{i18n.t('ui.saveProduct')}</Button>
           </div>
         </form>
       </Modal>

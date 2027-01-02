@@ -12,6 +12,14 @@ import {
   type PortalAccessContext,
 } from './domain/rbac';
 import type { PermissionResource } from './domain/types';
+import {
+  evaluateModuleAccess,
+  getPlanForOrg,
+  isOrgSuspended,
+  orgAccessDecision,
+  type EntitlementContext,
+  type ModuleKey,
+} from './domain/entitlements';
 import { AdminLayout } from './components/layout/AdminLayout';
 import { BazarLayout } from './components/layout/BazarLayout';
 import { MemberLayout } from './components/layout/MemberLayout';
@@ -157,6 +165,73 @@ const RequireBazarPermission: React.FC<{
   return <>{children}</>;
 };
 
+function useEntitlementContext(): EntitlementContext {
+  const { db, currentOrg, isPlatformAdmin, demoMode } = useApp();
+  return {
+    org: currentOrg,
+    plan: getPlanForOrg(currentOrg, db.subscriptionPlans),
+    platformSettings: db.platformSettings,
+    isPlatformAdmin,
+    demoMode,
+  };
+}
+
+/**
+ * Suspended/rejected tenant: its own users are blocked with a clear
+ * message. Platform admins (support) and Demo Mode exploration may
+ * still enter, with a banner so the state is never invisible.
+ * Platform-mode routes (no active org) are unaffected.
+ */
+const RequireOrgUsable: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const ctx = useEntitlementContext();
+  const { currentOrg, isPlatformAdmin, demoMode, logout } = useApp();
+  const decision = orgAccessDecision(ctx);
+  if (!decision.allowed) {
+    return (
+      <div className="bg-white border border-rose-200 rounded-xl p-8 text-center max-w-lg mx-auto mt-10">
+        <h2 className="text-base font-semibold text-navy-900">Organization Suspended</h2>
+        <p className="text-sm text-slate-600 mt-2">{decision.reason}</p>
+        <button
+          type="button"
+          onClick={logout}
+          className="mt-5 px-4 py-2 rounded-lg bg-navy-900 text-white text-sm font-semibold"
+        >
+          Sign Out
+        </button>
+      </div>
+    );
+  }
+  if (currentOrg && isOrgSuspended(currentOrg) && (isPlatformAdmin || demoMode)) {
+    return (
+      <>
+        <div className="bg-rose-700 text-white text-xs font-semibold text-center px-4 py-2">
+          Organization "{currentOrg.nameEn}" is {currentOrg.status}.{' '}
+          {isPlatformAdmin
+            ? 'You are viewing it as Platform Admin (support view); its own users are blocked.'
+            : 'Demo Mode exploration only; its own users are blocked until reactivated.'}
+        </div>
+        {children}
+      </>
+    );
+  }
+  return <>{children}</>;
+};
+
+/** Plan feature / module toggle gate for a single route. */
+const RequireModule: React.FC<{ module: ModuleKey; children: React.ReactNode }> = ({
+  module,
+  children,
+}) => {
+  const ctx = useEntitlementContext();
+  // Platform mode (no tenant selected) is not subject to tenant plans.
+  if (!ctx.org) return <>{children}</>;
+  const decision = evaluateModuleAccess(ctx, module);
+  if (!decision.allowed) {
+    return <AccessRestricted reason={decision.reason} />;
+  }
+  return <>{children}</>;
+};
+
 const AppRoutes: React.FC = () => (
   <Routes>
     <Route path="/" element={<LandingPage />} />
@@ -168,9 +243,13 @@ const AppRoutes: React.FC = () => (
       path="/bazar"
       element={
         <RequireAuth>
-          <RequireBazarPortal>
-            <BazarLayout />
-          </RequireBazarPortal>
+          <RequireOrgUsable>
+            <RequireModule module="bazar">
+              <RequireBazarPortal>
+                <BazarLayout />
+              </RequireBazarPortal>
+            </RequireModule>
+          </RequireOrgUsable>
         </RequireAuth>
       }
     >
@@ -245,9 +324,11 @@ const AppRoutes: React.FC = () => (
       path="/app"
       element={
         <RequireAuth>
-          <RequireAdminPortal>
-            <AdminLayout />
-          </RequireAdminPortal>
+          <RequireOrgUsable>
+            <RequireAdminPortal>
+              <AdminLayout />
+            </RequireAdminPortal>
+          </RequireOrgUsable>
         </RequireAuth>
       }
     >
@@ -300,15 +381,36 @@ const AppRoutes: React.FC = () => (
       <Route path="transactions/cash-bank" element={<TransactionsPage defaultTab="cash_bank" />} />
       <Route path="transactions/accounts" element={<TransactionsPage defaultTab="accounts" />} />
       <Route path="banking" element={<BankingPage />} />
-      <Route path="fixed-deposits" element={<FixedDepositsPage />} />
+      <Route
+        path="fixed-deposits"
+        element={
+          <RequireModule module="fixedDeposits">
+            <FixedDepositsPage />
+          </RequireModule>
+        }
+      />
       <Route path="expenses" element={<ExpensesReceiptsPage />} />
-      <Route path="dividends" element={<DividendsPage />} />
+      <Route
+        path="dividends"
+        element={
+          <RequireModule module="dividends">
+            <DividendsPage />
+          </RequireModule>
+        }
+      />
       <Route path="reports" element={<ReportsPage />} />
       <Route path="reports/formats" element={<ReportsPage defaultTab="formats" />} />
       <Route path="reports/directory" element={<ReportsPage defaultTab="directory" />} />
       <Route path="approvals" element={<ApprovalsPage />} />
       <Route path="users-roles" element={<UsersRolesPage />} />
-      <Route path="customization" element={<CustomizationPage />} />
+      <Route
+        path="customization"
+        element={
+          <RequireModule module="customFields">
+            <CustomizationPage />
+          </RequireModule>
+        }
+      />
       <Route path="audit-logs" element={<AuditLogsPage />} />
       <Route path="settings" element={<SettingsPage />} />
     </Route>
@@ -318,9 +420,13 @@ const AppRoutes: React.FC = () => (
       path="/member"
       element={
         <RequireAuth>
-          <RequireMemberPortal>
-            <MemberLayout />
-          </RequireMemberPortal>
+          <RequireOrgUsable>
+            <RequireModule module="memberPortal">
+              <RequireMemberPortal>
+                <MemberLayout />
+              </RequireMemberPortal>
+            </RequireModule>
+          </RequireOrgUsable>
         </RequireAuth>
       }
     >

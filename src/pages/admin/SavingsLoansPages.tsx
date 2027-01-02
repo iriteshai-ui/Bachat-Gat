@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import i18n from '../../i18n';
 import { useTranslation } from 'react-i18next';
 import type { ColumnDef } from '@tanstack/react-table';
 import {
@@ -49,6 +50,7 @@ import {
   validateTenureMonths,
 } from '../../domain/money';
 import { canAccessScopeRecord } from '../../domain/rbac';
+import { evaluateExportAccess } from '../../domain/entitlements';
 import { exportToCsv as rawExportToCsv, exportToExcel as rawExportToExcel } from '../../services/exportUtils';
 import type { LoanRecord, Member, SavingsEntry } from '../../domain/types';
 
@@ -70,17 +72,17 @@ function getMemberSavingsBalancePaise(member: Member, savingsEntries: SavingsEnt
 // 1. Savings Management & Monthly Saving Chart
 // ============================================================
 export const SavingsPage: React.FC<{ defaultTab?: string }> = ({ defaultTab = 'chart' }) => {
-  const { db, currentOrg, currentMembership, can, mutateDb, notify, language, currentUser } = useApp();
+  const { db, currentOrg, currentMembership, can, makerCheckerEffective, entitlementCtx, mutateDb, notify, language, currentUser } = useApp();
   const { t } = useTranslation();
   const viewPerm = can('savings', 'view');
   const createPerm = can('savings', 'create');
   const approvePerm = can('savings', 'approve');
   const exportToCsv: typeof rawExportToCsv = (...args) => {
-    if (!can('savings', 'export').allowed) { notify('error', 'Your role does not have export permission for savings.'); return; }
+    const decision = evaluateExportAccess(entitlementCtx, can('savings', 'export').allowed); if (!decision.allowed) { notify('error', decision.reason || i18n.t('ui.exportIsNotAvailable')); return; }
     rawExportToCsv(...args);
   };
   const exportToExcel: typeof rawExportToExcel = (...args) => {
-    if (!can('savings', 'export').allowed) { notify('error', 'Your role does not have export permission for savings.'); return; }
+    const decision = evaluateExportAccess(entitlementCtx, can('savings', 'export').allowed); if (!decision.allowed) { notify('error', decision.reason || i18n.t('ui.exportIsNotAvailable')); return; }
     rawExportToExcel(...args);
   };
 
@@ -226,26 +228,26 @@ export const SavingsPage: React.FC<{ defaultTab?: string }> = ({ defaultTab = 'c
     e.preventDefault();
     const mbr = members.find((m) => m.id === (form.memberId || members[0]?.id));
     if (!mbr) {
-      notify('error', 'Select a member for the savings entry.');
+      notify('error', i18n.t('ui.selectAMemberForTheSavingsEntry'));
       return;
     }
-    const amountError = validatePositiveAmount(form.amount, 'Savings amount');
+    const amountError = validatePositiveAmount(form.amount, i18n.t('ui.labelSavingsAmount'));
     if (amountError) {
       notify('error', amountError);
       return;
     }
     if (!form.entryDate || !fyMonthFromDate(form.entryDate)) {
-      notify('error', 'Enter a valid transaction date.');
+      notify('error', i18n.t('ui.enterAValidTransactionDate'));
       return;
     }
     const monthNum = Number(form.month);
     if (!Number.isInteger(monthNum) || monthNum < 1 || monthNum > 12) {
-      notify('error', 'Select a valid FY month.');
+      notify('error', i18n.t('ui.selectAValidFyMonth'));
       return;
     }
     const shg = shgs.find((s) => s.id === mbr.shgId);
     if (!shg || shg.status !== 'active') {
-      notify('error', 'Member must belong to an active SHG.');
+      notify('error', i18n.t('ui.memberMustBelongToAnActiveShg'));
       return;
     }
 
@@ -253,7 +255,7 @@ export const SavingsPage: React.FC<{ defaultTab?: string }> = ({ defaultTab = 'c
 
     const closedPeriod = isDateInClosedPeriod(form.entryDate, db.financialPeriods || []);
     if (closedPeriod) {
-      notify('error', `Cannot post savings into closed financial period ${closedPeriod.code}.`);
+      notify('error', i18n.t('ui.cannotPostSavingsClosed', { code: closedPeriod.code }));
       return;
     }
 
@@ -261,7 +263,7 @@ export const SavingsPage: React.FC<{ defaultTab?: string }> = ({ defaultTab = 'c
     if (isWithdrawal && !currentOrg.allowNegativeSavings) {
       const currentBal = getMemberSavingsBalancePaise(mbr, entries);
       if (amtPaise > currentBal) {
-        notify('error', `Withdrawal exceeds member savings balance (${formatCurrency(currentBal, language)}).`);
+        notify('error', i18n.t('ui.withdrawalExceedsBalance', { amount: formatCurrency(currentBal, language) }));
         return;
       }
     }
@@ -271,7 +273,9 @@ export const SavingsPage: React.FC<{ defaultTab?: string }> = ({ defaultTab = 'c
     const vch = `SAV-${today.slice(2, 4)}${today.slice(5, 7)}-${String(db.transactions.length + 1).padStart(3, '0')}`;
     const cashOrBank = form.paymentMode === 'cash' ? `ah_${currentOrg.id}_1001` : `ah_${currentOrg.id}_1002`;
     const savHead = `ah_${currentOrg.id}_2001`;
-    const needsApproval = Boolean(currentOrg.makerCheckerEnabled && !approvePerm.allowed);
+    // Effective maker-checker (platform + plan + org toggle), not the raw org toggle:
+    // a plan without the feature must not pend postings nobody can check.
+    const needsApproval = Boolean(makerCheckerEffective && !approvePerm.allowed);
 
     const newEntry: SavingsEntry = {
       id: uid('sav'),
@@ -350,14 +354,14 @@ export const SavingsPage: React.FC<{ defaultTab?: string }> = ({ defaultTab = 'c
       }),
       { action: 'SAVINGS_RECORDED', resource: 'savings', entityId: newEntry.id, details: `Recorded ${form.entryType} of ₹${form.amount} for ${mbr.fullNameEn} (voucher ${vch})` }
     );
-    notify('success', needsApproval ? 'Savings entry submitted for maker-checker approval.' : 'Savings entry and double-entry voucher posted.');
+    notify('success', needsApproval ? i18n.t('ui.savingsEntrySubmittedForMakerCheckerApproval') : i18n.t('ui.savingsEntryAndDoubleEntryVoucherPosted'));
     setModalOpen(false);
   };
 
   const columns: ColumnDef<SavingsEntry, unknown>[] = [
     { accessorKey: 'entryDate', header: t('app.date'), cell: ({ row }) => formatDate(row.original.entryDate, language) },
     {
-      header: 'Member',
+      header: i18n.t('ui.member'),
       cell: ({ row }) => {
         const m = members.find((x) => x.id === row.original.memberId);
         return m ? `${m.memberCode} — ${language === 'mr' ? m.fullNameMr : m.fullNameEn}` : row.original.memberId;
@@ -365,13 +369,13 @@ export const SavingsPage: React.FC<{ defaultTab?: string }> = ({ defaultTab = 'c
     },
     { accessorKey: 'financialYear', header: 'FY' },
     {
-      header: 'Month',
+      header: i18n.t('ui.month'),
       cell: ({ row }) => {
         const fm = FY_MONTHS.find((x) => x.month === row.original.month);
         return fm ? (language === 'mr' ? fm.labelMr : fm.labelEn) : row.original.month;
       },
     },
-    { header: 'Type', cell: ({ row }) => <Badge tone={row.original.entryType === 'withdrawal' ? 'red' : 'blue'}>{row.original.entryType.replace(/_/g, ' ')}</Badge> },
+    { header: i18n.t('ui.type'), cell: ({ row }) => <Badge tone={row.original.entryType === 'withdrawal' ? 'red' : 'blue'}>{i18n.t(`enums.${row.original.entryType}`, row.original.entryType.replace(/_/g, ' '))}</Badge> },
     { header: t('finance.paymentMode'), accessorKey: 'paymentMode' },
     {
       header: t('app.amount'),
@@ -386,12 +390,12 @@ export const SavingsPage: React.FC<{ defaultTab?: string }> = ({ defaultTab = 'c
   ];
 
   const exportChartHeaders = [
-    'Sr No',
-    'Member Name',
+    i18n.t('ui.srNo'),
+    i18n.t('ui.memberName9349'),
     ...FY_MONTHS.map((m) => (language === 'mr' ? m.labelMr : m.labelEn)),
     `FY ${selectedFy} Saving`,
     `FY ${prevFy} Saving`,
-    'Total Saving Amount',
+    i18n.t('ui.totalSavingAmount'),
   ];
   const exportChartData = matrixRows.map((r) => [
     r.srNo,
@@ -403,7 +407,7 @@ export const SavingsPage: React.FC<{ defaultTab?: string }> = ({ defaultTab = 'c
   ]);
   const exportChartFooter = [
     '',
-    'GRAND TOTAL',
+    i18n.t('ui.grandTotal'),
     ...FY_MONTHS.map((m) => grandMonthTotals[m.month] / 100),
     grandCurrentFy / 100,
     grandPrevFy / 100,
@@ -422,8 +426,7 @@ export const SavingsPage: React.FC<{ defaultTab?: string }> = ({ defaultTab = 'c
     <div className="space-y-4">
       <PageHeader
         title={language === 'mr' ? 'मासिक बचत व तक्ता (Monthly Savings)' : t('nav.savings')}
-        subtitle="Traditional April–March Monthly Saving Chart, automated ledger posting (Account 2001), and member saving ledger."
-        actions={
+        subtitle={i18n.t('ui.traditionalAprilMarchMonthlySavingChartAutom27ada2')} actions={
           <>
             <Button variant="outline" size="sm" onClick={() => exportToCsv(`saving_chart_${selectedFy}.csv`, exportChartHeaders, [...exportChartData, exportChartFooter])}>
               <Download className="w-3.5 h-3.5" /> CSV
@@ -444,9 +447,9 @@ export const SavingsPage: React.FC<{ defaultTab?: string }> = ({ defaultTab = 'c
       />
 
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-        <StatCard label="Opening Savings Balance" value={formatCurrency(totalOpeningPaise, language)} />
-        <StatCard label="Posted Savings (All FYs)" value={formatCurrency(totalCollectedPaise, language)} tone="emerald" />
-        <StatCard label="Cumulative Member Savings" value={formatCurrency(totalOpeningPaise + totalCollectedPaise, language)} tone="navy" />
+        <StatCard label={i18n.t('ui.openingSavingsBalance')} value={formatCurrency(totalOpeningPaise, language)} />
+        <StatCard label={i18n.t('ui.postedSavingsAllFys')} value={formatCurrency(totalCollectedPaise, language)} tone="emerald" />
+        <StatCard label={i18n.t('ui.cumulativeMemberSavings')} value={formatCurrency(totalOpeningPaise + totalCollectedPaise, language)} tone="navy" />
       </div>
 
       <Tabs
@@ -462,14 +465,14 @@ export const SavingsPage: React.FC<{ defaultTab?: string }> = ({ defaultTab = 'c
       {activeTab === 'chart' && (
         <Card
           title={`${displayShg ? (language === 'mr' ? displayShg.nameMr : displayShg.nameEn) : currentOrg.nameEn} — ${language === 'mr' ? 'मासिक बचत तक्ता' : 'Monthly Saving Chart'}`}
-          subtitle={`Target: ${formatCurrency(targetPerMonthPaise, language)}/month • Click any cell to record savings via transaction workflow`}
+          subtitle={i18n.t('ui.targetPerMonth', { amount: formatCurrency(targetPerMonthPaise, language) })}
           action={
             <div className="flex flex-wrap items-center gap-2">
               <select className="text-xs rounded-lg border border-surface-border px-2 py-1.5 bg-white" value={reportMode} onChange={(e) => setReportMode(e.target.value as typeof reportMode)}>
-                <option value="fy_chart">Financial Year Saving Report</option>
-                <option value="monthly">Monthly Saving Report</option>
-                <option value="consolidated">Consolidated Saving Report</option>
-                <option value="periodical">Periodical Saving Report</option>
+                <option value="fy_chart">{i18n.t('ui.financialYearSavingReport')}</option>
+                <option value="monthly">{i18n.t('ui.monthlySavingReport')}</option>
+                <option value="consolidated">{i18n.t('ui.consolidatedSavingReport')}</option>
+                <option value="periodical">{i18n.t('ui.periodicalSavingReport')}</option>
               </select>
               <select className="text-xs rounded-lg border border-surface-border px-2 py-1.5 bg-white" value={selectedFy} onChange={(e) => setSelectedFy(e.target.value)}>
                 <option value="2026-27">FY 2026-27</option>
@@ -495,7 +498,7 @@ export const SavingsPage: React.FC<{ defaultTab?: string }> = ({ defaultTab = 'c
               <table className="w-full text-[11px] text-left border-collapse">
                 <thead className="bg-navy-900 text-white">
                   <tr>
-                    <th className="px-2 py-2 border-r border-navy-700 text-center w-9">Sr.</th>
+                    <th className="px-2 py-2 border-r border-navy-700 text-center w-9">{i18n.t('ui.sr')}</th>
                     <th className="px-2.5 py-2 border-r border-navy-700 min-w-[155px] sticky left-0 bg-navy-900 z-10">
                       {language === 'mr' ? 'सदस्याचे नाव' : 'Member Name'}
                     </th>
@@ -506,7 +509,7 @@ export const SavingsPage: React.FC<{ defaultTab?: string }> = ({ defaultTab = 'c
                     ))}
                     <th className="px-2 py-2 border-r border-navy-700 text-right bg-navy-800">FY {selectedFy}</th>
                     <th className="px-2 py-2 border-r border-navy-700 text-right bg-navy-800">FY {prevFy}</th>
-                    <th className="px-2 py-2 text-right bg-emerald-900">Total Saving</th>
+                    <th className="px-2 py-2 text-right bg-emerald-900">{i18n.t('ui.totalSaving')}</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-surface-border">
@@ -534,8 +537,7 @@ export const SavingsPage: React.FC<{ defaultTab?: string }> = ({ defaultTab = 'c
                             type="button"
                             onClick={() => setHistoryMember(fullRow.member)}
                             className="text-left hover:underline font-semibold text-navy-900 block truncate max-w-[155px]"
-                            title="View member contribution history"
-                          >
+                            title={i18n.t('ui.viewMemberContributionHistory')}>
                             {language === 'mr' ? fullRow.member.fullNameMr : fullRow.member.fullNameEn}
                           </button>
                           <span className="text-[10px] font-mono text-slate-400">{fullRow.member.memberCode}</span>
@@ -556,7 +558,7 @@ export const SavingsPage: React.FC<{ defaultTab?: string }> = ({ defaultTab = 'c
                                   type="button"
                                   onClick={() => openQuickRecord(fullRow.member, fm.month)}
                                   className="w-full text-right hover:underline"
-                                  title={isPending ? 'Pending Approval' : isMissing ? 'Missing contribution — click to record' : 'Click to add savings'}
+                                  title={isPending ? i18n.t('status.pending_approval') : isMissing ? i18n.t('ui.missingContributionClickToRecord') : i18n.t('ui.clickToAddSavings')}
                                 >
                                   {cell.posted > 0
                                     ? (cell.posted / 100).toLocaleString('en-IN')
@@ -585,7 +587,7 @@ export const SavingsPage: React.FC<{ defaultTab?: string }> = ({ defaultTab = 'c
                     );
                   })}
                   <tr className="bg-navy-100 font-bold text-navy-950 border-t-2 border-navy-800">
-                    <td colSpan={2} className="px-2.5 py-2 border-r border-navy-200 sticky left-0 bg-navy-100">GRAND TOTAL</td>
+                    <td colSpan={2} className="px-2.5 py-2 border-r border-navy-200 sticky left-0 bg-navy-100">{i18n.t('ui.grandTotal')}</td>
                     {FY_MONTHS.map((fm) => (
                       <td key={fm.month} className="px-1.5 py-2 border-r border-navy-200 text-right tabular-nums">
                         {(grandMonthTotals[fm.month] / 100).toLocaleString('en-IN')}
@@ -603,7 +605,7 @@ export const SavingsPage: React.FC<{ defaultTab?: string }> = ({ defaultTab = 'c
           {reportMode === 'monthly' && (
             <div className="space-y-3">
               <div className="flex items-center gap-3">
-                <span className="text-xs font-medium text-navy-800">Select Month:</span>
+                <span className="text-xs font-medium text-navy-800">{i18n.t('ui.selectMonth')}</span>
                 <select className="text-xs rounded-lg border border-surface-border px-2.5 py-1.5 bg-white" value={selectedMonth} onChange={(e) => setSelectedMonth(Number(e.target.value))}>
                   {FY_MONTHS.map((fm) => <option key={fm.month} value={fm.month}>{language === 'mr' ? fm.labelMr : fm.labelEn}</option>)}
                 </select>
@@ -611,7 +613,7 @@ export const SavingsPage: React.FC<{ defaultTab?: string }> = ({ defaultTab = 'c
               <div className="overflow-x-auto">
                 <table className="w-full text-xs text-left">
                   <thead className="bg-navy-50 text-navy-800 border-b border-surface-border">
-                    <tr><th className="px-3 py-2">Sr.</th><th className="px-3 py-2">Member</th><th className="px-3 py-2 text-right">Target</th><th className="px-3 py-2 text-right">Paid</th><th className="px-3 py-2 text-right">Pending / Shortfall</th><th className="px-3 py-2">Status</th></tr>
+                    <tr><th className="px-3 py-2">{i18n.t('ui.sr')}</th><th className="px-3 py-2">{i18n.t('ui.member')}</th><th className="px-3 py-2 text-right">{i18n.t('ui.target')}</th><th className="px-3 py-2 text-right">{i18n.t('ui.paid')}</th><th className="px-3 py-2 text-right">{i18n.t('ui.pendingShortfall')}</th><th className="px-3 py-2">{i18n.t('app.status')}</th></tr>
                   </thead>
                   <tbody className="divide-y divide-surface-border">
                     {matrixRows.map((r) => {
@@ -625,7 +627,7 @@ export const SavingsPage: React.FC<{ defaultTab?: string }> = ({ defaultTab = 'c
                           <td className="px-3 py-2 text-right tabular-nums text-emerald-700 font-semibold">{formatCurrency(c.posted, language)}</td>
                           <td className="px-3 py-2 text-right tabular-nums text-rose-700">{formatCurrency(shortfall, language)}</td>
                           <td className="px-3 py-2">
-                            {c.pending > 0 ? <Badge tone="amber">Pending Approval</Badge> : shortfall === 0 ? <Badge tone="green">Paid</Badge> : <Badge tone="red">Pending</Badge>}
+                            {c.pending > 0 ? <Badge tone="amber">{i18n.t('status.pending_approval')}</Badge> : shortfall === 0 ? <Badge tone="green">{i18n.t('ui.paid')}</Badge> : <Badge tone="red">{i18n.t('app.pending')}</Badge>}
                           </td>
                         </tr>
                       );
@@ -640,7 +642,7 @@ export const SavingsPage: React.FC<{ defaultTab?: string }> = ({ defaultTab = 'c
             <div className="overflow-x-auto">
               <table className="w-full text-xs text-left">
                 <thead className="bg-navy-50 text-navy-800 border-b border-surface-border">
-                  <tr><th className="px-3 py-2">Sr.</th><th className="px-3 py-2">Member</th><th className="px-3 py-2 text-right">Opening Balance</th><th className="px-3 py-2 text-right">Prev FY ({prevFy})</th><th className="px-3 py-2 text-right">Current FY ({selectedFy})</th><th className="px-3 py-2 text-right">Lifetime Total</th></tr>
+                  <tr><th className="px-3 py-2">{i18n.t('ui.sr')}</th><th className="px-3 py-2">{i18n.t('ui.member')}</th><th className="px-3 py-2 text-right">{i18n.t('ui.openingBalance')}</th><th className="px-3 py-2 text-right">Prev FY ({prevFy})</th><th className="px-3 py-2 text-right">Current FY ({selectedFy})</th><th className="px-3 py-2 text-right">{i18n.t('ui.lifetimeTotal')}</th></tr>
                 </thead>
                 <tbody className="divide-y divide-surface-border">
                   {matrixRows.map((r) => (
@@ -661,13 +663,13 @@ export const SavingsPage: React.FC<{ defaultTab?: string }> = ({ defaultTab = 'c
           {reportMode === 'periodical' && (
             <div className="space-y-3">
               <div className="flex flex-wrap gap-3 items-end">
-                <FormField label="From Date"><input type="date" className={inputCls} value={fromDate} onChange={(e) => setFromDate(e.target.value)} /></FormField>
-                <FormField label="To Date"><input type="date" className={inputCls} value={toDate} onChange={(e) => setToDate(e.target.value)} /></FormField>
+                <FormField label={i18n.t('ui.fromDate')}><input type="date" className={inputCls} value={fromDate} onChange={(e) => setFromDate(e.target.value)} /></FormField>
+                <FormField label={i18n.t('ui.toDate')}><input type="date" className={inputCls} value={toDate} onChange={(e) => setToDate(e.target.value)} /></FormField>
               </div>
               <div className="overflow-x-auto">
                 <table className="w-full text-xs text-left">
                   <thead className="bg-navy-50 text-navy-800 border-b border-surface-border">
-                    <tr><th className="px-3 py-2">Member</th><th className="px-3 py-2 text-right">Deposits</th><th className="px-3 py-2 text-right">Withdrawals</th><th className="px-3 py-2 text-right">Net Period Saving</th></tr>
+                    <tr><th className="px-3 py-2">{i18n.t('ui.member')}</th><th className="px-3 py-2 text-right">{i18n.t('ui.deposits')}</th><th className="px-3 py-2 text-right">{i18n.t('ui.withdrawals')}</th><th className="px-3 py-2 text-right">{i18n.t('ui.netPeriodSaving')}</th></tr>
                   </thead>
                   <tbody className="divide-y divide-surface-border">
                     {chartMembers.map((m) => {
@@ -699,7 +701,7 @@ export const SavingsPage: React.FC<{ defaultTab?: string }> = ({ defaultTab = 'c
 
       {activeTab === 'ledger' && selectedLedgerMember && (
         <Card
-          title={`Member Saving Ledger — ${selectedLedgerMember.memberCode} (${language === 'mr' ? selectedLedgerMember.fullNameMr : selectedLedgerMember.fullNameEn})`}
+          title={i18n.t('ui.memberSavingLedgerTitle', { code: selectedLedgerMember.memberCode, name: language === 'mr' ? selectedLedgerMember.fullNameMr : selectedLedgerMember.fullNameEn })}
           action={
             <select className="text-xs rounded-lg border border-surface-border px-2.5 py-1.5 bg-white" value={selectedLedgerMember.id} onChange={(e) => setLedgerMemberId(e.target.value)}>
               {members.map((m) => (
@@ -711,11 +713,11 @@ export const SavingsPage: React.FC<{ defaultTab?: string }> = ({ defaultTab = 'c
           <div className="overflow-x-auto">
             <table className="w-full text-xs text-left">
               <thead className="bg-navy-50 text-navy-800 border-b border-surface-border">
-                <tr><th className="px-3 py-2">Date</th><th className="px-3 py-2">FY / Month</th><th className="px-3 py-2">Type</th><th className="px-3 py-2">Mode</th><th className="px-3 py-2 text-right">Amount</th><th className="px-3 py-2 text-right">Running Balance</th></tr>
+                <tr><th className="px-3 py-2">{i18n.t('app.date')}</th><th className="px-3 py-2">{i18n.t('ui.fyMonth')}</th><th className="px-3 py-2">{i18n.t('ui.type')}</th><th className="px-3 py-2">{i18n.t('ui.mode')}</th><th className="px-3 py-2 text-right">{i18n.t('app.amount')}</th><th className="px-3 py-2 text-right">{i18n.t('ui.runningBalance')}</th></tr>
               </thead>
               <tbody className="divide-y divide-surface-border">
                 <tr className="bg-slate-50 font-semibold">
-                  <td colSpan={5} className="px-3 py-2">Opening Savings Balance</td>
+                  <td colSpan={5} className="px-3 py-2">{i18n.t('ui.openingSavingsBalance')}</td>
                   <td className="px-3 py-2 text-right tabular-nums">{formatCurrency(selectedLedgerMember.openingSavingsPaise, language)}</td>
                 </tr>
                 {(() => {
@@ -727,7 +729,7 @@ export const SavingsPage: React.FC<{ defaultTab?: string }> = ({ defaultTab = 'c
                       <tr key={s.id}>
                         <td className="px-3 py-2">{formatDate(s.entryDate, language)}</td>
                         <td className="px-3 py-2">{s.financialYear} • {fm ? (language === 'mr' ? fm.labelMr : fm.labelEn) : s.month}</td>
-                        <td className="px-3 py-2"><Badge tone={s.entryType === 'withdrawal' ? 'red' : 'blue'}>{s.entryType.replace(/_/g, ' ')}</Badge></td>
+                        <td className="px-3 py-2"><Badge tone={s.entryType === 'withdrawal' ? 'red' : 'blue'}>{i18n.t(`enums.${s.entryType}`, s.entryType.replace(/_/g, ' '))}</Badge></td>
                         <td className="px-3 py-2 uppercase">{s.paymentMode}</td>
                         <td className={`px-3 py-2 text-right tabular-nums font-semibold ${s.entryType === 'withdrawal' ? 'text-rose-700' : 'text-emerald-700'}`}>
                           {s.entryType === 'withdrawal' ? '-' : '+'}{formatCurrency(s.amountPaise, language)}
@@ -746,33 +748,33 @@ export const SavingsPage: React.FC<{ defaultTab?: string }> = ({ defaultTab = 'c
       {/* Record Savings Modal */}
       <Modal open={modalOpen} onClose={() => setModalOpen(false)} title={t('finance.newSavings')}>
         <form onSubmit={handleSave} className="space-y-3" noValidate>
-          <FormField label="Member" required>
+          <FormField label={i18n.t('ui.member')} required>
             <select className={inputCls} value={form.memberId || members[0]?.id || ''} onChange={(e) => setForm({ ...form, memberId: e.target.value })}>
               {members.map((m) => <option key={m.id} value={m.id}>{m.memberCode} — {language === 'mr' ? m.fullNameMr : m.fullNameEn}</option>)}
             </select>
           </FormField>
           <div className="grid grid-cols-2 gap-3">
-            <FormField label="Financial Year">
+            <FormField label={i18n.t('ui.financialYear')}>
               <select className={inputCls} value={form.financialYear} onChange={(e) => setForm({ ...form, financialYear: e.target.value })}>
                 <option value="2026-27">2026-27</option>
                 <option value="2025-26">2025-26</option>
                 <option value="2027-28">2027-28</option>
               </select>
             </FormField>
-            <FormField label="FY Month">
+            <FormField label={i18n.t('ui.fyMonth121e')}>
               <select className={inputCls} value={form.month} onChange={(e) => setForm({ ...form, month: e.target.value })}>
                 {FY_MONTHS.map((m) => <option key={m.month} value={m.month}>{language === 'mr' ? m.labelMr : m.labelEn}</option>)}
               </select>
             </FormField>
-            <FormField label="Entry Type">
+            <FormField label={i18n.t('ui.entryType')}>
               <select className={inputCls} value={form.entryType} onChange={(e) => setForm({ ...form, entryType: e.target.value as SavingsEntry['entryType'] })}>
-                <option value="monthly_deposit">Monthly Deposit</option>
-                <option value="voluntary_deposit">Voluntary Deposit</option>
-                <option value="withdrawal">Withdrawal</option>
+                <option value="monthly_deposit">{i18n.t('ui.monthlyDeposit')}</option>
+                <option value="voluntary_deposit">{i18n.t('ui.voluntaryDeposit')}</option>
+                <option value="withdrawal">{i18n.t('ui.withdrawal')}</option>
               </select>
             </FormField>
-            <FormField label="Transaction Date" required><input type="date" className={inputCls} value={form.entryDate} onChange={(e) => { const fy = fyMonthFromDate(e.target.value); setForm({ ...form, entryDate: e.target.value, ...(fy ? { month: String(fy.month), financialYear: fy.financialYear } : {}) }); }} required /></FormField>
-            <FormField label="Amount (₹)" required><input type="number" step="0.01" className={inputCls} value={form.amount} onChange={(e) => setForm({ ...form, amount: e.target.value })} required /></FormField>
+            <FormField label={i18n.t('ui.transactionDate')} required><input type="date" className={inputCls} value={form.entryDate} onChange={(e) => { const fy = fyMonthFromDate(e.target.value); setForm({ ...form, entryDate: e.target.value, ...(fy ? { month: String(fy.month), financialYear: fy.financialYear } : {}) }); }} required /></FormField>
+            <FormField label={i18n.t('ui.amounteea8')} required><input type="number" step="0.01" className={inputCls} value={form.amount} onChange={(e) => setForm({ ...form, amount: e.target.value })} required /></FormField>
             <FormField label={t('finance.paymentMode')}>
               <select className={inputCls} value={form.paymentMode} onChange={(e) => setForm({ ...form, paymentMode: e.target.value as SavingsEntry['paymentMode'] })}>
                 <option value="cash">{t('finance.cash')}</option>
@@ -781,7 +783,7 @@ export const SavingsPage: React.FC<{ defaultTab?: string }> = ({ defaultTab = 'c
               </select>
             </FormField>
           </div>
-          <FormField label="Notes"><input className={inputCls} value={form.notes} onChange={(e) => setForm({ ...form, notes: e.target.value })} /></FormField>
+          <FormField label={i18n.t('ui.notes')}><input className={inputCls} value={form.notes} onChange={(e) => setForm({ ...form, notes: e.target.value })} /></FormField>
           <div className="flex justify-end gap-2 pt-3">
             <Button variant="outline" type="button" onClick={() => setModalOpen(false)}>{t('app.cancel')}</Button>
             <Button type="submit">{t('app.save')}</Button>
@@ -793,16 +795,16 @@ export const SavingsPage: React.FC<{ defaultTab?: string }> = ({ defaultTab = 'c
       <Modal open={Boolean(historyMember)} onClose={() => setHistoryMember(null)} title={historyMember ? `${historyMember.memberCode} — ${language === 'mr' ? historyMember.fullNameMr : historyMember.fullNameEn}` : ''} size="lg">
         {historyMember && (
           <div className="space-y-3 text-xs">
-            <p className="text-slate-600">Opening Balance: <strong>{formatCurrency(historyMember.openingSavingsPaise, language)}</strong> • Current Balance: <strong className="text-emerald-700">{formatCurrency(getMemberSavingsBalancePaise(historyMember, entries), language)}</strong></p>
+            <p className="text-slate-600">{i18n.t('ui.openingBalance6aee')} <strong>{formatCurrency(historyMember.openingSavingsPaise, language)}</strong> • Current Balance: <strong className="text-emerald-700">{formatCurrency(getMemberSavingsBalancePaise(historyMember, entries), language)}</strong></p>
             <div className="max-h-72 overflow-y-auto border border-surface-border rounded-lg">
               <table className="w-full text-left">
-                <thead className="bg-navy-50 text-navy-800"><tr><th className="px-3 py-2">Date</th><th className="px-3 py-2">FY / Month</th><th className="px-3 py-2">Type</th><th className="px-3 py-2 text-right">Amount</th><th className="px-3 py-2">Status</th></tr></thead>
+                <thead className="bg-navy-50 text-navy-800"><tr><th className="px-3 py-2">{i18n.t('app.date')}</th><th className="px-3 py-2">{i18n.t('ui.fyMonth')}</th><th className="px-3 py-2">{i18n.t('ui.type')}</th><th className="px-3 py-2 text-right">{i18n.t('app.amount')}</th><th className="px-3 py-2">{i18n.t('app.status')}</th></tr></thead>
                 <tbody className="divide-y divide-surface-border">
                   {entries.filter((e) => e.memberId === historyMember.id).map((e) => (
                     <tr key={e.id}>
                       <td className="px-3 py-2">{formatDate(e.entryDate, language)}</td>
                       <td className="px-3 py-2">{e.financialYear} / M{e.month}</td>
-                      <td className="px-3 py-2">{e.entryType.replace(/_/g, ' ')}</td>
+                      <td className="px-3 py-2">{i18n.t(`enums.${e.entryType}`, e.entryType.replace(/_/g, ' '))}</td>
                       <td className="px-3 py-2 text-right tabular-nums">{formatCurrency(e.amountPaise, language)}</td>
                       <td className="px-3 py-2"><StatusBadge status={e.status} /></td>
                     </tr>
@@ -821,17 +823,17 @@ export const SavingsPage: React.FC<{ defaultTab?: string }> = ({ defaultTab = 'c
 // 2. Loan Management & Member Loan Account Chart
 // ============================================================
 export const LoansPage: React.FC<{ defaultTab?: string }> = ({ defaultTab = 'chart' }) => {
-  const { db, currentOrg, currentMembership, session, can, mutateDb, notify, language, currentUser } = useApp();
+  const { db, currentOrg, currentMembership, session, can, makerCheckerEffective, entitlementCtx, mutateDb, notify, language, currentUser } = useApp();
   const { t } = useTranslation();
   const viewPerm = can('loans', 'view');
   const createPerm = can('loans', 'create');
   const approvePerm = can('loans', 'approve');
   const exportToCsv: typeof rawExportToCsv = (...args) => {
-    if (!can('loans', 'export').allowed) { notify('error', 'Your role does not have export permission for loans.'); return; }
+    const decision = evaluateExportAccess(entitlementCtx, can('loans', 'export').allowed); if (!decision.allowed) { notify('error', decision.reason || i18n.t('ui.exportIsNotAvailable')); return; }
     rawExportToCsv(...args);
   };
   const exportToExcel: typeof rawExportToExcel = (...args) => {
-    if (!can('loans', 'export').allowed) { notify('error', 'Your role does not have export permission for loans.'); return; }
+    const decision = evaluateExportAccess(entitlementCtx, can('loans', 'export').allowed); if (!decision.allowed) { notify('error', decision.reason || i18n.t('ui.exportIsNotAvailable')); return; }
     rawExportToExcel(...args);
   };
 
@@ -864,9 +866,17 @@ export const LoansPage: React.FC<{ defaultTab?: string }> = ({ defaultTab = 'cha
     setActiveTab(defaultTab);
   }, [defaultTab]);
 
+  // SHG filter/create dropdowns: scoped users only see own SHGs.
   const shgs = useMemo(
-    () => (currentOrg ? db.shgs.filter((s) => s.organizationId === currentOrg.id) : []),
-    [db.shgs, currentOrg]
+    () =>
+      currentOrg
+        ? db.shgs.filter(
+            (s) =>
+              s.organizationId === currentOrg.id &&
+              canAccessScopeRecord(viewPerm.scope, currentMembership, { clusterId: s.clusterId, shgId: s.id })
+          )
+        : [],
+    [db.shgs, currentOrg, viewPerm.scope, currentMembership]
   );
 
   const members = useMemo(
@@ -880,8 +890,15 @@ export const LoansPage: React.FC<{ defaultTab?: string }> = ({ defaultTab = 'cha
   );
 
   const savingsEntries = useMemo(
-    () => (currentOrg ? db.savingsEntries.filter((s) => s.organizationId === currentOrg.id) : []),
-    [db.savingsEntries, currentOrg]
+    () =>
+      currentOrg
+        ? db.savingsEntries.filter(
+            (s) =>
+              s.organizationId === currentOrg.id &&
+              canAccessScopeRecord(viewPerm.scope, currentMembership, { clusterId: s.clusterId, shgId: s.shgId, memberId: s.memberId })
+          )
+        : [],
+    [db.savingsEntries, currentOrg, viewPerm.scope, currentMembership]
   );
 
   const loans = useMemo(
@@ -897,9 +914,17 @@ export const LoansPage: React.FC<{ defaultTab?: string }> = ({ defaultTab = 'cha
     [db.loans, currentOrg, viewPerm.scope, currentMembership, shgFilter]
   );
 
+  // Repayment history tab: same scope as the loan list.
   const repayments = useMemo(
-    () => (currentOrg ? db.loanRepayments.filter((r) => r.organizationId === currentOrg.id) : []),
-    [db.loanRepayments, currentOrg]
+    () =>
+      currentOrg
+        ? db.loanRepayments.filter(
+            (r) =>
+              r.organizationId === currentOrg.id &&
+              canAccessScopeRecord(viewPerm.scope, currentMembership, { clusterId: r.clusterId, shgId: r.shgId, memberId: r.memberId })
+          )
+        : [],
+    [db.loanRepayments, currentOrg, viewPerm.scope, currentMembership]
   );
 
   if (!currentOrg || !viewPerm.allowed) return <AccessRestricted reason={viewPerm.reason} />;
@@ -978,11 +1003,11 @@ export const LoansPage: React.FC<{ defaultTab?: string }> = ({ defaultTab = 'cha
 
   const handleDisburseApprovedLoan = (loan: LoanRecord) => {
     if (loan.transactionId || loan.status !== 'pending_approval') {
-      notify('error', `Loan ${loan.loanNumber} is not pending sanction.`);
+      notify('error', i18n.t('ui.loanNotPendingSanction', { number: loan.loanNumber }));
       return;
     }
     if (!Number.isFinite(loan.principalPaise) || loan.principalPaise <= 0) {
-      notify('error', 'Loan principal must be greater than zero.');
+      notify('error', i18n.t('ui.loanPrincipalMustBeGreaterThanZero'));
       return;
     }
     // Maker is recorded on the approval request. Sanctioning requires a
@@ -1003,8 +1028,8 @@ export const LoansPage: React.FC<{ defaultTab?: string }> = ({ defaultTab = 'cha
       notify(
         'error',
         sanctionPerm.reason === 'Exceeds role approval amount limit'
-          ? `Sanction blocked: ${formatCurrency(loan.principalPaise, language)} exceeds your role approval limit${sanctionPerm.maxApprovalAmountPaise ? ` of ${formatCurrency(sanctionPerm.maxApprovalAmountPaise, language)}` : ''}.`
-          : sanctionPerm.reason || 'You are not a designated checker for this loan.'
+          ? i18n.t('ui.sanctionBlockedLimit', { amount: formatCurrency(loan.principalPaise, language), limit: sanctionPerm.maxApprovalAmountPaise ? i18n.t('ui.ofAmount', { amount: formatCurrency(sanctionPerm.maxApprovalAmountPaise, language) }) : '' })
+          : sanctionPerm.reason || i18n.t('ui.youAreNotADesignatedCheckerForThisLoan')
       );
       return;
     }
@@ -1068,13 +1093,13 @@ export const LoansPage: React.FC<{ defaultTab?: string }> = ({ defaultTab = 'cha
       }),
       { action: 'LOAN_DISBURSED', resource: 'loans', entityId: loan.id, details: `Sanctioned & disbursed loan ${loan.loanNumber} (${formatCurrency(loan.principalPaise, 'en')}); approval request closed` }
     );
-    notify('success', `Loan ${loan.loanNumber} disbursed & ledger posted.`);
+    notify('success', i18n.t('ui.loanDisbursedPosted', { number: loan.loanNumber }));
   };
 
   const columns: ColumnDef<LoanRecord, unknown>[] = [
-    { accessorKey: 'loanNumber', header: 'Loan No', cell: ({ row }) => <span className="font-mono text-xs font-semibold text-navy-800">{row.original.loanNumber}</span> },
+    { accessorKey: 'loanNumber', header: i18n.t('ui.loanNo'), cell: ({ row }) => <span className="font-mono text-xs font-semibold text-navy-800">{row.original.loanNumber}</span> },
     {
-      header: 'Member',
+      header: i18n.t('ui.member'),
       cell: ({ row }) => {
         const m = members.find((x) => x.id === row.original.memberId);
         return (
@@ -1088,13 +1113,13 @@ export const LoansPage: React.FC<{ defaultTab?: string }> = ({ defaultTab = 'cha
     { header: t('finance.principal'), cell: ({ row }) => <span className="tabular-nums">{formatCurrency(row.original.principalPaise, language)}</span> },
     { header: t('finance.outstanding'), cell: ({ row }) => <span className="tabular-nums font-semibold text-navy-900">{formatCurrency(row.original.outstandingPrincipalPaise, language)}</span> },
     { header: t('finance.emi'), cell: ({ row }) => <span className="tabular-nums">{formatCurrency(row.original.emiPaise, language)}</span> },
-    { header: 'Rate / Freq', cell: ({ row }) => `${loanRateLabel(row.original)} (${row.original.interestMethod === 'flat_rate' ? 'Flat' : 'Red.'})` },
+    { header: i18n.t('ui.rateFreq'), cell: ({ row }) => `${loanRateLabel(row.original)} (${row.original.interestMethod === 'flat_rate' ? i18n.t('ui.flat') : i18n.t('ui.red')})` },
     { accessorKey: 'status', header: t('app.status'), cell: ({ row }) => <StatusBadge status={row.original.status} /> },
     {
       header: t('app.actions'),
       cell: ({ row }) => (
         <div className="flex items-center gap-1">
-          <Button size="sm" variant="ghost" onClick={() => setHistoryLoan(row.original)} title="Loan History">
+          <Button size="sm" variant="ghost" onClick={() => setHistoryLoan(row.original)} title={i18n.t('ui.loanHistory')}>
             <History className="w-3.5 h-3.5" />
           </Button>
           {(row.original.status === 'active' || row.original.status === 'overdue') && createPerm.allowed && (
@@ -1103,9 +1128,7 @@ export const LoansPage: React.FC<{ defaultTab?: string }> = ({ defaultTab = 'cha
             </Button>
           )}
           {row.original.status === 'pending_approval' && approvePerm.allowed && (
-            <Button size="sm" variant="success" onClick={() => handleDisburseApprovedLoan(row.original)}>
-              Sanction & Disburse
-            </Button>
+            <Button size="sm" variant="success" onClick={() => handleDisburseApprovedLoan(row.original)}>{i18n.t('ui.sanctionDisburse')} </Button>
           )}
         </div>
       ),
@@ -1116,19 +1139,19 @@ export const LoansPage: React.FC<{ defaultTab?: string }> = ({ defaultTab = 'cha
     e.preventDefault();
     const mbr = members.find((m) => m.id === (loanForm.memberId || members[0]?.id));
     if (!mbr) {
-      notify('error', 'Select a member for the loan.');
+      notify('error', i18n.t('ui.selectAMemberForTheLoan'));
       return;
     }
     const shg = shgs.find((s) => s.id === mbr.shgId);
     if (!shg || shg.status !== 'active') {
-      notify('error', 'Member must belong to an active SHG.');
+      notify('error', i18n.t('ui.memberMustBelongToAnActiveShg'));
       return;
     }
     if (!loanForm.purpose.trim()) {
-      notify('error', 'Loan purpose is required.');
+      notify('error', i18n.t('ui.loanPurposeIsRequired'));
       return;
     }
-    const principalError = validatePositiveAmount(loanForm.principal, 'Loan principal');
+    const principalError = validatePositiveAmount(loanForm.principal, i18n.t('ui.labelLoanPrincipal'));
     if (principalError) {
       notify('error', principalError);
       return;
@@ -1136,8 +1159,8 @@ export const LoansPage: React.FC<{ defaultTab?: string }> = ({ defaultTab = 'cha
     // Sane rate bands: 0-5%/month or 0-60%/year (0 = interest-free).
     const rateError =
       loanForm.ratePeriod === 'monthly'
-        ? validatePercentRange(loanForm.rate, 'Monthly interest rate', 0, 5)
-        : validatePercentRange(loanForm.rate, 'Annual interest rate', 0, 60);
+        ? validatePercentRange(loanForm.rate, i18n.t('ui.labelMonthlyInterestRate'), 0, 5)
+        : validatePercentRange(loanForm.rate, i18n.t('ui.labelAnnualInterestRate'), 0, 60);
     if (rateError) {
       notify('error', rateError);
       return;
@@ -1149,23 +1172,23 @@ export const LoansPage: React.FC<{ defaultTab?: string }> = ({ defaultTab = 'cha
     }
     const graceDays = parseNumericInput(loanForm.gracePeriodDays);
     if (graceDays === null || !Number.isInteger(graceDays) || graceDays < 0 || graceDays > 90) {
-      notify('error', 'Grace period must be a whole number of days between 0 and 90.');
+      notify('error', i18n.t('ui.gracePeriodMustBeAWholeNumberOfDaysBetween0And90'));
       return;
     }
-    const penaltyError = validatePercentRange(loanForm.penaltyRatePercent, 'Overdue penalty rate', 0, 10);
+    const penaltyError = validatePercentRange(loanForm.penaltyRatePercent, i18n.t('ui.labelOverduePenaltyRate'), 0, 10);
     if (penaltyError) {
       notify('error', penaltyError);
       return;
     }
     if (loanForm.installmentOverride.trim()) {
-      const overrideError = validatePositiveAmount(loanForm.installmentOverride, 'Installment override');
+      const overrideError = validatePositiveAmount(loanForm.installmentOverride, i18n.t('ui.labelInstallmentOverride'));
       if (overrideError) {
         notify('error', overrideError);
         return;
       }
     }
     if (!loanForm.interestStartDate || !fyMonthFromDate(loanForm.interestStartDate)) {
-      notify('error', 'Enter a valid interest start date.');
+      notify('error', i18n.t('ui.enterAValidInterestStartDate'));
       return;
     }
 
@@ -1177,7 +1200,7 @@ export const LoansPage: React.FC<{ defaultTab?: string }> = ({ defaultTab = 'cha
       targetMemberId: mbr.id,
     });
     if (!createPermCheck.allowed) {
-      notify('error', createPermCheck.reason || 'Your role cannot create this loan.');
+      notify('error', createPermCheck.reason || i18n.t('ui.yourRoleCannotCreateThisLoan'));
       return;
     }
 
@@ -1185,7 +1208,8 @@ export const LoansPage: React.FC<{ defaultTab?: string }> = ({ defaultTab = 'cha
     const loanNumber = `LN-2026-${String(db.loans.length + 1).padStart(3, '0')}`;
     const today = loanForm.interestStartDate || todayIso;
     const due = new Date(new Date(today).getTime() + Number(loanForm.tenure) * 30 * 86400000).toISOString().slice(0, 10);
-    const needsApproval = Boolean(currentOrg.makerCheckerEnabled);
+    // Effective maker-checker (platform + plan + org toggle), not the raw org toggle.
+    const needsApproval = Boolean(makerCheckerEffective);
     // Without maker-checker the creator sanctions directly, so the role
     // approval amount limit still applies to that self-sanction.
     if (!needsApproval) {
@@ -1196,7 +1220,7 @@ export const LoansPage: React.FC<{ defaultTab?: string }> = ({ defaultTab = 'cha
         targetMemberId: mbr.id,
       });
       if (!selfSanction.allowed) {
-        notify('error', selfSanction.reason || 'Loan exceeds your sanction limit; enable maker-checker or use a checker role.');
+        notify('error', selfSanction.reason || i18n.t('ui.loanExceedsSanctionLimit'));
         return;
       }
     }
@@ -1298,7 +1322,7 @@ export const LoansPage: React.FC<{ defaultTab?: string }> = ({ defaultTab = 'cha
       }),
       { action: 'LOAN_SUBMITTED', resource: 'loans', entityId: id, details: `Created loan ${loanNumber} (${formatCurrency(principalPaise, 'en')}) for ${mbr.fullNameEn}` }
     );
-    notify('success', needsApproval ? 'Loan sent to Approval Workflows (maker-checker).' : 'Loan sanctioned & disbursed to ledger.');
+    notify('success', needsApproval ? i18n.t('ui.loanSentToApprovalWorkflowsMakerChecker') : i18n.t('ui.loanSanctionedDisbursedToLedger'));
     setLoanModalOpen(false);
     setCustomValues({});
   };
@@ -1307,7 +1331,7 @@ export const LoansPage: React.FC<{ defaultTab?: string }> = ({ defaultTab = 'cha
     e.preventDefault();
     if (!repayLoan) return;
     if (repayLoan.status !== 'active' && repayLoan.status !== 'overdue') {
-      notify('error', `Repayment blocked: loan ${repayLoan.loanNumber} is ${repayLoan.status.replace(/_/g, ' ')}.`);
+      notify('error', i18n.t('ui.repaymentBlockedStatus', { number: repayLoan.loanNumber, status: i18n.t(`status.${repayLoan.status}`, repayLoan.status.replace(/_/g, ' ')) }));
       return;
     }
     // Every component must be a valid, non-negative amount. (Previously a
@@ -1316,7 +1340,7 @@ export const LoansPage: React.FC<{ defaultTab?: string }> = ({ defaultTab = 'cha
     for (const [raw, label] of [
       [repayForm.principal, 'Principal repayment'],
       [repayForm.interest, 'Interest repayment'],
-      [repayForm.penalty, 'Penalty'],
+      [repayForm.penalty, i18n.t('finance.penalty')],
     ] as const) {
       const componentError = validateNonNegativeAmount(raw, label);
       if (componentError) {
@@ -1328,24 +1352,24 @@ export const LoansPage: React.FC<{ defaultTab?: string }> = ({ defaultTab = 'cha
     const interestPaise = toPaise(repayForm.interest);
     const penaltyPaise = toPaise(repayForm.penalty);
     if (principalPaise > repayLoan.outstandingPrincipalPaise) {
-      notify('error', `Principal repayment cannot exceed outstanding principal (${formatCurrency(repayLoan.outstandingPrincipalPaise, language)}).`);
+      notify('error', i18n.t('ui.principalRepayExceeds', { amount: formatCurrency(repayLoan.outstandingPrincipalPaise, language) }));
       return;
     }
     const interestDuePaise = loanInterestDuePaise(repayLoan);
     if (interestPaise > interestDuePaise) {
-      notify('error', `Interest repayment cannot exceed interest due (${formatCurrency(interestDuePaise, language)}).`);
+      notify('error', i18n.t('ui.interestRepayExceeds', { amount: formatCurrency(interestDuePaise, language) }));
       return;
     }
     const totalPaise = principalPaise + interestPaise + penaltyPaise;
     if (totalPaise <= 0) {
-      notify('error', 'Repayment total must be greater than zero.');
+      notify('error', i18n.t('ui.repaymentTotalMustBeGreaterThanZero'));
       return;
     }
 
     const today = todayIso;
     const closedPeriod = isDateInClosedPeriod(today, db.financialPeriods || []);
     if (closedPeriod) {
-      notify('error', `Posting blocked: ${today} falls in closed period ${closedPeriod.code}.`);
+      notify('error', i18n.t('ui.postingBlockedClosedPeriod', { date: today, code: closedPeriod.code }));
       return;
     }
 
@@ -1360,7 +1384,7 @@ export const LoansPage: React.FC<{ defaultTab?: string }> = ({ defaultTab = 'cha
 
     const journalCheck = validateDoubleEntry(entries);
     if (!journalCheck.valid) {
-      notify('error', `Repayment journal is not balanced: ${journalCheck.error || 'Debit must equal Credit.'}`);
+      notify('error', i18n.t('ui.repaymentJournalUnbalanced', { error: journalCheck.error || i18n.t('ui.debitMustEqualCredit') }));
       return;
     }
 
@@ -1426,25 +1450,25 @@ export const LoansPage: React.FC<{ defaultTab?: string }> = ({ defaultTab = 'cha
       }),
       { action: 'LOAN_REPAYMENT', resource: 'loans', entityId: repayLoan.id, details: `Repayment of ${formatCurrency(totalPaise, 'en')} on ${repayLoan.loanNumber}` }
     );
-    notify('success', nextOutstanding <= 0 ? 'Loan fully repaid & closed!' : 'Repayment recorded and double-entry split posted to ledger.');
+    notify('success', nextOutstanding <= 0 ? i18n.t('ui.loanFullyRepaidClosed') : i18n.t('ui.repaymentRecordedAndDoubleEntrySplitPostedToLedger'));
     setRepayLoan(null);
   };
 
   const chartHeaders = [
-    'Sr. No.',
-    'Member Name',
-    'Member ID',
+    i18n.t('ui.srNo'),
+    i18n.t('ui.memberName9349'),
+    i18n.t('ui.memberId'),
     'Current Saving Amount',
-    'Loan Amount',
+    i18n.t('ui.loanAmount'),
     'Principal Paid Amount',
     'Outstanding Loan Amount',
     'Interest Payable Amount',
     'Interest Paid Amount',
     'Interest Balance Amount',
-    'Penalty Amt.',
+    i18n.t('ui.penaltyAmt'),
     'Total Paid Amount',
-    'Pay Mode Cash / UPI',
-    'Rate of Int.',
+    i18n.t('ui.payModeCashUpi11ce'),
+    i18n.t('ui.rateOfInt'),
   ];
   const chartExportRows = chartRows.map((r) => [
     r.srNo,
@@ -1464,7 +1488,7 @@ export const LoansPage: React.FC<{ defaultTab?: string }> = ({ defaultTab = 'cha
   ]);
   const chartFooter = [
     '',
-    'TOTAL',
+    i18n.t('ui.total3af2'),
     '',
     totals.saving / 100,
     totals.loan / 100,
@@ -1485,8 +1509,7 @@ export const LoansPage: React.FC<{ defaultTab?: string }> = ({ defaultTab = 'cha
     <div className="space-y-4">
       <PageHeader
         title={language === 'mr' ? 'कर्ज व्यवस्थापन व सदस्य कर्ज खाते तक्ता' : t('nav.loans')}
-        subtitle="Member Loan Account Chart, configurable Flat/Reducing interest engine, principal/interest split, and overdue tracking."
-        actions={
+        subtitle={i18n.t('ui.memberLoanAccountChartConfigurableFlatReduci7cd224')} actions={
           <>
             <Button variant="outline" size="sm" onClick={() => exportToCsv('member_loan_chart.csv', chartHeaders, [...chartExportRows, chartFooter])}>
               <Download className="w-3.5 h-3.5" /> CSV
@@ -1507,10 +1530,10 @@ export const LoansPage: React.FC<{ defaultTab?: string }> = ({ defaultTab = 'cha
       />
 
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-        <StatCard label="Total Sanctioned Loans" value={formatCurrency(totals.loan, language)} />
-        <StatCard label="Outstanding Principal" value={formatCurrency(totals.outstanding, language)} tone="amber" />
-        <StatCard label="Interest Collected" value={formatCurrency(totals.intPaid, language)} tone="emerald" />
-        <StatCard label="Overdue Accounts" value={overdueLoans.length} tone={overdueLoans.length > 0 ? 'rose' : 'emerald'} icon={<AlertTriangle className="w-4 h-4" />} />
+        <StatCard label={i18n.t('ui.totalSanctionedLoans')} value={formatCurrency(totals.loan, language)} />
+        <StatCard label={i18n.t('ui.outstandingPrincipal23e2')} value={formatCurrency(totals.outstanding, language)} tone="amber" />
+        <StatCard label={i18n.t('ui.interestCollected')} value={formatCurrency(totals.intPaid, language)} tone="emerald" />
+        <StatCard label={i18n.t('ui.overdueAccounts')} value={overdueLoans.length} tone={overdueLoans.length > 0 ? 'rose' : 'emerald'} icon={<AlertTriangle className="w-4 h-4" />} />
       </div>
 
       <Tabs
@@ -1526,21 +1549,20 @@ export const LoansPage: React.FC<{ defaultTab?: string }> = ({ defaultTab = 'cha
       {activeTab === 'chart' && (
         <Card
           title={language === 'mr' ? 'सदस्य कर्ज खाते तक्ता (Member Loan Account Chart)' : 'SHG Member Loan Account Chart'}
-          subtitle="Current Saving derived live from savings ledger • Outstanding = Loan - Principal Paid • Interest Balance = Interest Payable - Interest Paid"
-          action={
+          subtitle={i18n.t('ui.currentSavingDerivedLiveFromSavingsLedgerOut3c414a')} action={
             <div className="flex flex-wrap gap-2">
               <select className="text-xs rounded-lg border border-surface-border px-2.5 py-1.5 bg-white" value={reportMode} onChange={(e) => setReportMode(e.target.value as typeof reportMode)}>
-                <option value="chart">Member Loan Account Chart</option>
-                <option value="monthly">Monthly Loan Report</option>
-                <option value="yearly">Yearly Loan Report</option>
-                <option value="member_stmt">Member-wise Loan Statement</option>
-                <option value="shg_consolidated">SHG Consolidated Loan Report</option>
-                <option value="outstanding">Outstanding Loan Report</option>
-                <option value="interest">Interest Collection Report</option>
-                <option value="overdue">Overdue Loan Report</option>
+                <option value="chart">{i18n.t('nav.loans')}</option>
+                <option value="monthly">{i18n.t('ui.monthlyLoanReport')}</option>
+                <option value="yearly">{i18n.t('ui.yearlyLoanReport')}</option>
+                <option value="member_stmt">{i18n.t('ui.memberWiseLoanStatement')}</option>
+                <option value="shg_consolidated">{i18n.t('ui.shgConsolidatedLoanReport')}</option>
+                <option value="outstanding">{i18n.t('ui.outstandingLoanReport')}</option>
+                <option value="interest">{i18n.t('ui.interestCollectionReport')}</option>
+                <option value="overdue">{i18n.t('ui.overdueLoanReport')}</option>
               </select>
               <select className="text-xs rounded-lg border border-surface-border px-2.5 py-1.5 bg-white" value={shgFilter} onChange={(e) => setShgFilter(e.target.value)}>
-                <option value="">All SHGs</option>
+                <option value="">{i18n.t('ui.allShgs')}</option>
                 {shgs.map((s) => <option key={s.id} value={s.id}>{s.code} — {language === 'mr' ? s.nameMr : s.nameEn}</option>)}
               </select>
             </div>
@@ -1551,19 +1573,19 @@ export const LoansPage: React.FC<{ defaultTab?: string }> = ({ defaultTab = 'cha
               <table className="w-full text-[11px] text-left border-collapse">
                 <thead className="bg-navy-900 text-white">
                   <tr>
-                    <th className="px-2 py-2.5 border-r border-navy-700 text-center">Sr.</th>
+                    <th className="px-2 py-2.5 border-r border-navy-700 text-center">{i18n.t('ui.sr')}</th>
                     <th className="px-2.5 py-2.5 border-r border-navy-700">{language === 'mr' ? 'सदस्याचे नाव' : 'Member Name'}</th>
-                    <th className="px-2.5 py-2.5 border-r border-navy-700 text-right">Current Saving</th>
-                    <th className="px-2.5 py-2.5 border-r border-navy-700 text-right">Loan Amount</th>
-                    <th className="px-2.5 py-2.5 border-r border-navy-700 text-right">Principal Paid</th>
-                    <th className="px-2.5 py-2.5 border-r border-navy-700 text-right">Outstanding Loan</th>
-                    <th className="px-2.5 py-2.5 border-r border-navy-700 text-right">Interest Payable</th>
-                    <th className="px-2.5 py-2.5 border-r border-navy-700 text-right">Interest Paid</th>
-                    <th className="px-2.5 py-2.5 border-r border-navy-700 text-right">Interest Balance</th>
-                    <th className="px-2.5 py-2.5 border-r border-navy-700 text-right">Penalty Amt.</th>
-                    <th className="px-2.5 py-2.5 border-r border-navy-700 text-right">Total Paid</th>
-                    <th className="px-2.5 py-2.5 border-r border-navy-700 text-center">Pay Mode</th>
-                    <th className="px-2.5 py-2.5 text-center">Rate of Int.</th>
+                    <th className="px-2.5 py-2.5 border-r border-navy-700 text-right">{i18n.t('ui.currentSaving')}</th>
+                    <th className="px-2.5 py-2.5 border-r border-navy-700 text-right">{i18n.t('ui.loanAmount')}</th>
+                    <th className="px-2.5 py-2.5 border-r border-navy-700 text-right">{i18n.t('ui.principalPaid')}</th>
+                    <th className="px-2.5 py-2.5 border-r border-navy-700 text-right">{i18n.t('ui.outstandingLoane9ca')}</th>
+                    <th className="px-2.5 py-2.5 border-r border-navy-700 text-right">{i18n.t('ui.interestPayable')}</th>
+                    <th className="px-2.5 py-2.5 border-r border-navy-700 text-right">{i18n.t('member.interestPaid')}</th>
+                    <th className="px-2.5 py-2.5 border-r border-navy-700 text-right">{i18n.t('ui.interestBalance')}</th>
+                    <th className="px-2.5 py-2.5 border-r border-navy-700 text-right">{i18n.t('ui.penaltyAmt')}</th>
+                    <th className="px-2.5 py-2.5 border-r border-navy-700 text-right">{i18n.t('ui.totalPaid')}</th>
+                    <th className="px-2.5 py-2.5 border-r border-navy-700 text-center">{i18n.t('ui.payModebeec')}</th>
+                    <th className="px-2.5 py-2.5 text-center">{i18n.t('ui.rateOfInt')}</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-surface-border">
@@ -1593,7 +1615,7 @@ export const LoansPage: React.FC<{ defaultTab?: string }> = ({ defaultTab = 'cha
                       </tr>
                     ))}
                   <tr className="bg-navy-100 font-bold text-navy-950 border-t-2 border-navy-800">
-                    <td colSpan={2} className="px-2.5 py-2.5 border-r border-navy-200">TOTAL</td>
+                    <td colSpan={2} className="px-2.5 py-2.5 border-r border-navy-200">{i18n.t('ui.total3af2')}</td>
                     <td className="px-2.5 py-2.5 border-r border-navy-200 text-right tabular-nums">{formatCurrency(totals.saving, language)}</td>
                     <td className="px-2.5 py-2.5 border-r border-navy-200 text-right tabular-nums">{formatCurrency(totals.loan, language)}</td>
                     <td className="px-2.5 py-2.5 border-r border-navy-200 text-right tabular-nums">{formatCurrency(totals.principalPaid, language)}</td>
@@ -1617,7 +1639,7 @@ export const LoansPage: React.FC<{ defaultTab?: string }> = ({ defaultTab = 'cha
               </select>
               <div className="overflow-x-auto">
                 <table className="w-full text-xs text-left">
-                  <thead className="bg-navy-50 text-navy-800 border-b border-surface-border"><tr><th className="px-3 py-2">Loan No</th><th className="px-3 py-2">Purpose</th><th className="px-3 py-2 text-right">Sanctioned</th><th className="px-3 py-2 text-right">Outstanding</th><th className="px-3 py-2 text-right">Interest Paid</th><th className="px-3 py-2">Status</th></tr></thead>
+                  <thead className="bg-navy-50 text-navy-800 border-b border-surface-border"><tr><th className="px-3 py-2">{i18n.t('ui.loanNo')}</th><th className="px-3 py-2">{i18n.t('ui.purpose')}</th><th className="px-3 py-2 text-right">{i18n.t('ui.sanctioned')}</th><th className="px-3 py-2 text-right">{i18n.t('ui.outstanding')}</th><th className="px-3 py-2 text-right">{i18n.t('member.interestPaid')}</th><th className="px-3 py-2">{i18n.t('app.status')}</th></tr></thead>
                   <tbody className="divide-y divide-surface-border">
                     {loans.filter((l) => l.memberId === stmtMember.id).map((l) => (
                       <tr key={l.id}><td className="px-3 py-2 font-mono">{l.loanNumber}</td><td className="px-3 py-2">{l.purpose}</td><td className="px-3 py-2 text-right tabular-nums">{formatCurrency(l.principalPaise, language)}</td><td className="px-3 py-2 text-right tabular-nums font-semibold">{formatCurrency(l.outstandingPrincipalPaise, language)}</td><td className="px-3 py-2 text-right tabular-nums">{formatCurrency(l.totalInterestPaidPaise, language)}</td><td className="px-3 py-2"><StatusBadge status={l.status} /></td></tr>
@@ -1631,7 +1653,7 @@ export const LoansPage: React.FC<{ defaultTab?: string }> = ({ defaultTab = 'cha
           {reportMode === 'shg_consolidated' && (
             <div className="overflow-x-auto">
               <table className="w-full text-xs text-left">
-                <thead className="bg-navy-50 text-navy-800 border-b border-surface-border"><tr><th className="px-3 py-2">SHG</th><th className="px-3 py-2">Loans</th><th className="px-3 py-2 text-right">Disbursed</th><th className="px-3 py-2 text-right">Outstanding</th><th className="px-3 py-2 text-right">Interest Collected</th></tr></thead>
+                <thead className="bg-navy-50 text-navy-800 border-b border-surface-border"><tr><th className="px-3 py-2">{i18n.t('ui.shg')}</th><th className="px-3 py-2">{i18n.t('ui.loans')}</th><th className="px-3 py-2 text-right">{i18n.t('ui.disbursed')}</th><th className="px-3 py-2 text-right">{i18n.t('ui.outstanding')}</th><th className="px-3 py-2 text-right">{i18n.t('ui.interestCollected')}</th></tr></thead>
                 <tbody className="divide-y divide-surface-border">
                   {shgs.map((s) => {
                     const sLoans = disbursedLoans.filter((l) => l.shgId === s.id);
@@ -1653,7 +1675,7 @@ export const LoansPage: React.FC<{ defaultTab?: string }> = ({ defaultTab = 'cha
           {reportMode === 'interest' && (
             <div className="overflow-x-auto">
               <table className="w-full text-xs text-left">
-                <thead className="bg-navy-50 text-navy-800 border-b border-surface-border"><tr><th className="px-3 py-2">Date</th><th className="px-3 py-2">Member</th><th className="px-3 py-2 text-right">Principal</th><th className="px-3 py-2 text-right">Interest Collected</th><th className="px-3 py-2 text-right">Penalty</th><th className="px-3 py-2 text-right">Total</th></tr></thead>
+                <thead className="bg-navy-50 text-navy-800 border-b border-surface-border"><tr><th className="px-3 py-2">{i18n.t('app.date')}</th><th className="px-3 py-2">{i18n.t('ui.member')}</th><th className="px-3 py-2 text-right">{i18n.t('finance.principal')}</th><th className="px-3 py-2 text-right">{i18n.t('ui.interestCollected')}</th><th className="px-3 py-2 text-right">{i18n.t('finance.penalty')}</th><th className="px-3 py-2 text-right">{i18n.t('app.total')}</th></tr></thead>
                 <tbody className="divide-y divide-surface-border">
                   {repayments.map((r) => {
                     const m = members.find((x) => x.id === r.memberId);
@@ -1669,10 +1691,10 @@ export const LoansPage: React.FC<{ defaultTab?: string }> = ({ defaultTab = 'cha
           {reportMode === 'overdue' && (
             <div className="overflow-x-auto">
               {overdueLoans.length === 0 ? (
-                <p className="text-xs text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-lg p-4 text-center">No overdue loans as of {todayIso}.</p>
+                <p className="text-xs text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-lg p-4 text-center">{i18n.t('ui.noOverdueLoansAsOf', { date: todayIso })}</p>
               ) : (
                 <table className="w-full text-xs text-left">
-                  <thead className="bg-rose-50 text-rose-900 border-b border-rose-200"><tr><th className="px-3 py-2">Loan No</th><th className="px-3 py-2">Member</th><th className="px-3 py-2">Due Date</th><th className="px-3 py-2 text-right">Outstanding</th><th className="px-3 py-2">Status</th></tr></thead>
+                  <thead className="bg-rose-50 text-rose-900 border-b border-rose-200"><tr><th className="px-3 py-2">{i18n.t('ui.loanNo')}</th><th className="px-3 py-2">{i18n.t('ui.member')}</th><th className="px-3 py-2">{i18n.t('ui.dueDate')}</th><th className="px-3 py-2 text-right">{i18n.t('ui.outstanding')}</th><th className="px-3 py-2">{i18n.t('app.status')}</th></tr></thead>
                   <tbody className="divide-y divide-surface-border">
                     {overdueLoans.map((l) => {
                       const m = members.find((x) => x.id === l.memberId);
@@ -1693,11 +1715,11 @@ export const LoansPage: React.FC<{ defaultTab?: string }> = ({ defaultTab = 'cha
       )}
 
       {activeTab === 'repayments' && (
-        <Card title="Loan Repayments (Principal + Interest Split)">
+        <Card title={i18n.t('ui.loanRepaymentsPrincipalInterestSplit')}>
           <div className="overflow-x-auto">
             <table className="w-full text-xs text-left">
               <thead className="bg-navy-50 text-navy-800 border-b border-surface-border">
-                <tr><th className="px-3 py-2">Date</th><th className="px-3 py-2">Member</th><th className="px-3 py-2">Mode</th><th className="px-3 py-2 text-right">Principal</th><th className="px-3 py-2 text-right">Interest</th><th className="px-3 py-2 text-right">Penalty</th><th className="px-3 py-2 text-right">Total Paid</th></tr>
+                <tr><th className="px-3 py-2">{i18n.t('app.date')}</th><th className="px-3 py-2">{i18n.t('ui.member')}</th><th className="px-3 py-2">{i18n.t('ui.mode')}</th><th className="px-3 py-2 text-right">{i18n.t('finance.principal')}</th><th className="px-3 py-2 text-right">{i18n.t('finance.interest')}</th><th className="px-3 py-2 text-right">{i18n.t('finance.penalty')}</th><th className="px-3 py-2 text-right">{i18n.t('ui.totalPaid')}</th></tr>
               </thead>
               <tbody className="divide-y divide-surface-border">
                 {repayments.map((r) => {
@@ -1724,20 +1746,20 @@ export const LoansPage: React.FC<{ defaultTab?: string }> = ({ defaultTab = 'cha
       <Modal open={loanModalOpen} onClose={() => setLoanModalOpen(false)} title={t('finance.newLoan')} size="lg">
         <form onSubmit={handleCreateLoan} className="space-y-3" noValidate>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <FormField label="Member" required>
+            <FormField label={i18n.t('ui.member')} required>
               <select className={inputCls} value={loanForm.memberId || members[0]?.id || ''} onChange={(e) => setLoanForm({ ...loanForm, memberId: e.target.value })}>
                 {members.map((m) => <option key={m.id} value={m.id}>{m.memberCode} — {language === 'mr' ? m.fullNameMr : m.fullNameEn}</option>)}
               </select>
             </FormField>
-            <FormField label="Purpose" required><input className={inputCls} value={loanForm.purpose} onChange={(e) => setLoanForm({ ...loanForm, purpose: e.target.value })} required /></FormField>
-            <FormField label="Principal (₹)" required><input type="number" step="0.01" className={inputCls} value={loanForm.principal} onChange={(e) => setLoanForm({ ...loanForm, principal: e.target.value })} required /></FormField>
-            <FormField label="Interest Method">
+            <FormField label={i18n.t('ui.purpose')} required><input className={inputCls} value={loanForm.purpose} onChange={(e) => setLoanForm({ ...loanForm, purpose: e.target.value })} required /></FormField>
+            <FormField label={i18n.t('ui.principal')} required><input type="number" step="0.01" className={inputCls} value={loanForm.principal} onChange={(e) => setLoanForm({ ...loanForm, principal: e.target.value })} required /></FormField>
+            <FormField label={i18n.t('ui.interestMethod')}>
               <select className={inputCls} value={loanForm.method} onChange={(e) => setLoanForm({ ...loanForm, method: e.target.value as 'reducing_balance' | 'flat_rate' })}>
                 <option value="reducing_balance">{t('finance.reducingBalance')}</option>
                 <option value="flat_rate">{t('finance.flatRate')}</option>
               </select>
             </FormField>
-            <FormField label="Interest Rate (%)">
+            <FormField label={i18n.t('ui.interestRate')}>
               <div className="flex gap-2">
                 <input type="number" step="0.1" className={inputCls} value={loanForm.rate} onChange={(e) => setLoanForm({ ...loanForm, rate: e.target.value })} />
                 <select className="rounded-lg border border-surface-border px-2 text-xs bg-white" value={loanForm.ratePeriod} onChange={(e) => setLoanForm({ ...loanForm, ratePeriod: e.target.value as 'annual' | 'monthly' })}>
@@ -1749,30 +1771,30 @@ export const LoansPage: React.FC<{ defaultTab?: string }> = ({ defaultTab = 'cha
             <FormField label={t('finance.tenure')}>
               <input type="number" step="1" className={inputCls} value={loanForm.tenure} onChange={(e) => setLoanForm({ ...loanForm, tenure: e.target.value })} />
             </FormField>
-            <FormField label="Repayment Frequency">
+            <FormField label={i18n.t('ui.repaymentFrequency')}>
               <select className={inputCls} value={loanForm.frequency} onChange={(e) => setLoanForm({ ...loanForm, frequency: e.target.value as typeof loanForm.frequency })}>
-                <option value="monthly">Monthly</option>
-                <option value="fortnightly">Fortnightly</option>
-                <option value="weekly">Weekly</option>
-                <option value="quarterly">Quarterly</option>
+                <option value="monthly">{i18n.t('ui.monthly')}</option>
+                <option value="fortnightly">{i18n.t('ui.fortnightly')}</option>
+                <option value="weekly">{i18n.t('ui.weekly')}</option>
+                <option value="quarterly">{i18n.t('ui.quarterly')}</option>
               </select>
             </FormField>
-            <FormField label="Interest Start Date">
+            <FormField label={i18n.t('ui.interestStartDate')}>
               <input type="date" className={inputCls} value={loanForm.interestStartDate} onChange={(e) => setLoanForm({ ...loanForm, interestStartDate: e.target.value })} />
             </FormField>
-            <FormField label="Grace Period (Days)">
+            <FormField label={i18n.t('ui.gracePeriodDays')}>
               <input type="number" step="1" className={inputCls} value={loanForm.gracePeriodDays} onChange={(e) => setLoanForm({ ...loanForm, gracePeriodDays: e.target.value })} />
             </FormField>
-            <FormField label="Overdue Penalty (% p.m.)">
+            <FormField label={i18n.t('ui.overduePenaltyPM')}>
               <input type="number" step="0.5" className={inputCls} value={loanForm.penaltyRatePercent} onChange={(e) => setLoanForm({ ...loanForm, penaltyRatePercent: e.target.value })} />
             </FormField>
-            <FormField label="Installment Override (Optional ₹)">
+            <FormField label={i18n.t('ui.installmentOverrideOptional')}>
               <input type="number" className={inputCls} value={loanForm.installmentOverride} onChange={(e) => setLoanForm({ ...loanForm, installmentOverride: e.target.value })} placeholder={`Auto: ₹${computedEmiPaise / 100}`} />
             </FormField>
           </div>
           <div className="p-3 rounded-lg bg-navy-50 border border-navy-200 flex flex-wrap items-center justify-between gap-2 text-xs">
             <span>Calculated Installment ({loanForm.frequency}): <strong className="text-base text-navy-900 tabular-nums">{formatCurrency(previewEmiPaise, language)}</strong></span>
-            <span>Projected Total Interest: <strong className="text-navy-900 tabular-nums">{formatCurrency(previewTotalInterestPaise, language)}</strong></span>
+            <span>{i18n.t('ui.projectedTotalInterest')} <strong className="text-navy-900 tabular-nums">{formatCurrency(previewTotalInterestPaise, language)}</strong></span>
           </div>
           <CustomFieldsSection entityType="loan" values={customValues} onChange={(k, v) => setCustomValues((p) => ({ ...p, [k]: v }))} />
           <div className="flex justify-end gap-2 pt-2">
@@ -1786,7 +1808,7 @@ export const LoansPage: React.FC<{ defaultTab?: string }> = ({ defaultTab = 'cha
       <Modal open={Boolean(repayLoan)} onClose={() => setRepayLoan(null)} title={`${t('finance.recordRepayment')} — ${repayLoan?.loanNumber || ''}`}>
         {repayLoan && (
           <form onSubmit={handleRepayment} className="space-y-3" noValidate>
-            <p className="text-xs text-slate-500">Outstanding Principal: <strong className="text-navy-900">{formatCurrency(repayLoan.outstandingPrincipalPaise, language)}</strong> • Interest Due: <strong className="text-navy-900">{formatCurrency(loanInterestDuePaise(repayLoan), language)}</strong></p>
+            <p className="text-xs text-slate-500">{i18n.t('ui.outstandingPrincipal')} <strong className="text-navy-900">{formatCurrency(repayLoan.outstandingPrincipalPaise, language)}</strong> • Interest Due: <strong className="text-navy-900">{formatCurrency(loanInterestDuePaise(repayLoan), language)}</strong></p>
             <div className="grid grid-cols-2 gap-3">
               <FormField label={t('finance.principal') + ' (₹)'}><input type="number" step="0.01" className={inputCls} value={repayForm.principal} onChange={(e) => setRepayForm({ ...repayForm, principal: e.target.value })} /></FormField>
               <FormField label={t('finance.interest') + ' (₹)'}><input type="number" step="0.01" className={inputCls} value={repayForm.interest} onChange={(e) => setRepayForm({ ...repayForm, interest: e.target.value })} /></FormField>
@@ -1794,8 +1816,8 @@ export const LoansPage: React.FC<{ defaultTab?: string }> = ({ defaultTab = 'cha
               <FormField label={t('finance.paymentMode')}>
                 <select className={inputCls} value={repayForm.mode} onChange={(e) => setRepayForm({ ...repayForm, mode: e.target.value as 'cash' | 'bank' | 'upi' })}>
                   <option value="upi">UPI</option>
-                  <option value="bank">Bank</option>
-                  <option value="cash">Cash</option>
+                  <option value="bank">{i18n.t('finance.bank')}</option>
+                  <option value="cash">{i18n.t('finance.cash')}</option>
                 </select>
               </FormField>
             </div>
@@ -1808,17 +1830,17 @@ export const LoansPage: React.FC<{ defaultTab?: string }> = ({ defaultTab = 'cha
       </Modal>
 
       {/* Loan History Modal */}
-      <Modal open={Boolean(historyLoan)} onClose={() => setHistoryLoan(null)} title={historyLoan ? `Loan History — ${historyLoan.loanNumber}` : ''} size="lg">
+      <Modal open={Boolean(historyLoan)} onClose={() => setHistoryLoan(null)} title={historyLoan ? i18n.t('ui.loanHistoryTitle', { number: historyLoan.loanNumber }) : ''} size="lg">
         {historyLoan && (
           <div className="space-y-3 text-xs">
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 p-3 rounded-lg bg-surface-muted border border-surface-border">
-              <div><span className="text-slate-500 block">Principal</span><strong>{formatCurrency(historyLoan.principalPaise, language)}</strong></div>
-              <div><span className="text-slate-500 block">Outstanding</span><strong>{formatCurrency(historyLoan.outstandingPrincipalPaise, language)}</strong></div>
-              <div><span className="text-slate-500 block">Disbursed</span><strong>{formatDate(historyLoan.disbursementDate, language)}</strong></div>
-              <div><span className="text-slate-500 block">Due Date</span><strong>{formatDate(historyLoan.dueDate, language)}</strong></div>
+              <div><span className="text-slate-500 block">{i18n.t('finance.principal')}</span><strong>{formatCurrency(historyLoan.principalPaise, language)}</strong></div>
+              <div><span className="text-slate-500 block">{i18n.t('ui.outstanding')}</span><strong>{formatCurrency(historyLoan.outstandingPrincipalPaise, language)}</strong></div>
+              <div><span className="text-slate-500 block">{i18n.t('ui.disbursed')}</span><strong>{formatDate(historyLoan.disbursementDate, language)}</strong></div>
+              <div><span className="text-slate-500 block">{i18n.t('ui.dueDate')}</span><strong>{formatDate(historyLoan.dueDate, language)}</strong></div>
             </div>
             <table className="w-full text-left border border-surface-border rounded-lg overflow-hidden">
-              <thead className="bg-navy-50 text-navy-800"><tr><th className="px-3 py-2">Date</th><th className="px-3 py-2 text-right">Principal</th><th className="px-3 py-2 text-right">Interest</th><th className="px-3 py-2 text-right">Penalty</th><th className="px-3 py-2 text-right">Total</th></tr></thead>
+              <thead className="bg-navy-50 text-navy-800"><tr><th className="px-3 py-2">{i18n.t('app.date')}</th><th className="px-3 py-2 text-right">{i18n.t('finance.principal')}</th><th className="px-3 py-2 text-right">{i18n.t('finance.interest')}</th><th className="px-3 py-2 text-right">{i18n.t('finance.penalty')}</th><th className="px-3 py-2 text-right">{i18n.t('app.total')}</th></tr></thead>
               <tbody className="divide-y divide-surface-border">
                 {repayments.filter((r) => r.loanId === historyLoan.id).map((r) => (
                   <tr key={r.id}><td className="px-3 py-2">{formatDate(r.repaymentDate, language)}</td><td className="px-3 py-2 text-right">{formatCurrency(r.principalPaise, language)}</td><td className="px-3 py-2 text-right">{formatCurrency(r.interestPaise, language)}</td><td className="px-3 py-2 text-right">{formatCurrency(r.penaltyPaise, language)}</td><td className="px-3 py-2 text-right font-semibold">{formatCurrency(r.totalPaise, language)}</td></tr>

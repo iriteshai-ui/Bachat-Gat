@@ -1,4 +1,5 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import i18n from '../../i18n';
 import { useTranslation } from 'react-i18next';
 import type { ColumnDef } from '@tanstack/react-table';
 import {
@@ -30,6 +31,7 @@ import {
 } from '../../domain/accounting';
 import { FY_MONTHS, formatCurrency, formatDate, uid } from '../../domain/money';
 import { canAccessScopeRecord } from '../../domain/rbac';
+import { evaluateExportAccess } from '../../domain/entitlements';
 import { exportToCsv as rawExportToCsv, exportToExcel as rawExportToExcel } from '../../services/exportUtils';
 import type { CustomReportTemplate } from '../../domain/types';
 
@@ -65,20 +67,30 @@ export const ReportsPage: React.FC<{ defaultTab?: string; defaultReport?: Report
   defaultTab = 'statements',
   defaultReport = 'A',
 }) => {
-  const { db, currentOrg, currentMembership, can, mutateDb, notify, language, currentUser } = useApp();
+  const { db, currentOrg, currentMembership, can, entitlementCtx, mutateDb, notify, language, currentUser } = useApp();
   const { t } = useTranslation();
   const viewPerm = can('reports', 'view');
+  const invalidDateRangeRef = useRef(false);
   const exportToCsv: typeof rawExportToCsv = (...args) => {
-    if (!can('reports', 'export').allowed) { notify('error', 'Your role does not have export permission for reports.'); return; }
+    if (invalidDateRangeRef.current) { notify('error', i18n.t('ui.fixTheInvalidDateRangeBeforeExporting')); return; }
+    const decision = evaluateExportAccess(entitlementCtx, can('reports', 'export').allowed); if (!decision.allowed) { notify('error', decision.reason || i18n.t('ui.exportIsNotAvailable')); return; }
     rawExportToCsv(...args);
   };
   const exportToExcel: typeof rawExportToExcel = (...args) => {
-    if (!can('reports', 'export').allowed) { notify('error', 'Your role does not have export permission for reports.'); return; }
+    if (invalidDateRangeRef.current) { notify('error', i18n.t('ui.fixTheInvalidDateRangeBeforeExporting')); return; }
+    const decision = evaluateExportAccess(entitlementCtx, can('reports', 'export').allowed); if (!decision.allowed) { notify('error', decision.reason || i18n.t('ui.exportIsNotAvailable')); return; }
     rawExportToExcel(...args);
   };
 
   const [tab, setTab] = useState(defaultTab);
-  const [selectedReport, setSelectedReport] = useState<ReportCode>(defaultReport);
+  // A-C live on the statements tab; the directory tab renders D-P.
+  // Defaulting the directory to 'A' highlighted A while the switch
+  // fell through to P (Dividend) content and exported it as report_A.
+  const directorySafeReport = (code: ReportCode, forTab: string): ReportCode =>
+    forTab === 'directory' && (code === 'A' || code === 'B' || code === 'C') ? 'D' : code;
+  const [selectedReport, setSelectedReport] = useState<ReportCode>(
+    directorySafeReport(defaultReport, defaultTab)
+  );
   const [bilingual, setBilingual] = useState(true);
 
   // Period & Scope Filters
@@ -104,8 +116,14 @@ export const ReportsPage: React.FC<{ defaultTab?: string; defaultReport?: Report
   }, [defaultTab]);
 
   useEffect(() => {
-    setSelectedReport(defaultReport);
-  }, [defaultReport]);
+    setSelectedReport(directorySafeReport(defaultReport, defaultTab));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [defaultReport, defaultTab]);
+
+  const handleTabChange = (nextTab: string) => {
+    setTab(nextTab);
+    setSelectedReport((prev) => directorySafeReport(prev, nextTab));
+  };
 
   const effectiveRange = useMemo(() => {
     const startMonth = currentOrg?.financialYearStartMonth || 4;
@@ -118,57 +136,99 @@ export const ReportsPage: React.FC<{ defaultTab?: string; defaultReport?: Report
   const invalidDateRange = Boolean(
     effectiveRange.fromDate && effectiveRange.toDate && effectiveRange.fromDate > effectiveRange.toDate
   );
+  invalidDateRangeRef.current = invalidDateRange;
 
   const data = useMemo(() => {
     if (!currentOrg) return null;
     const orgId = currentOrg.id;
     const accounts = db.accountHeads.filter((a) => a.organizationId === orgId);
+
+    // User scope (item: cluster/SHG/self see ONLY their scope).
+    // canAccessScopeRecord alone lets a scoped user see records with
+    // no cluster/SHG id (org-level rows); financial reports need the
+    // stricter rule below, resolving member -> SHG -> cluster.
+    const orgShgs = db.shgs.filter((x) => x.organizationId === orgId);
+    const orgMembers = db.members.filter((x) => x.organizationId === orgId);
+    const shgById = new Map(orgShgs.map((x) => [x.id, x]));
+    const memberById = new Map(orgMembers.map((x) => [x.id, x]));
+    const scope = viewPerm.scope;
+    const assignedClusters = currentMembership?.assignedClusterIds ?? [];
+    const assignedShgs = currentMembership?.assignedShgIds ?? [];
+    const linkedMember = currentMembership?.linkedMemberId
+      ? memberById.get(currentMembership.linkedMemberId)
+      : undefined;
+    const inUserScope = (rec: { clusterId?: string; shgId?: string; memberId?: string }): boolean => {
+      if (scope === 'platform' || scope === 'organization') return true;
+      const recShgId = rec.shgId || (rec.memberId ? memberById.get(rec.memberId)?.shgId : undefined);
+      const recClusterId =
+        rec.clusterId || (recShgId ? shgById.get(recShgId)?.clusterId : undefined);
+      if (scope === 'cluster') return Boolean(recClusterId && assignedClusters.includes(recClusterId));
+      if (scope === 'shg') return Boolean(recShgId && assignedShgs.includes(recShgId));
+      if (scope === 'self') return Boolean(rec.memberId && rec.memberId === currentMembership?.linkedMemberId);
+      return false;
+    };
+
     const clusters = db.clusters.filter(
       (c) =>
         c.organizationId === orgId &&
-        canAccessScopeRecord(viewPerm.scope, currentMembership, { clusterId: c.id })
+        (scope === 'platform' || scope === 'organization'
+          ? true
+          : scope === 'cluster'
+            ? assignedClusters.includes(c.id)
+            : scope === 'shg'
+              ? orgShgs.some((x) => assignedShgs.includes(x.id) && x.clusterId === c.id)
+              : linkedMember?.clusterId === c.id)
     );
-    const shgs = db.shgs.filter(
-      (s) =>
-        s.organizationId === orgId &&
-        canAccessScopeRecord(viewPerm.scope, currentMembership, { clusterId: s.clusterId, shgId: s.id })
+    const shgs = orgShgs.filter((x) =>
+      scope === 'self' ? linkedMember?.shgId === x.id : inUserScope({ clusterId: x.clusterId, shgId: x.id })
     );
-    const members = db.members.filter(
-      (m) =>
-        m.organizationId === orgId &&
-        canAccessScopeRecord(viewPerm.scope, currentMembership, { clusterId: m.clusterId, shgId: m.shgId, memberId: m.id })
+    const members = orgMembers.filter((m) =>
+      inUserScope({ clusterId: m.clusterId, shgId: m.shgId, memberId: m.id })
     );
     const txs = db.transactions.filter(
-      (tx) =>
-        tx.organizationId === orgId &&
-        canAccessScopeRecord(viewPerm.scope, currentMembership, { clusterId: tx.clusterId, shgId: tx.shgId, memberId: tx.memberId })
+      (tx) => tx.organizationId === orgId && inUserScope(tx)
     );
     const savings = db.savingsEntries.filter(
-      (s) =>
-        s.organizationId === orgId &&
-        canAccessScopeRecord(viewPerm.scope, currentMembership, { clusterId: s.clusterId, shgId: s.shgId, memberId: s.memberId })
+      (x) => x.organizationId === orgId && inUserScope(x)
     );
-    const loans = db.loans.filter(
-      (l) =>
-        l.organizationId === orgId &&
-        canAccessScopeRecord(viewPerm.scope, currentMembership, { clusterId: l.clusterId, shgId: l.shgId, memberId: l.memberId })
+    const loans = db.loans.filter((l) => l.organizationId === orgId && inUserScope(l));
+    const repayments = db.loanRepayments.filter(
+      (r) => r.organizationId === orgId && inUserScope(r)
     );
-    const repayments = db.loanRepayments.filter((r) => r.organizationId === orgId);
-    const fds = db.fixedDeposits.filter((f) => f.organizationId === orgId);
-    const dividends = db.dividends.filter((d) => d.organizationId === orgId);
+    const fds = db.fixedDeposits.filter((f) => f.organizationId === orgId && inUserScope(f));
+    const dividends = db.dividends.filter((d) => d.organizationId === orgId && inUserScope(d));
+    const expenses = db.expenses.filter((e) => e.organizationId === orgId && inUserScope(e));
     const templates = db.reportTemplates.filter((rt) => rt.organizationId === orgId);
 
+    // Invalid range is an error state (content hidden below), never
+    // silently widened to all-time by dropping the dates.
     const scopeFilter = {
       clusterId: filterClusterId || undefined,
       shgId: filterShgId || undefined,
       memberId: filterMemberId || undefined,
-      fromDate: invalidDateRange ? undefined : effectiveRange.fromDate,
-      toDate: invalidDateRange ? undefined : effectiveRange.toDate,
+      fromDate: effectiveRange.fromDate,
+      toDate: effectiveRange.toDate,
       shgs,
     };
 
     const statements = deriveFinancialStatements(accounts, txs, scopeFilter);
-    const trialBalance = computeTrialBalance(accounts, txs, scopeFilter);
+    // Report A: Bazar trading flows separated from SHG heads (Bazar
+    // vouchers post as expense/other_receipt with bazar_* references).
+    const isBazarTx = (tx: (typeof txs)[number]) =>
+      Boolean(tx.referenceEntityType?.startsWith('bazar_'));
+    const rpShg = deriveFinancialStatements(
+      accounts,
+      txs.filter((tx) => !isBazarTx(tx)),
+      scopeFilter
+    ).receiptsAndPayments;
+    const rpBazar = deriveFinancialStatements(
+      accounts,
+      txs.filter(isBazarTx),
+      scopeFilter
+    ).receiptsAndPayments;
+    // Trial Balance = closing balances as of toDate (opening before
+    // fromDate + period movement), not period movement only.
+    const trialBalance = computeTrialBalance(accounts, txs, { ...scopeFilter, fromDate: undefined });
 
     return {
       accounts,
@@ -181,11 +241,14 @@ export const ReportsPage: React.FC<{ defaultTab?: string; defaultReport?: Report
       repayments,
       fds,
       dividends,
+      expenses,
       templates,
       statements,
+      rpShg,
+      rpBazar,
       trialBalance,
     };
-  }, [db, currentOrg, viewPerm.scope, currentMembership, filterClusterId, filterShgId, filterMemberId, effectiveRange, invalidDateRange]);
+  }, [db, currentOrg, viewPerm.scope, currentMembership, filterClusterId, filterShgId, filterMemberId, effectiveRange]);
 
   if (!currentOrg || !viewPerm.allowed || !data) return <AccessRestricted reason={viewPerm.reason} />;
 
@@ -236,11 +299,21 @@ export const ReportsPage: React.FC<{ defaultTab?: string; defaultReport?: Report
     csvRows: (string | number)[][];
   } => {
     const inPeriod = (dt: string) =>
-      invalidDateRange || ((!effectiveRange.fromDate || dt >= effectiveRange.fromDate) && (!effectiveRange.toDate || dt <= effectiveRange.toDate));
+      !invalidDateRange &&
+      (!effectiveRange.fromDate || dt >= effectiveRange.fromDate) &&
+      (!effectiveRange.toDate || dt <= effectiveRange.toDate);
+    // Register/stock reports are as-of the period end, not all-time.
+    const asOfPeriodEnd = (dt: string) =>
+      !invalidDateRange && (!effectiveRange.toDate || dt <= effectiveRange.toDate);
+    const disbursedLoan = (l: (typeof data.loans)[number]) =>
+      (l.status === 'active' || l.status === 'overdue' || l.status === 'closed') &&
+      asOfPeriodEnd(l.disbursementDate);
+    const outstandingLoan = (l: (typeof data.loans)[number]) =>
+      (l.status === 'active' || l.status === 'overdue') && asOfPeriodEnd(l.disbursementDate);
 
     switch (selectedReport) {
       case 'D': {
-        const rows = scopedShgs.map((s, idx) => ({
+        const rows = scopedShgs.filter((s) => asOfPeriodEnd(s.formationDate)).map((s, idx) => ({
           sr: idx + 1,
           code: s.code,
           name: renderLabel(s.nameEn, s.nameMr),
@@ -253,21 +326,21 @@ export const ReportsPage: React.FC<{ defaultTab?: string; defaultReport?: Report
           status: s.status,
         }));
         return {
-          title: 'D. SHG Registration Report',
+          title: i18n.t('ui.dShgRegistrationReport'),
           columns: [
-            { accessorKey: 'sr', header: 'Sr.' },
-            { accessorKey: 'code', header: 'SHG ID' },
-            { accessorKey: 'name', header: 'SHG Name' },
-            { accessorKey: 'cluster', header: 'Cluster' },
-            { accessorKey: 'date', header: 'Commencing Date' },
-            { accessorKey: 'village', header: 'Village' },
-            { accessorKey: 'bank', header: 'Bank' },
-            { accessorKey: 'saving', header: 'Monthly Saving (₹)' },
-            { accessorKey: 'members', header: 'Members' },
-            { accessorKey: 'status', header: 'Status', cell: ({ row }) => <StatusBadge status={String(row.original.status)} /> },
+            { accessorKey: 'sr', header: i18n.t('ui.sr') },
+            { accessorKey: 'code', header: i18n.t('ui.shgId') },
+            { accessorKey: 'name', header: i18n.t('ui.shgName') },
+            { accessorKey: 'cluster', header: i18n.t('ui.cluster') },
+            { accessorKey: 'date', header: i18n.t('ui.commencingDate') },
+            { accessorKey: 'village', header: i18n.t('ui.village') },
+            { accessorKey: 'bank', header: i18n.t('finance.bank') },
+            { accessorKey: 'saving', header: i18n.t('ui.monthlySaving7ae2') },
+            { accessorKey: 'members', header: i18n.t('dataSafety.members') },
+            { accessorKey: 'status', header: i18n.t('app.status'), cell: ({ row }) => <StatusBadge status={String(row.original.status)} /> },
           ],
           rows,
-          csvHeaders: ['Sr', 'SHG ID', 'SHG Name', 'Cluster', 'Commencing Date', 'Village', 'Bank', 'Monthly Saving', 'Members', 'Status'],
+          csvHeaders: ['Sr', i18n.t('ui.shgId'), i18n.t('ui.shgName'), i18n.t('ui.cluster'), i18n.t('ui.commencingDate'), i18n.t('ui.village'), i18n.t('finance.bank'), i18n.t('ui.monthlySaving'), i18n.t('dataSafety.members'), i18n.t('app.status')],
           csvRows: rows.map((r) => [r.sr, r.code, r.name, r.cluster, r.date, r.village, r.bank, r.saving, r.members, r.status]),
         };
       }
@@ -280,28 +353,28 @@ export const ReportsPage: React.FC<{ defaultTab?: string; defaultReport?: Report
           district: c.district,
           coordinator: c.coordinatorName,
           mobile: c.coordinatorMobile,
-          shgs: data.shgs.filter((s) => s.clusterId === c.id).length,
+          shgs: data.shgs.filter((s) => s.clusterId === c.id && asOfPeriodEnd(s.formationDate)).length,
           status: c.status,
         }));
         return {
-          title: 'E. Cluster Registration Report',
+          title: i18n.t('ui.eClusterRegistrationReport'),
           columns: [
-            { accessorKey: 'sr', header: 'Sr.' },
-            { accessorKey: 'code', header: 'Cluster ID' },
-            { accessorKey: 'name', header: 'Cluster Name' },
-            { accessorKey: 'block', header: 'Block' },
-            { accessorKey: 'district', header: 'District' },
-            { accessorKey: 'coordinator', header: 'Coordinator' },
-            { accessorKey: 'shgs', header: 'SHGs' },
-            { accessorKey: 'status', header: 'Status', cell: ({ row }) => <StatusBadge status={String(row.original.status)} /> },
+            { accessorKey: 'sr', header: i18n.t('ui.sr') },
+            { accessorKey: 'code', header: i18n.t('ui.clusterId') },
+            { accessorKey: 'name', header: i18n.t('ui.clusterNamed6ed') },
+            { accessorKey: 'block', header: i18n.t('ui.block') },
+            { accessorKey: 'district', header: i18n.t('ui.district') },
+            { accessorKey: 'coordinator', header: i18n.t('ui.coordinator') },
+            { accessorKey: 'shgs', header: i18n.t('ui.shgs') },
+            { accessorKey: 'status', header: i18n.t('app.status'), cell: ({ row }) => <StatusBadge status={String(row.original.status)} /> },
           ],
           rows,
-          csvHeaders: ['Sr', 'Cluster ID', 'Cluster Name', 'Block', 'District', 'Coordinator', 'Mobile', 'SHGs', 'Status'],
+          csvHeaders: ['Sr', i18n.t('ui.clusterId'), i18n.t('ui.clusterNamed6ed'), i18n.t('ui.block'), i18n.t('ui.district'), i18n.t('ui.coordinator'), i18n.t('ui.mobile'), i18n.t('ui.shgs'), i18n.t('app.status')],
           csvRows: rows.map((r) => [r.sr, r.code, r.name, r.block, r.district, r.coordinator, r.mobile, r.shgs, r.status]),
         };
       }
       case 'F': {
-        const rows = scopedShgs.map((s, idx) => {
+        const rows = scopedShgs.filter((s) => asOfPeriodEnd(s.formationDate)).map((s, idx) => {
           const cl = data.clusters.find((c) => c.id === s.clusterId);
           return {
             sr: idx + 1,
@@ -314,18 +387,18 @@ export const ReportsPage: React.FC<{ defaultTab?: string; defaultReport?: Report
           };
         });
         return {
-          title: 'F. Cluster-wise SHG Report',
+          title: i18n.t('ui.fClusterWiseShgReport'),
           columns: [
-            { accessorKey: 'sr', header: 'Sr.' },
-            { accessorKey: 'cluster', header: 'Cluster' },
-            { accessorKey: 'shgCode', header: 'SHG ID' },
-            { accessorKey: 'shgName', header: 'SHG Name' },
-            { accessorKey: 'village', header: 'Village' },
-            { accessorKey: 'members', header: 'Members' },
-            { accessorKey: 'status', header: 'Status', cell: ({ row }) => <StatusBadge status={String(row.original.status)} /> },
+            { accessorKey: 'sr', header: i18n.t('ui.sr') },
+            { accessorKey: 'cluster', header: i18n.t('ui.cluster') },
+            { accessorKey: 'shgCode', header: i18n.t('ui.shgId') },
+            { accessorKey: 'shgName', header: i18n.t('ui.shgName') },
+            { accessorKey: 'village', header: i18n.t('ui.village') },
+            { accessorKey: 'members', header: i18n.t('dataSafety.members') },
+            { accessorKey: 'status', header: i18n.t('app.status'), cell: ({ row }) => <StatusBadge status={String(row.original.status)} /> },
           ],
           rows,
-          csvHeaders: ['Sr', 'Cluster', 'SHG ID', 'SHG Name', 'Village', 'Members', 'Status'],
+          csvHeaders: ['Sr', i18n.t('ui.cluster'), i18n.t('ui.shgId'), i18n.t('ui.shgName'), i18n.t('ui.village'), i18n.t('dataSafety.members'), i18n.t('app.status')],
           csvRows: rows.map((r) => [r.sr, r.cluster, r.shgCode, r.shgName, r.village, r.members, r.status]),
         };
       }
@@ -334,8 +407,8 @@ export const ReportsPage: React.FC<{ defaultTab?: string; defaultReport?: Report
           const periodSav = data.savings
             .filter((s) => s.memberId === m.id && s.status === 'posted' && inPeriod(s.entryDate))
             .reduce((a, b) => a + (b.entryType === 'withdrawal' ? -b.amountPaise : b.amountPaise), 0);
-          const totalSav = m.openingSavingsPaise + data.savings.filter((s) => s.memberId === m.id && s.status === 'posted').reduce((a, b) => a + (b.entryType === 'withdrawal' ? -b.amountPaise : b.amountPaise), 0);
-          const outLoan = data.loans.filter((l) => l.memberId === m.id && l.status === 'active').reduce((a, b) => a + b.outstandingPrincipalPaise, 0);
+          const totalSav = m.openingSavingsPaise + data.savings.filter((s) => s.memberId === m.id && s.status === 'posted' && asOfPeriodEnd(s.entryDate)).reduce((a, b) => a + (b.entryType === 'withdrawal' ? -b.amountPaise : b.amountPaise), 0);
+          const outLoan = data.loans.filter((l) => l.memberId === m.id && outstandingLoan(l)).reduce((a, b) => a + b.outstandingPrincipalPaise, 0);
           return {
             sr: idx + 1,
             code: m.memberCode,
@@ -347,25 +420,25 @@ export const ReportsPage: React.FC<{ defaultTab?: string; defaultReport?: Report
           };
         });
         return {
-          title: 'G. Member-wise Consolidated Report',
+          title: i18n.t('ui.gMemberWiseConsolidatedReport'),
           columns: [
-            { accessorKey: 'sr', header: 'Sr.' },
-            { accessorKey: 'code', header: 'Member ID' },
-            { accessorKey: 'name', header: 'Member Name' },
-            { accessorKey: 'shg', header: 'SHG' },
-            { accessorKey: 'periodSav', header: 'Period Savings (₹)' },
-            { accessorKey: 'totalSav', header: 'Closing Savings (₹)' },
-            { accessorKey: 'outLoan', header: 'Outstanding Loan (₹)' },
+            { accessorKey: 'sr', header: i18n.t('ui.sr') },
+            { accessorKey: 'code', header: i18n.t('ui.memberId') },
+            { accessorKey: 'name', header: i18n.t('ui.memberName9349') },
+            { accessorKey: 'shg', header: i18n.t('ui.shg') },
+            { accessorKey: 'periodSav', header: i18n.t('ui.periodSavings') },
+            { accessorKey: 'totalSav', header: i18n.t('ui.closingSavings') },
+            { accessorKey: 'outLoan', header: i18n.t('ui.outstandingLoan') },
           ],
           rows,
-          csvHeaders: ['Sr', 'Member ID', 'Member Name', 'SHG', 'Period Savings (INR)', 'Closing Savings (INR)', 'Outstanding Loan (INR)'],
+          csvHeaders: ['Sr', i18n.t('ui.memberId'), i18n.t('ui.memberName9349'), i18n.t('ui.shg'), i18n.t('ui.periodSavingsInr'), i18n.t('ui.closingSavingsInr'), i18n.t('ui.outstandingLoanInr')],
           csvRows: rows.map((r) => [r.sr, r.code, r.name, r.shg, r.periodSav, r.totalSav, r.outLoan]),
         };
       }
       case 'H': {
         const rows = scopedClusters.map((c, idx) => {
           const sav = data.savings.filter((s) => s.clusterId === c.id && s.status === 'posted' && inPeriod(s.entryDate)).reduce((a, b) => a + (b.entryType === 'withdrawal' ? -b.amountPaise : b.amountPaise), 0);
-          const ln = data.loans.filter((l) => l.clusterId === c.id && l.status === 'active').reduce((a, b) => a + b.outstandingPrincipalPaise, 0);
+          const ln = data.loans.filter((l) => l.clusterId === c.id && outstandingLoan(l)).reduce((a, b) => a + b.outstandingPrincipalPaise, 0);
           return {
             sr: idx + 1,
             code: c.code,
@@ -377,27 +450,27 @@ export const ReportsPage: React.FC<{ defaultTab?: string; defaultReport?: Report
           };
         });
         return {
-          title: 'H. Cluster-wise Consolidated Report',
+          title: i18n.t('ui.hClusterWiseConsolidatedReport'),
           columns: [
-            { accessorKey: 'sr', header: 'Sr.' },
-            { accessorKey: 'code', header: 'Code' },
-            { accessorKey: 'name', header: 'Cluster' },
-            { accessorKey: 'shgs', header: 'SHGs' },
-            { accessorKey: 'members', header: 'Members' },
-            { accessorKey: 'savings', header: 'Period Savings (₹)' },
-            { accessorKey: 'loans', header: 'Outstanding Loans (₹)' },
+            { accessorKey: 'sr', header: i18n.t('ui.sr') },
+            { accessorKey: 'code', header: i18n.t('ui.code') },
+            { accessorKey: 'name', header: i18n.t('ui.cluster') },
+            { accessorKey: 'shgs', header: i18n.t('ui.shgs') },
+            { accessorKey: 'members', header: i18n.t('dataSafety.members') },
+            { accessorKey: 'savings', header: i18n.t('ui.periodSavings') },
+            { accessorKey: 'loans', header: i18n.t('ui.outstandingLoans') },
           ],
           rows,
-          csvHeaders: ['Sr', 'Code', 'Cluster', 'SHGs', 'Members', 'Period Savings (INR)', 'Outstanding Loans (INR)'],
+          csvHeaders: ['Sr', i18n.t('ui.code'), i18n.t('ui.cluster'), i18n.t('ui.shgs'), i18n.t('dataSafety.members'), i18n.t('ui.periodSavingsInr'), i18n.t('ui.outstandingLoansInr')],
           csvRows: rows.map((r) => [r.sr, r.code, r.name, r.shgs, r.members, r.savings, r.loans]),
         };
       }
       case 'I': {
         const rows = scopedShgs.map((s, idx) => {
           const shgMbrs = data.members.filter((m) => m.shgId === s.id);
-          const sav = shgMbrs.reduce((a, m) => a + m.openingSavingsPaise, 0) + data.savings.filter((e) => e.shgId === s.id && e.status === 'posted').reduce((a, b) => a + (b.entryType === 'withdrawal' ? -b.amountPaise : b.amountPaise), 0);
-          const ln = data.loans.filter((l) => l.shgId === s.id && l.status === 'active').reduce((a, b) => a + b.outstandingPrincipalPaise, 0);
-          const intPaid = data.loans.filter((l) => l.shgId === s.id).reduce((a, b) => a + b.totalInterestPaidPaise, 0);
+          const sav = shgMbrs.reduce((a, m) => a + m.openingSavingsPaise, 0) + data.savings.filter((e) => e.shgId === s.id && e.status === 'posted' && asOfPeriodEnd(e.entryDate)).reduce((a, b) => a + (b.entryType === 'withdrawal' ? -b.amountPaise : b.amountPaise), 0);
+          const ln = data.loans.filter((l) => l.shgId === s.id && outstandingLoan(l)).reduce((a, b) => a + b.outstandingPrincipalPaise, 0);
+          const intPaid = data.repayments.filter((r) => r.shgId === s.id && inPeriod(r.repaymentDate)).reduce((a, b) => a + b.interestPaise, 0);
           return {
             sr: idx + 1,
             code: s.code,
@@ -409,58 +482,73 @@ export const ReportsPage: React.FC<{ defaultTab?: string; defaultReport?: Report
           };
         });
         return {
-          title: 'I. SHG-wise Consolidated Report',
+          title: i18n.t('ui.iShgWiseConsolidatedReport'),
           columns: [
-            { accessorKey: 'sr', header: 'Sr.' },
-            { accessorKey: 'code', header: 'SHG ID' },
-            { accessorKey: 'name', header: 'SHG Name' },
-            { accessorKey: 'members', header: 'Members' },
-            { accessorKey: 'savings', header: 'Total Savings (₹)' },
-            { accessorKey: 'loans', header: 'Outstanding Loans (₹)' },
-            { accessorKey: 'interest', header: 'Interest Collected (₹)' },
+            { accessorKey: 'sr', header: i18n.t('ui.sr') },
+            { accessorKey: 'code', header: i18n.t('ui.shgId') },
+            { accessorKey: 'name', header: i18n.t('ui.shgName') },
+            { accessorKey: 'members', header: i18n.t('dataSafety.members') },
+            { accessorKey: 'savings', header: i18n.t('ui.totalSavings') },
+            { accessorKey: 'loans', header: i18n.t('ui.outstandingLoans') },
+            { accessorKey: 'interest', header: i18n.t('ui.interestCollectedInPeriod') },
           ],
           rows,
-          csvHeaders: ['Sr', 'SHG ID', 'SHG Name', 'Members', 'Total Savings (INR)', 'Outstanding Loans (INR)', 'Interest Collected (INR)'],
+          csvHeaders: ['Sr', i18n.t('ui.shgId'), i18n.t('ui.shgName'), i18n.t('dataSafety.members'), i18n.t('ui.totalSavingsInr'), i18n.t('ui.outstandingLoansInr'), i18n.t('ui.interestCollectedInPeriodInr')],
           csvRows: rows.map((r) => [r.sr, r.code, r.name, r.members, r.savings, r.loans, r.interest]),
         };
       }
       case 'J': {
         const ah = data.accounts.find((a) => a.id === ledgerAccountId) || data.accounts[0];
         const hist = ah
-          ? computeAccountLedgerHistory(ah, data.accounts, data.txs, {
+          ? computeAccountLedgerHistory(
+              ah,
+              data.accounts,
+              data.txs.filter((tx) => !filterClusterId || tx.clusterId === filterClusterId),
+              {
               includeSubAccounts: true,
               shgId: filterShgId || undefined,
               memberId: filterMemberId || undefined,
-              fromDate: effectiveRange.fromDate,
-              toDate: effectiveRange.toDate,
-            })
+                fromDate: effectiveRange.fromDate,
+                toDate: effectiveRange.toDate,
+              }
+            )
           : { openingBalancePaise: 0, rows: [], totalDebitPaise: 0, totalCreditPaise: 0, closingBalancePaise: 0 };
-        const rows = hist.rows.map((r) => ({
+        const rows = [
+          {
+            date: effectiveRange.fromDate,
+            voucher: 'OPENING',
+            description: i18n.t('ui.openingBalancePostingsBefore'),
+            debit: 0,
+            credit: 0,
+            balance: hist.openingBalancePaise / 100,
+          },
+          ...hist.rows.map((r) => ({
           date: r.date,
           voucher: r.voucherNumber,
           description: r.description,
           debit: r.debitPaise / 100,
           credit: r.creditPaise / 100,
-          balance: r.runningBalancePaise / 100,
-        }));
+            balance: r.runningBalancePaise / 100,
+          })),
+        ];
         return {
           title: `J. Micro-Bank Account Ledger — ${ah ? `${ah.code} ${renderLabel(ah.nameEn, ah.nameMr)}` : ''}`,
           columns: [
-            { accessorKey: 'date', header: 'Date' },
-            { accessorKey: 'voucher', header: 'Voucher' },
-            { accessorKey: 'description', header: 'Description' },
-            { accessorKey: 'debit', header: 'Debit (Dr)' },
-            { accessorKey: 'credit', header: 'Credit (Cr)' },
-            { accessorKey: 'balance', header: 'Balance (₹)' },
+            { accessorKey: 'date', header: i18n.t('app.date') },
+            { accessorKey: 'voucher', header: i18n.t('ui.voucher') },
+            { accessorKey: 'description', header: i18n.t('ui.description') },
+            { accessorKey: 'debit', header: i18n.t('ui.debitDr') },
+            { accessorKey: 'credit', header: i18n.t('ui.creditCr') },
+            { accessorKey: 'balance', header: i18n.t('ui.balance635b') },
           ],
           rows,
-          csvHeaders: ['Date', 'Voucher', 'Description', 'Debit (Dr)', 'Credit (Cr)', 'Balance (INR)'],
+          csvHeaders: [i18n.t('app.date'), i18n.t('ui.voucher'), i18n.t('ui.description'), i18n.t('ui.debitDr'), i18n.t('ui.creditCr'), 'Balance (INR)'],
           csvRows: rows.map((r) => [r.date, r.voucher, r.description, r.debit, r.credit, r.balance]),
         };
       }
       case 'K': {
         const rows = data.savings
-          .filter((s) => (!filterClusterId || s.clusterId === filterClusterId) && (!filterShgId || s.shgId === filterShgId) && (!filterMemberId || s.memberId === filterMemberId) && inPeriod(s.entryDate))
+          .filter((s) => s.status === 'posted' && (!filterClusterId || s.clusterId === filterClusterId) && (!filterShgId || s.shgId === filterShgId) && (!filterMemberId || s.memberId === filterMemberId) && inPeriod(s.entryDate))
           .map((s) => {
             const m = data.members.find((x) => x.id === s.memberId);
             return {
@@ -474,24 +562,24 @@ export const ReportsPage: React.FC<{ defaultTab?: string; defaultReport?: Report
             };
           });
         return {
-          title: 'K. Member Savings Report',
+          title: i18n.t('ui.kMemberSavingsReport'),
           columns: [
-            { accessorKey: 'date', header: 'Date' },
-            { accessorKey: 'member', header: 'Member' },
+            { accessorKey: 'date', header: i18n.t('app.date') },
+            { accessorKey: 'member', header: i18n.t('ui.member') },
             { accessorKey: 'fy', header: 'FY' },
-            { accessorKey: 'type', header: 'Type' },
-            { accessorKey: 'mode', header: 'Mode' },
-            { accessorKey: 'amount', header: 'Amount (₹)' },
-            { accessorKey: 'status', header: 'Status', cell: ({ row }) => <StatusBadge status={String(row.original.status)} /> },
+            { accessorKey: 'type', header: i18n.t('ui.type') },
+            { accessorKey: 'mode', header: i18n.t('ui.mode') },
+            { accessorKey: 'amount', header: i18n.t('ui.amounteea8') },
+            { accessorKey: 'status', header: i18n.t('app.status'), cell: ({ row }) => <StatusBadge status={String(row.original.status)} /> },
           ],
           rows,
-          csvHeaders: ['Date', 'Member', 'FY', 'Type', 'Mode', 'Amount (INR)', 'Status'],
+          csvHeaders: [i18n.t('app.date'), i18n.t('ui.member'), 'FY', i18n.t('ui.type'), i18n.t('ui.mode'), 'Amount (INR)', i18n.t('app.status')],
           csvRows: rows.map((r) => [r.date, r.member, r.fy, r.type, r.mode, r.amount, r.status]),
         };
       }
       case 'L': {
         const rows = data.loans
-          .filter((l) => (!filterClusterId || l.clusterId === filterClusterId) && (!filterShgId || l.shgId === filterShgId) && (!filterMemberId || l.memberId === filterMemberId))
+          .filter((l) => disbursedLoan(l) && (!filterClusterId || l.clusterId === filterClusterId) && (!filterShgId || l.shgId === filterShgId) && (!filterMemberId || l.memberId === filterMemberId))
           .map((l) => {
             const m = data.members.find((x) => x.id === l.memberId);
             return {
@@ -505,50 +593,54 @@ export const ReportsPage: React.FC<{ defaultTab?: string; defaultReport?: Report
             };
           });
         return {
-          title: 'L. Member Loan Report',
+          title: i18n.t('ui.lMemberLoanReport'),
           columns: [
-            { accessorKey: 'loanNumber', header: 'Loan No' },
-            { accessorKey: 'member', header: 'Member' },
-            { accessorKey: 'purpose', header: 'Purpose' },
-            { accessorKey: 'principal', header: 'Principal (₹)' },
-            { accessorKey: 'outstanding', header: 'Outstanding (₹)' },
-            { accessorKey: 'interestPaid', header: 'Interest Paid (₹)' },
-            { accessorKey: 'status', header: 'Status', cell: ({ row }) => <StatusBadge status={String(row.original.status)} /> },
+            { accessorKey: 'loanNumber', header: i18n.t('ui.loanNo') },
+            { accessorKey: 'member', header: i18n.t('ui.member') },
+            { accessorKey: 'purpose', header: i18n.t('ui.purpose') },
+            { accessorKey: 'principal', header: i18n.t('ui.principal') },
+            { accessorKey: 'outstanding', header: i18n.t('ui.outstanding3876') },
+            { accessorKey: 'interestPaid', header: i18n.t('ui.interestPaid') },
+            { accessorKey: 'status', header: i18n.t('app.status'), cell: ({ row }) => <StatusBadge status={String(row.original.status)} /> },
           ],
           rows,
-          csvHeaders: ['Loan No', 'Member', 'Purpose', 'Principal (INR)', 'Outstanding (INR)', 'Interest Paid (INR)', 'Status'],
+          csvHeaders: [i18n.t('ui.loanNo'), i18n.t('ui.member'), i18n.t('ui.purpose'), 'Principal (INR)', 'Outstanding (INR)', i18n.t('ui.interestPaidInr'), i18n.t('app.status')],
           csvRows: rows.map((r) => [r.loanNumber, r.member, r.purpose, r.principal, r.outstanding, r.interestPaid, r.status]),
         };
       }
       case 'M': {
         const rows = data.txs
-          .filter((tx) => (tx.paymentMode === 'bank' || tx.paymentMode === 'upi' || tx.paymentMode === 'cheque') && (!filterShgId || tx.shgId === filterShgId) && inPeriod(tx.transactionDate))
+          .filter((tx) => (tx.status === 'posted' || tx.status === 'reversed') && (tx.paymentMode === 'bank' || tx.paymentMode === 'upi' || tx.paymentMode === 'cheque') && (!filterClusterId || tx.clusterId === filterClusterId) && (!filterShgId || tx.shgId === filterShgId) && (!filterMemberId || tx.memberId === filterMemberId) && inPeriod(tx.transactionDate))
           .map((tx) => ({
             date: tx.transactionDate,
             voucher: tx.voucherNumber,
             mode: tx.paymentMode.toUpperCase(),
             narration: tx.narration,
             amount: tx.amountPaise / 100,
-            reconciled: tx.reconciled ? 'Reconciled' : 'Pending',
+            reconciled: tx.reconciled ? i18n.t('ui.reconciled') : i18n.t('app.pending'),
           }));
         return {
-          title: 'M. Bank Transactions Report',
+          title: i18n.t('ui.mBankTransactionsReport'),
           columns: [
-            { accessorKey: 'date', header: 'Date' },
-            { accessorKey: 'voucher', header: 'Voucher' },
-            { accessorKey: 'mode', header: 'Mode' },
-            { accessorKey: 'narration', header: 'Particulars' },
-            { accessorKey: 'amount', header: 'Amount (₹)' },
-            { accessorKey: 'reconciled', header: 'Reconciliation' },
+            { accessorKey: 'date', header: i18n.t('app.date') },
+            { accessorKey: 'voucher', header: i18n.t('ui.voucher') },
+            { accessorKey: 'mode', header: i18n.t('ui.mode') },
+            { accessorKey: 'narration', header: i18n.t('ui.particulars') },
+            { accessorKey: 'amount', header: i18n.t('ui.amounteea8') },
+            { accessorKey: 'reconciled', header: i18n.t('ui.reconciliation') },
           ],
           rows,
-          csvHeaders: ['Date', 'Voucher', 'Mode', 'Particulars', 'Amount (INR)', 'Reconciliation'],
+          csvHeaders: [i18n.t('app.date'), i18n.t('ui.voucher'), i18n.t('ui.mode'), i18n.t('ui.particulars'), 'Amount (INR)', i18n.t('ui.reconciliation')],
           csvRows: rows.map((r) => [r.date, r.voucher, r.mode, r.narration, r.amount, r.reconciled]),
         };
       }
       case 'N': {
         const rows = data.repayments
-          .filter((r) => (!filterShgId || r.shgId === filterShgId) && (!filterMemberId || r.memberId === filterMemberId) && inPeriod(r.repaymentDate))
+          .filter((r) => {
+            const linkedTx = r.transactionId ? data.txs.find((tx) => tx.id === r.transactionId) : undefined;
+            const postedOk = !r.transactionId || (linkedTx && (linkedTx.status === 'posted' || linkedTx.status === 'reversed'));
+            return postedOk && (!filterClusterId || r.clusterId === filterClusterId) && (!filterShgId || r.shgId === filterShgId) && (!filterMemberId || r.memberId === filterMemberId) && inPeriod(r.repaymentDate);
+          })
           .map((r) => {
             const m = data.members.find((x) => x.id === r.memberId);
             return {
@@ -561,23 +653,23 @@ export const ReportsPage: React.FC<{ defaultTab?: string; defaultReport?: Report
             };
           });
         return {
-          title: 'N. Interest Collection Report',
+          title: i18n.t('ui.nInterestCollectionReport'),
           columns: [
-            { accessorKey: 'date', header: 'Date' },
-            { accessorKey: 'member', header: 'Member' },
-            { accessorKey: 'principal', header: 'Principal (₹)' },
-            { accessorKey: 'interest', header: 'Interest (₹)' },
-            { accessorKey: 'penalty', header: 'Penalty (₹)' },
-            { accessorKey: 'total', header: 'Total (₹)' },
+            { accessorKey: 'date', header: i18n.t('app.date') },
+            { accessorKey: 'member', header: i18n.t('ui.member') },
+            { accessorKey: 'principal', header: i18n.t('ui.principal') },
+            { accessorKey: 'interest', header: i18n.t('ui.interest') },
+            { accessorKey: 'penalty', header: i18n.t('ui.penalty') },
+            { accessorKey: 'total', header: i18n.t('ui.total') },
           ],
           rows,
-          csvHeaders: ['Date', 'Member', 'Principal (INR)', 'Interest (INR)', 'Penalty (INR)', 'Total (INR)'],
+          csvHeaders: [i18n.t('app.date'), i18n.t('ui.member'), 'Principal (INR)', 'Interest (INR)', 'Penalty (INR)', 'Total (INR)'],
           csvRows: rows.map((r) => [r.date, r.member, r.principal, r.interest, r.penalty, r.total]),
         };
       }
       case 'O': {
         const rows = data.fds
-          .filter((f) => (!filterShgId || f.shgId === filterShgId))
+          .filter((f) => asOfPeriodEnd(f.startDate) && (!filterClusterId || f.clusterId === filterClusterId) && (!filterShgId || f.shgId === filterShgId))
           .map((f) => ({
             fdNumber: f.fdNumber,
             bank: f.bankName,
@@ -589,29 +681,36 @@ export const ReportsPage: React.FC<{ defaultTab?: string; defaultReport?: Report
             status: f.status,
           }));
         return {
-          title: 'O. Fixed Deposit Report',
+          title: i18n.t('ui.oFixedDepositReport'),
           columns: [
-            { accessorKey: 'fdNumber', header: 'FD Number' },
-            { accessorKey: 'bank', header: 'Bank' },
-            { accessorKey: 'principal', header: 'Principal (₹)' },
-            { accessorKey: 'rate', header: 'Rate %' },
-            { accessorKey: 'startDate', header: 'Start Date' },
-            { accessorKey: 'maturityDate', header: 'Maturity Date' },
-            { accessorKey: 'maturityAmount', header: 'Maturity Value (₹)' },
-            { accessorKey: 'status', header: 'Status', cell: ({ row }) => <StatusBadge status={String(row.original.status)} /> },
+            { accessorKey: 'fdNumber', header: i18n.t('ui.fdNumber') },
+            { accessorKey: 'bank', header: i18n.t('finance.bank') },
+            { accessorKey: 'principal', header: i18n.t('ui.principal') },
+            { accessorKey: 'rate', header: i18n.t('ui.rate5985') },
+            { accessorKey: 'startDate', header: i18n.t('ui.startDate') },
+            { accessorKey: 'maturityDate', header: i18n.t('finance.maturityDate') },
+            { accessorKey: 'maturityAmount', header: i18n.t('ui.maturityValue') },
+            { accessorKey: 'status', header: i18n.t('app.status'), cell: ({ row }) => <StatusBadge status={String(row.original.status)} /> },
           ],
           rows,
-          csvHeaders: ['FD Number', 'Bank', 'Principal (INR)', 'Rate %', 'Start Date', 'Maturity Date', 'Maturity Value (INR)', 'Status'],
+          csvHeaders: [i18n.t('ui.fdNumber'), i18n.t('finance.bank'), 'Principal (INR)', i18n.t('ui.rate5985'), i18n.t('ui.startDate'), i18n.t('finance.maturityDate'), i18n.t('ui.maturityValueInr'), i18n.t('app.status')],
           csvRows: rows.map((r) => [r.fdNumber, r.bank, r.principal, r.rate, r.startDate, r.maturityDate, r.maturityAmount, r.status]),
         };
       }
-      case 'P':
-      default: {
+      case 'P': {
         const rows = data.dividends
-          .filter((d) => !filterShgId || d.shgId === filterShgId)
+          .filter(
+            (d) =>
+              d.status === 'distributed' &&
+              inPeriod(d.distributionDate) &&
+              (!filterClusterId || d.clusterId === filterClusterId || data.shgs.find((s) => s.id === d.shgId)?.clusterId === filterClusterId) &&
+              (!filterShgId || d.shgId === filterShgId)
+          )
           .flatMap((d) => {
             const shg = data.shgs.find((s) => s.id === d.shgId);
-            return d.payouts.map((p) => ({
+            return d.payouts
+              .filter((p) => !filterMemberId || p.memberId === filterMemberId)
+              .map((p) => ({
               fy: d.financialYear,
               date: d.distributionDate,
               shg: shg ? renderLabel(shg.nameEn, shg.nameMr) : d.shgId,
@@ -622,21 +721,25 @@ export const ReportsPage: React.FC<{ defaultTab?: string; defaultReport?: Report
             }));
           });
         return {
-          title: 'P. Dividend Report',
+          title: i18n.t('ui.pDividendReport'),
           columns: [
             { accessorKey: 'fy', header: 'FY' },
-            { accessorKey: 'date', header: 'Date' },
-            { accessorKey: 'shg', header: 'SHG' },
-            { accessorKey: 'member', header: 'Member' },
-            { accessorKey: 'savings', header: 'Savings Base (₹)' },
-            { accessorKey: 'dividend', header: 'Dividend Paid (₹)' },
-            { accessorKey: 'status', header: 'Status', cell: ({ row }) => <StatusBadge status={String(row.original.status)} /> },
+            { accessorKey: 'date', header: i18n.t('app.date') },
+            { accessorKey: 'shg', header: i18n.t('ui.shg') },
+            { accessorKey: 'member', header: i18n.t('ui.member') },
+            { accessorKey: 'savings', header: i18n.t('ui.savingsBase') },
+            { accessorKey: 'dividend', header: i18n.t('ui.dividendPaid') },
+            { accessorKey: 'status', header: i18n.t('app.status'), cell: ({ row }) => <StatusBadge status={String(row.original.status)} /> },
           ],
           rows,
-          csvHeaders: ['FY', 'Date', 'SHG', 'Member', 'Savings Base (INR)', 'Dividend Paid (INR)', 'Status'],
+          csvHeaders: ['FY', i18n.t('app.date'), i18n.t('ui.shg'), i18n.t('ui.member'), i18n.t('ui.savingsBaseInr'), i18n.t('ui.dividendPaidInr'), i18n.t('app.status')],
           csvRows: rows.map((r) => [r.fy, r.date, r.shg, r.member, r.savings, r.dividend, r.status]),
         };
       }
+      default:
+        // A-C are statements-tab reports; never substitute another
+        // report's rows (previously Dividend) under their highlight.
+        return { title: i18n.t('ui.selectAReportDP'), columns: [], rows: [], csvHeaders: [], csvRows: [] };
     }
   };
 
@@ -652,19 +755,47 @@ export const ReportsPage: React.FC<{ defaultTab?: string; defaultReport?: Report
   };
 
   const builderRows: Record<string, unknown>[] = (() => {
+    const inRange = (dt: string) =>
+      !invalidDateRange && dt >= effectiveRange.fromDate && dt <= effectiveRange.toDate;
+    const inFilters = (r: { clusterId?: string; shgId?: string; memberId?: string }) =>
+      (!filterClusterId || r.clusterId === filterClusterId) &&
+      (!filterShgId || r.shgId === filterShgId) &&
+      (!filterMemberId || r.memberId === filterMemberId);
     switch (builderEntity) {
       case 'members': return scopedMembers as unknown as Record<string, unknown>[];
       case 'shgs': return scopedShgs as unknown as Record<string, unknown>[];
-      case 'savings': return data.savings as unknown as Record<string, unknown>[];
-      case 'loans': return data.loans as unknown as Record<string, unknown>[];
-      case 'transactions': return data.txs as unknown as Record<string, unknown>[];
-      case 'expenses': return db.expenses.filter((e) => e.organizationId === currentOrg.id) as unknown as Record<string, unknown>[];
+      case 'savings':
+        return data.savings.filter(
+          (x) => x.status === 'posted' && inFilters(x) && inRange(x.entryDate)
+        ) as unknown as Record<string, unknown>[];
+      case 'loans':
+        return data.loans.filter(
+          (l) =>
+            (l.status === 'active' || l.status === 'overdue' || l.status === 'closed') &&
+            inFilters(l) &&
+            l.disbursementDate <= effectiveRange.toDate &&
+            !invalidDateRange
+        ) as unknown as Record<string, unknown>[];
+      case 'transactions':
+        return data.txs.filter(
+          (tx) =>
+            (tx.status === 'posted' || tx.status === 'reversed') &&
+            inFilters(tx) &&
+            inRange(tx.transactionDate)
+        ) as unknown as Record<string, unknown>[];
+      case 'expenses':
+        return data.expenses.filter(
+          (e) =>
+            (e.status === 'posted' || e.status === 'approved') &&
+            inFilters(e) &&
+            inRange(e.expenseDate)
+        ) as unknown as Record<string, unknown>[];
     }
   })();
 
   const saveTemplate = () => {
     if (!templateName.trim()) {
-      notify('error', 'Enter a template name.');
+      notify('error', i18n.t('ui.enterATemplateName'));
       return;
     }
     const tpl: CustomReportTemplate = {
@@ -684,11 +815,41 @@ export const ReportsPage: React.FC<{ defaultTab?: string; defaultReport?: Report
       entityId: tpl.id,
       details: `Saved custom report template "${tpl.name}"`,
     });
-    notify('success', 'Report template saved.');
+    notify('success', i18n.t('ui.reportTemplateSaved'));
     setTemplateName('');
   };
 
+  // Closing trial-balance rows: net balance placed on its Dr/Cr side.
+  const trialRows = data.trialBalance.rows.map((r) => {
+    const debitSide =
+      r.accountHead.normalBalance === 'debit' ? r.netBalancePaise >= 0 : r.netBalancePaise < 0;
+    return {
+      ...r,
+      closingDebitPaise: debitSide ? Math.abs(r.netBalancePaise) : 0,
+      closingCreditPaise: debitSide ? 0 : Math.abs(r.netBalancePaise),
+    };
+  });
+  const trialClosingDebitPaise = trialRows.reduce((sum, r) => sum + r.closingDebitPaise, 0);
+  const trialClosingCreditPaise = trialRows.reduce((sum, r) => sum + r.closingCreditPaise, 0);
+  const trialIsBalanced = trialClosingDebitPaise === trialClosingCreditPaise;
+
   const rp = data.statements.receiptsAndPayments;
+  const labelOther = (line: { code: string; nameEn: string; nameMr: string; amountPaise: number }) =>
+    line.code === 'RP-99'
+      ? { ...line, nameEn: `Other Receipts/Payments (${line.nameEn})`, nameMr: `इतर (${line.nameMr})` }
+      : line;
+  const rpReceiptLines = [
+    ...data.rpShg.receipts.map(labelOther),
+    ...(data.rpBazar.totalReceiptsPaise !== 0
+      ? [{ code: 'BZ-R', nameEn: 'Bazar Trading Receipts (separate from SHG)', nameMr: 'बाजार व्यापार जमा (वेगळे)', amountPaise: data.rpBazar.totalReceiptsPaise }]
+      : []),
+  ];
+  const rpPaymentLines = [
+    ...data.rpShg.payments.map(labelOther),
+    ...(data.rpBazar.totalPaymentsPaise !== 0
+      ? [{ code: 'BZ-P', nameEn: 'Bazar Trading Payments (separate from SHG)', nameMr: 'बाजार व्यापार शोधन (वेगळे)', amountPaise: data.rpBazar.totalPaymentsPaise }]
+      : []),
+  ];
   const pl = data.statements.incomeAndExpenditure;
   const bs = data.statements.balanceSheet;
 
@@ -696,15 +857,15 @@ export const ReportsPage: React.FC<{ defaultTab?: string; defaultReport?: Report
     <div className="space-y-4">
       <PageHeader
         title={language === 'mr' ? 'आर्थिक अहवाल व पत्रके (Reports Hub)' : t('nav.reports')}
-        subtitle={`${language === 'mr' ? currentOrg.nameMr : currentOrg.nameEn} • Derived directly from posted double-entry ledger`}
+        subtitle={i18n.t('ui.derivedFromLedger', { org: language === 'mr' ? currentOrg.nameMr : currentOrg.nameEn })}
         badge={
           <div className="flex items-center gap-1.5">
             <Badge tone={bs.isBalanced ? 'green' : 'red'}>
               <CheckCircle2 className="w-3 h-3 mr-1" />
-              {bs.isBalanced ? 'Assets = Liabilities + Equity ✓' : 'Check Balance Sheet'}
+              {bs.isBalanced ? i18n.t('ui.assetsLiabilitiesEquity') : i18n.t('ui.checkBalanceSheet')}
             </Badge>
             <Badge tone={rp.reconciles ? 'green' : 'amber'}>
-              {rp.reconciles ? 'Cash/Bank Reconciled ✓' : 'Check Cash/Bank'}
+              {rp.reconciles ? i18n.t('ui.cashBankReconciled') : i18n.t('ui.checkCashBank')}
             </Badge>
           </div>
         }
@@ -724,17 +885,17 @@ export const ReportsPage: React.FC<{ defaultTab?: string; defaultReport?: Report
       {/* Global Period & Hierarchy Filter Bar */}
       <Card className="no-print">
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3">
-          <FormField label="Report Mode">
+          <FormField label={i18n.t('ui.reportMode')}>
             <select className={inputCls} value={periodMode} onChange={(e) => setPeriodMode(e.target.value as PeriodMode)}>
-              <option value="financial_year">Financial Year (Apr–Mar)</option>
-              <option value="monthly">Monthly Report</option>
-              <option value="yearly">Yearly Report</option>
-              <option value="periodical">Periodical (From – To)</option>
+              <option value="financial_year">{i18n.t('ui.financialYearAprMar')}</option>
+              <option value="monthly">{i18n.t('ui.monthlyReport')}</option>
+              <option value="yearly">{i18n.t('ui.yearlyReport')}</option>
+              <option value="periodical">{i18n.t('ui.periodicalFromTo')}</option>
             </select>
           </FormField>
 
           {periodMode === 'financial_year' && (
-            <FormField label="Financial Year">
+            <FormField label={i18n.t('ui.financialYear')}>
               <select className={inputCls} value={financialYear} onChange={(e) => setFinancialYear(e.target.value)}>
                 <option value="2026-27">FY 2026-27</option>
                 <option value="2025-26">FY 2025-26</option>
@@ -744,7 +905,7 @@ export const ReportsPage: React.FC<{ defaultTab?: string; defaultReport?: Report
           )}
 
           {periodMode === 'monthly' && (
-            <FormField label="Month">
+            <FormField label={i18n.t('ui.month')}>
               <select className={inputCls} value={selectedMonth} onChange={(e) => setSelectedMonth(Number(e.target.value))}>
                 {FY_MONTHS.map((fm) => (
                   <option key={fm.month} value={fm.month}>{language === 'mr' ? fm.labelMr : fm.labelEn} ({financialYear})</option>
@@ -754,7 +915,7 @@ export const ReportsPage: React.FC<{ defaultTab?: string; defaultReport?: Report
           )}
 
           {periodMode === 'yearly' && (
-            <FormField label="Calendar Year">
+            <FormField label={i18n.t('ui.calendarYear')}>
               <select className={inputCls} value={calendarYear} onChange={(e) => setCalendarYear(e.target.value)}>
                 <option value="2026">2026</option>
                 <option value="2025">2025</option>
@@ -765,34 +926,34 @@ export const ReportsPage: React.FC<{ defaultTab?: string; defaultReport?: Report
 
           {periodMode === 'periodical' && (
             <>
-              <FormField label="From Date">
+              <FormField label={i18n.t('ui.fromDate')}>
                 <input type="date" className={inputCls} value={customFrom} onChange={(e) => setCustomFrom(e.target.value)} />
               </FormField>
-              <FormField label="To Date">
+              <FormField label={i18n.t('ui.toDate')}>
                 <input type="date" className={inputCls} value={customTo} onChange={(e) => setCustomTo(e.target.value)} />
               </FormField>
             </>
           )}
 
-          <FormField label="Cluster Filter">
+          <FormField label={i18n.t('ui.clusterFilter')}>
             <select className={inputCls} value={filterClusterId} onChange={(e) => { setFilterClusterId(e.target.value); setFilterShgId(''); setFilterMemberId(''); }}>
-              <option value="">All Clusters</option>
+              <option value="">{i18n.t('ui.allClusters')}</option>
               {data.clusters.map((c) => <option key={c.id} value={c.id}>{c.code} — {language === 'mr' ? c.nameMr : c.nameEn}</option>)}
             </select>
           </FormField>
 
-          <FormField label="SHG Filter">
+          <FormField label={i18n.t('ui.shgFilter')}>
             <select className={inputCls} value={filterShgId} onChange={(e) => { setFilterShgId(e.target.value); setFilterMemberId(''); }}>
-              <option value="">All SHGs</option>
+              <option value="">{i18n.t('ui.allShgs')}</option>
               {data.shgs
                 .filter((s) => !filterClusterId || s.clusterId === filterClusterId)
                 .map((s) => <option key={s.id} value={s.id}>{s.code} — {language === 'mr' ? s.nameMr : s.nameEn}</option>)}
             </select>
           </FormField>
 
-          <FormField label="Member Filter">
+          <FormField label={i18n.t('ui.memberFilter')}>
             <select className={inputCls} value={filterMemberId} onChange={(e) => setFilterMemberId(e.target.value)}>
-              <option value="">All Members</option>
+              <option value="">{i18n.t('ui.allMembers')}</option>
               {data.members
                 .filter((m) => (!filterClusterId || m.clusterId === filterClusterId) && (!filterShgId || m.shgId === filterShgId))
                 .map((m) => <option key={m.id} value={m.id}>{m.memberCode} — {language === 'mr' ? m.fullNameMr : m.fullNameEn}</option>)}
@@ -803,7 +964,7 @@ export const ReportsPage: React.FC<{ defaultTab?: string; defaultReport?: Report
         {invalidDateRange && (
           <div className="mt-3 p-2.5 rounded-lg bg-rose-50 border border-rose-200 text-xs text-rose-800 flex items-center gap-2">
             <AlertCircle className="w-4 h-4 shrink-0" />
-            <span>Invalid date range: "From Date" cannot be later than "To Date".</span>
+            <span>{i18n.t('ui.invalidDateRangeFromDateCannotBeLaterThanToDate')}</span>
           </div>
         )}
       </Card>
@@ -816,7 +977,7 @@ export const ReportsPage: React.FC<{ defaultTab?: string; defaultReport?: Report
 
       <Tabs
         activeId={tab}
-        onChange={setTab}
+        onChange={handleTabChange}
         tabs={[
           { id: 'formats', label: language === 'mr' ? 'अधिकृत नमुने (Format 1–7)' : 'Official SHG Formats (1–7)' },
           { id: 'statements', label: language === 'mr' ? '३ प्रमुख आर्थिक पत्रके (Statements)' : 'SHG Financial Statements (R&P, P&L, Balance Sheet)' },
@@ -826,7 +987,19 @@ export const ReportsPage: React.FC<{ defaultTab?: string; defaultReport?: Report
         ]}
       />
 
-      {tab === 'formats' && (
+      {invalidDateRange && (
+        <Card>
+          <div className="flex items-center gap-2 text-sm text-rose-800">
+            <AlertCircle className="w-5 h-5 shrink-0" />
+            <span>
+              Invalid date range: From Date ({effectiveRange.fromDate}) is after To Date (
+              {effectiveRange.toDate}). No report is shown or exported until the range is fixed.
+            </span>
+          </div>
+        </Card>
+      )}
+
+      {!invalidDateRange && tab === 'formats' && (
         <OfficialShgFormatsView
           orgNameEn={currentOrg.nameEn}
           orgNameMr={currentOrg.nameMr}
@@ -851,17 +1024,23 @@ export const ReportsPage: React.FC<{ defaultTab?: string; defaultReport?: Report
           toDate={effectiveRange.toDate}
           language={language}
           bilingual={bilingual}
-          canExport={can('reports', 'export').allowed}
-          onExportDenied={() => notify('error', 'Your role does not have export permission for reports.')}
+          canExport={evaluateExportAccess(entitlementCtx, can('reports', 'export').allowed).allowed}
+          onExportDenied={() =>
+            notify(
+              'error',
+              evaluateExportAccess(entitlementCtx, can('reports', 'export').allowed).reason ||
+                i18n.t('ui.exportIsNotAvailable')
+            )
+          }
         />
       )}
 
-      {tab === 'statements' && (
+      {!invalidDateRange && tab === 'statements' && (
         <div className="space-y-5">
           {/* A. Receipts and Payments Statement (Two-Column Traditional Layout) */}
           <Card
             title={renderLabel('A. Receipts and Payments Statement', 'अ. जमा व खर्च पत्रक (प्राप्ती व शोधन)')}
-            subtitle={`Reporting Period: ${formatDate(effectiveRange.fromDate, language)} – ${formatDate(effectiveRange.toDate, language)}`}
+            subtitle={i18n.t('ui.reportingPeriod', { from: formatDate(effectiveRange.fromDate, language), to: formatDate(effectiveRange.toDate, language) })}
             action={
               <div className="flex gap-2">
                 <Button
@@ -871,13 +1050,13 @@ export const ReportsPage: React.FC<{ defaultTab?: string; defaultReport?: Report
                     exportToExcel(
                       'receipts_and_payments.xls',
                       `${currentOrg.nameEn} - Receipts & Payments (${effectiveRange.fromDate} to ${effectiveRange.toDate})`,
-                      ['Side', 'Head (EN)', 'Head (MR)', 'Amount (INR)'],
+                      [i18n.t('ui.side'), 'Head (EN)', 'Head (MR)', i18n.t('ui.amountInr')],
                       [
-                        ['OPENING', 'Opening Cash Balance', 'प्रारंभिक रोख शिल्लक', rp.openingCashPaise / 100],
-                        ['OPENING', 'Opening Bank Balance', 'प्रारंभिक बँक शिल्लक', rp.openingBankPaise / 100],
-                        ...rp.receipts.map((r) => ['RECEIPT (CR)', r.nameEn, r.nameMr, r.amountPaise / 100]),
+                        [i18n.t('ui.opening'), 'Opening Cash Balance', 'प्रारंभिक रोख शिल्लक', rp.openingCashPaise / 100],
+                        [i18n.t('ui.opening'), 'Opening Bank Balance', 'प्रारंभिक बँक शिल्लक', rp.openingBankPaise / 100],
+                        ...rpReceiptLines.map((r) => ['RECEIPT (CR)', r.nameEn, r.nameMr, r.amountPaise / 100]),
                         ['RECEIPT TOTAL', 'Total Receipts', 'एकूण जमा', rp.totalReceiptsPaise / 100],
-                        ...rp.payments.map((p) => ['PAYMENT (DR)', p.nameEn, p.nameMr, p.amountPaise / 100]),
+                        ...rpPaymentLines.map((p) => ['PAYMENT (DR)', p.nameEn, p.nameMr, p.amountPaise / 100]),
                         ['PAYMENT TOTAL', 'Total Payments', 'एकूण खर्च', rp.totalPaymentsPaise / 100],
                         ['CLOSING', 'Closing Cash Balance', 'अखेरची रोख शिल्लक', rp.closingCashPaise / 100],
                         ['CLOSING', 'Closing Bank Balance', 'अखेरची बँक शिल्लक', rp.closingBankPaise / 100],
@@ -905,10 +1084,10 @@ export const ReportsPage: React.FC<{ defaultTab?: string; defaultReport?: Report
                     <span>{renderLabel('Opening Bank Balance', 'प्रारंभिक बँक शिल्लक')}</span>
                     <span className="tabular-nums font-medium">{formatCurrency(rp.openingBankPaise, language)}</span>
                   </div>
-                  {rp.receipts.length === 0 ? (
-                    <p className="text-slate-400 py-2">No receipts in selected period.</p>
+                  {rpReceiptLines.length === 0 ? (
+                    <p className="text-slate-400 py-2">{i18n.t('ui.noReceiptsInSelectedPeriod')}</p>
                   ) : (
-                    rp.receipts.map((r) => (
+                    rpReceiptLines.map((r) => (
                       <div key={r.code} className="flex justify-between py-1 border-b border-slate-100">
                         <span>{renderLabel(r.nameEn, r.nameMr)}</span>
                         <span className="tabular-nums font-semibold text-emerald-700">{formatCurrency(r.amountPaise, language)}</span>
@@ -932,10 +1111,10 @@ export const ReportsPage: React.FC<{ defaultTab?: string; defaultReport?: Report
                   {renderLabel('PAYMENTS (DR)', 'खर्च / शोधन (Dr)')}
                 </h4>
                 <div className="space-y-1.5">
-                  {rp.payments.length === 0 ? (
-                    <p className="text-slate-400 py-2">No payments in selected period.</p>
+                  {rpPaymentLines.length === 0 ? (
+                    <p className="text-slate-400 py-2">{i18n.t('ui.noPaymentsInSelectedPeriod')}</p>
                   ) : (
-                    rp.payments.map((p) => (
+                    rpPaymentLines.map((p) => (
                       <div key={p.code} className="flex justify-between py-1 border-b border-slate-100">
                         <span>{renderLabel(p.nameEn, p.nameMr)}</span>
                         <span className="tabular-nums font-semibold text-rose-700">{formatCurrency(p.amountPaise, language)}</span>
@@ -966,7 +1145,7 @@ export const ReportsPage: React.FC<{ defaultTab?: string; defaultReport?: Report
           {/* B. Profit and Loss Statement */}
           <Card
             title={renderLabel('B. Profit and Loss Statement', 'ब. नफा व तोटा पत्रक')}
-            subtitle={`Reporting Period: ${formatDate(effectiveRange.fromDate, language)} – ${formatDate(effectiveRange.toDate, language)} • Excludes loan principal & savings deposits`}
+            subtitle={i18n.t('ui.reportingPeriodExcl', { from: formatDate(effectiveRange.fromDate, language), to: formatDate(effectiveRange.toDate, language) })}
             action={
               <div className="flex items-center gap-2">
                 <Badge tone={pl.surplusPaise >= 0 ? 'green' : 'red'}>
@@ -981,13 +1160,13 @@ export const ReportsPage: React.FC<{ defaultTab?: string; defaultReport?: Report
                     exportToExcel(
                       'profit_and_loss.xls',
                       `${currentOrg.nameEn} - Profit & Loss (${effectiveRange.fromDate} to ${effectiveRange.toDate})`,
-                      ['Type', 'Code', 'Head (EN)', 'Head (MR)', 'Amount (INR)'],
+                      [i18n.t('ui.type'), i18n.t('ui.code'), 'Head (EN)', 'Head (MR)', i18n.t('ui.amountInr')],
                       [
                         ...pl.income.map((i) => ['INCOME', i.code, i.nameEn, i.nameMr, i.amountPaise / 100]),
                         ['INCOME TOTAL', '', 'Total Income', 'एकूण उत्पन्न', pl.totalIncomePaise / 100],
                         ...pl.expenditure.map((e) => ['EXPENDITURE', e.code, e.nameEn, e.nameMr, e.amountPaise / 100]),
                         ['EXPENDITURE TOTAL', '', 'Total Expenditure', 'एकूण खर्च', pl.totalExpenditurePaise / 100],
-                        [pl.surplusPaise >= 0 ? 'NET PROFIT' : 'NET LOSS', '', pl.surplusPaise >= 0 ? 'Net Profit' : 'Net Loss', pl.surplusPaise >= 0 ? 'निव्वळ नफा' : 'निव्वळ तोटा', Math.abs(pl.surplusPaise) / 100],
+                        [pl.surplusPaise >= 0 ? i18n.t('ui.netProfit') : i18n.t('ui.netLoss'), '', pl.surplusPaise >= 0 ? 'Net Profit' : 'Net Loss', pl.surplusPaise >= 0 ? 'निव्वळ नफा' : 'निव्वळ तोटा', Math.abs(pl.surplusPaise) / 100],
                       ]
                     )
                   }
@@ -1043,10 +1222,10 @@ export const ReportsPage: React.FC<{ defaultTab?: string; defaultReport?: Report
           {/* C. Balance Sheet */}
           <Card
             title={renderLabel('C. Balance Sheet', 'क. ताळेबंद')}
-            subtitle={`As of ${formatDate(effectiveRange.toDate, language)} • Validation: Total Assets (${formatCurrency(bs.totalAssetsPaise, language)}) = Total Liabilities + Equity (${formatCurrency(bs.totalLiabilitiesAndEquityPaise, language)})`}
+            subtitle={i18n.t('ui.asOfValidation', { date: formatDate(effectiveRange.toDate, language), assets: formatCurrency(bs.totalAssetsPaise, language), liabilities: formatCurrency(bs.totalLiabilitiesAndEquityPaise, language) })}
             action={
               <div className="flex items-center gap-2">
-                <Badge tone={bs.isBalanced ? 'green' : 'red'}>{bs.isBalanced ? 'Balanced ✓' : 'Out of Balance'}</Badge>
+                <Badge tone={bs.isBalanced ? 'green' : 'red'}>{bs.isBalanced ? i18n.t('ui.balanced') : i18n.t('ui.outOfBalance')}</Badge>
                 <Button
                   size="sm"
                   variant="outline"
@@ -1054,7 +1233,7 @@ export const ReportsPage: React.FC<{ defaultTab?: string; defaultReport?: Report
                     exportToExcel(
                       'balance_sheet.xls',
                       `${currentOrg.nameEn} - Balance Sheet (As of ${effectiveRange.toDate})`,
-                      ['Section', 'Code', 'Account (EN)', 'Account (MR)', 'Amount (INR)'],
+                      [i18n.t('ui.section'), i18n.t('ui.code'), 'Account (EN)', 'Account (MR)', i18n.t('ui.amountInr')],
                       [
                         ...bs.liabilities.map((l) => ['LIABILITY', l.code, l.nameEn, l.nameMr, l.amountPaise / 100]),
                         ...bs.equity.map((e) => ['EQUITY', e.code, e.nameEn, e.nameMr, e.amountPaise / 100]),
@@ -1075,7 +1254,7 @@ export const ReportsPage: React.FC<{ defaultTab?: string; defaultReport?: Report
                 <h4 className="font-bold text-navy-900 uppercase tracking-wide pb-2 border-b-2 border-navy-800 mb-2">
                   {renderLabel('LIABILITIES & EQUITY', 'देणी व निधी')}
                 </h4>
-                <p className="text-[11px] font-semibold text-slate-500 mb-1">Liabilities</p>
+                <p className="text-[11px] font-semibold text-slate-500 mb-1">{i18n.t('ui.liabilities')}</p>
                 <div className="space-y-1">
                   {bs.liabilities.map((r) => (
                     <div key={r.code} className="flex justify-between gap-2 py-1 border-b border-slate-100">
@@ -1084,7 +1263,7 @@ export const ReportsPage: React.FC<{ defaultTab?: string; defaultReport?: Report
                     </div>
                   ))}
                 </div>
-                <p className="text-[11px] font-semibold text-slate-500 mt-3 mb-1">Equity & Reserves</p>
+                <p className="text-[11px] font-semibold text-slate-500 mt-3 mb-1">{i18n.t('ui.equityReserves')}</p>
                 <div className="space-y-1">
                   {bs.equity.map((r) => (
                     <div key={r.code} className="flex justify-between gap-2 py-1 border-b border-slate-100">
@@ -1121,9 +1300,9 @@ export const ReportsPage: React.FC<{ defaultTab?: string; defaultReport?: Report
         </div>
       )}
 
-      {tab === 'directory' && (
+      {!invalidDateRange && tab === 'directory' && (
         <div className="space-y-4">
-          <Card title="16 Standardized Reports (A–P)" subtitle="Select any report below — supports search, sorting, pagination, CSV, Excel, and bilingual Print/PDF">
+          <Card title={i18n.t('ui.n16StandardizedReportsAP')} subtitle={i18n.t('ui.selectAnyReportBelowSupportsSearchSortingPagce4bfa')}>
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
               {REPORT_CATALOG.map((rep) => {
                 const active = selectedReport === rep.code;
@@ -1132,10 +1311,9 @@ export const ReportsPage: React.FC<{ defaultTab?: string; defaultReport?: Report
                     key={rep.code}
                     type="button"
                     onClick={() => {
+                      setSelectedReport(rep.code);
                       if (rep.code === 'A' || rep.code === 'B' || rep.code === 'C') {
                         setTab('statements');
-                      } else {
-                        setSelectedReport(rep.code);
                       }
                     }}
                     className={`p-2.5 rounded-lg border text-left transition-colors text-xs ${
@@ -1154,7 +1332,7 @@ export const ReportsPage: React.FC<{ defaultTab?: string; defaultReport?: Report
 
           <Card
             title={activeDirectoryReport.title}
-            subtitle={`Period: ${effectiveRange.fromDate} → ${effectiveRange.toDate}`}
+            subtitle={i18n.t('ui.periodRange', { from: effectiveRange.fromDate, to: effectiveRange.toDate })}
             action={
               <div className="flex flex-wrap gap-2">
                 {selectedReport === 'J' && (
@@ -1178,27 +1356,29 @@ export const ReportsPage: React.FC<{ defaultTab?: string; defaultReport?: Report
         </div>
       )}
 
-      {tab === 'trial' && (
+      {!invalidDateRange && tab === 'trial' && (
         <Card
           title={t('finance.trialBalance')}
+          subtitle={i18n.t('ui.closingBalancesAsOf', { date: effectiveRange.toDate, from: effectiveRange.fromDate })}
           action={
             <div className="flex items-center gap-2">
-              <Badge tone={data.trialBalance.isBalanced ? 'green' : 'red'}>{data.trialBalance.isBalanced ? 'Balanced ✓' : 'Mismatch'}</Badge>
+              <Badge tone={trialIsBalanced ? 'green' : 'red'}>{trialIsBalanced ? i18n.t('ui.balanced') : i18n.t('ui.mismatch')}</Badge>
               <Button
                 size="sm"
                 variant="outline"
                 onClick={() =>
                   exportToCsv(
                     'trial_balance.csv',
-                    ['Code', 'Account EN', 'Account MR', 'Category', 'Debit (INR)', 'Credit (INR)'],
-                    data.trialBalance.rows.map((r) => [
+                    [i18n.t('ui.code'), i18n.t('ui.accountEn'), i18n.t('ui.accountMr'), i18n.t('ui.category'), i18n.t('ui.debitInr'), i18n.t('ui.creditInr')],
+                    trialRows.map((r) => [
                       r.accountHead.code,
                       r.accountHead.nameEn,
                       r.accountHead.nameMr,
                       r.accountHead.category,
-                      r.totalDebitPaise / 100,
-                      r.totalCreditPaise / 100,
-                    ])
+                      r.closingDebitPaise / 100,
+                      r.closingCreditPaise / 100,
+                    ]),
+                    ['TOTAL', '', '', '', trialClosingDebitPaise / 100, trialClosingCreditPaise / 100]
                   )
                 }
               >
@@ -1211,16 +1391,16 @@ export const ReportsPage: React.FC<{ defaultTab?: string; defaultReport?: Report
                   exportToExcel(
                     'trial_balance.xls',
                     `${currentOrg.nameEn} - Trial Balance`,
-                    ['Code', 'Account EN', 'Account MR', 'Category', 'Debit (INR)', 'Credit (INR)'],
-                    data.trialBalance.rows.map((r) => [
+                    [i18n.t('ui.code'), i18n.t('ui.accountEn'), i18n.t('ui.accountMr'), i18n.t('ui.category'), i18n.t('ui.debitInr'), i18n.t('ui.creditInr')],
+                    trialRows.map((r) => [
                       r.accountHead.code,
                       r.accountHead.nameEn,
                       r.accountHead.nameMr,
                       r.accountHead.category,
-                      r.totalDebitPaise / 100,
-                      r.totalCreditPaise / 100,
+                      r.closingDebitPaise / 100,
+                      r.closingCreditPaise / 100,
                     ]),
-                    ['TOTAL', '', '', '', data.trialBalance.totalDebitPaise / 100, data.trialBalance.totalCreditPaise / 100]
+                    ['TOTAL', '', '', '', trialClosingDebitPaise / 100, trialClosingCreditPaise / 100]
                   )
                 }
               >
@@ -1233,27 +1413,27 @@ export const ReportsPage: React.FC<{ defaultTab?: string; defaultReport?: Report
             <table className="w-full text-xs text-left">
               <thead className="bg-navy-50 text-navy-800 border-b border-surface-border">
                 <tr>
-                  <th className="px-3 py-2">Code</th>
-                  <th className="px-3 py-2">Account Head</th>
-                  <th className="px-3 py-2">Category</th>
+                  <th className="px-3 py-2">{i18n.t('ui.code')}</th>
+                  <th className="px-3 py-2">{i18n.t('finance.accountHead')}</th>
+                  <th className="px-3 py-2">{i18n.t('ui.category')}</th>
                   <th className="px-3 py-2 text-right">{t('finance.debit')}</th>
                   <th className="px-3 py-2 text-right">{t('finance.credit')}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-surface-border">
-                {data.trialBalance.rows.map((r) => (
+                {trialRows.map((r) => (
                   <tr key={r.accountHead.id}>
                     <td className="px-3 py-2 font-mono">{r.accountHead.code}</td>
                     <td className="px-3 py-2 font-medium">{renderLabel(r.accountHead.nameEn, r.accountHead.nameMr)}</td>
                     <td className="px-3 py-2 uppercase text-[10px]">{r.accountHead.category}</td>
-                    <td className="px-3 py-2 text-right tabular-nums">{formatCurrency(r.totalDebitPaise, language)}</td>
-                    <td className="px-3 py-2 text-right tabular-nums">{formatCurrency(r.totalCreditPaise, language)}</td>
+                    <td className="px-3 py-2 text-right tabular-nums">{formatCurrency(r.closingDebitPaise, language)}</td>
+                    <td className="px-3 py-2 text-right tabular-nums">{formatCurrency(r.closingCreditPaise, language)}</td>
                   </tr>
                 ))}
                 <tr className="bg-navy-50 font-bold text-navy-900">
                   <td colSpan={3} className="px-3 py-2.5">{t('app.total')}</td>
-                  <td className="px-3 py-2.5 text-right tabular-nums">{formatCurrency(data.trialBalance.totalDebitPaise, language)}</td>
-                  <td className="px-3 py-2.5 text-right tabular-nums">{formatCurrency(data.trialBalance.totalCreditPaise, language)}</td>
+                  <td className="px-3 py-2.5 text-right tabular-nums">{formatCurrency(trialClosingDebitPaise, language)}</td>
+                  <td className="px-3 py-2.5 text-right tabular-nums">{formatCurrency(trialClosingCreditPaise, language)}</td>
                 </tr>
               </tbody>
             </table>
@@ -1261,11 +1441,11 @@ export const ReportsPage: React.FC<{ defaultTab?: string; defaultReport?: Report
         </Card>
       )}
 
-      {tab === 'builder' && (
+      {!invalidDateRange && tab === 'builder' && (
         <div className="space-y-4">
-          <Card title={t('finance.customReportBuilder')} subtitle="Select entity, columns, save templates, and export to Excel/CSV">
+          <Card title={t('finance.customReportBuilder')} subtitle={i18n.t('ui.selectEntityColumnsSaveTemplatesAndExportToExcelCsv')}>
             <div className="grid grid-cols-1 md:grid-cols-3 gap-4 mb-4">
-              <FormField label="Data Entity">
+              <FormField label={i18n.t('ui.dataEntity')}>
                 <select
                   className={inputCls}
                   value={builderEntity}
@@ -1280,11 +1460,11 @@ export const ReportsPage: React.FC<{ defaultTab?: string; defaultReport?: Report
                   ))}
                 </select>
               </FormField>
-              <FormField label="Template Name">
+              <FormField label={i18n.t('ui.templateName')}>
                 <input className={inputCls} placeholder="e.g. Monthly Loan Audit" value={templateName} onChange={(e) => setTemplateName(e.target.value)} />
               </FormField>
               <div className="flex items-end gap-2">
-                <Button size="sm" onClick={saveTemplate}><Save className="w-3.5 h-3.5" /> Save Template</Button>
+                <Button size="sm" onClick={saveTemplate}><Save className="w-3.5 h-3.5" /> {i18n.t('ui.saveTemplate')}</Button>
                 <Button
                   size="sm"
                   variant="outline"
@@ -1347,7 +1527,7 @@ export const ReportsPage: React.FC<{ defaultTab?: string; defaultReport?: Report
             </div>
           </Card>
 
-          <Card title="Saved Organization Templates">
+          <Card title={i18n.t('ui.savedOrganizationTemplates')}>
             <div className="flex flex-wrap gap-2">
               {data.templates.map((tpl) => (
                 <button
@@ -1355,7 +1535,7 @@ export const ReportsPage: React.FC<{ defaultTab?: string; defaultReport?: Report
                   onClick={() => {
                     setBuilderEntity(tpl.entity);
                     setBuilderCols(tpl.columns);
-                    notify('info', `Loaded template: ${tpl.name}`);
+                    notify('info', i18n.t('ui.loadedTemplate', { name: tpl.name }));
                   }}
                   className="px-3 py-2 rounded-lg border border-surface-border bg-white hover:border-navy-600 text-xs text-left"
                 >

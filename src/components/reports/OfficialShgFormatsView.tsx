@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react';
+import i18n from '../../i18n';
 import { Download, FileSpreadsheet, Printer } from 'lucide-react';
 import {
   computeFormat1SavingChart,
@@ -44,20 +45,20 @@ interface OfficialShgFormatsViewProps {
   toDate: string;
   language: 'en' | 'mr';
   bilingual: boolean;
-  /** Export permission for the viewer's role; defaults to allowed for
-   *  standalone use, ReportsPage always passes the real check. */
+  /** Role+plan export decision (evaluateExportAccess at the caller).
+   *  Defaults to DENIED (fail closed); ReportsPage passes the real check. */
   canExport?: boolean;
   onExportDenied?: () => void;
 }
 
-const FORMAT_CATALOG: { id: OfficialFormatNumber; titleEn: string; titleMr: string; subtitle: string }[] = [
-  { id: 1, titleEn: 'Format 1: SHG Monthly Saving Chart', titleMr: 'नमुना १: मासिक बचत तक्ता', subtitle: '(For Accounting) • 12 Months + Prev Year' },
-  { id: 2, titleEn: 'Format 2: SHG Loan A/c Transaction Chart', titleMr: 'नमुना २: गट कर्ज खाते व्यवहार तक्ता', subtitle: '(For Accounting) • Principal, Interest & Penalty' },
-  { id: 3, titleEn: "Format 3: SHG Member's Individual A/c Ledger", titleMr: 'नमुना ३: सदस्याची वैयक्तिक खातेवही', subtitle: 'Savings + Loan + Interest + Refund Running Ledger' },
-  { id: 4, titleEn: 'Format 4: SHG Receipts & Payment Statement', titleMr: 'नमुना ४: गट प्राप्ती व शोधन पत्रक', subtitle: 'Debit (Receipts) & Credit (Payments + Closing Cash/Bank)' },
-  { id: 5, titleEn: 'Format 5: SHG Profit and Loss Statement', titleMr: 'नमुना ५: गट नफा व तोटा पत्रक', subtitle: 'Income vs Expenditure with Net Profit / Net Loss' },
-  { id: 6, titleEn: 'Format 6: Trial Balance Sheet', titleMr: 'नमुना ६: तेरीज पत्रक (Trial Balance)', subtitle: '13-Row Account Ledger Debit / Credit Check' },
-  { id: 7, titleEn: 'Format 7: Balance Sheet', titleMr: 'नमुना ७: ताळेबंद (Balance Sheet)', subtitle: 'Assets vs Liabilities + Profit / Loss' },
+const FORMAT_CATALOG: { id: OfficialFormatNumber; titleEn: string; titleMr: string; subtitle: string; subtitleMr: string }[] = [
+  { id: 1, titleEn: 'Format 1: SHG Monthly Saving Chart', titleMr: 'नमुना १: मासिक बचत तक्ता', subtitle: '(For Accounting) • 12 Months + Prev Year', subtitleMr: '(लेखासाठी) • १२ महिने + मागील वर्ष' },
+  { id: 2, titleEn: 'Format 2: SHG Loan A/c Transaction Chart', titleMr: 'नमुना २: गट कर्ज खाते व्यवहार तक्ता', subtitle: '(For Accounting) • Principal, Interest & Penalty', subtitleMr: '(लेखासाठी) • मुद्दल, व्याज व दंड' },
+  { id: 3, titleEn: "Format 3: SHG Member's Individual A/c Ledger", titleMr: 'नमुना ३: सदस्याची वैयक्तिक खातेवही', subtitle: 'Savings + Loan + Interest + Refund Running Ledger', subtitleMr: 'बचत + कर्ज + व्याज + परतावा चालू खातेवही' },
+  { id: 4, titleEn: 'Format 4: SHG Receipts & Payment Statement', titleMr: 'नमुना ४: गट प्राप्ती व शोधन पत्रक', subtitle: 'Debit (Receipts) & Credit (Payments + Closing Cash/Bank)', subtitleMr: 'नावे (प्राप्ती) व जमा (शोधन + अखेरची रोख/बँक)' },
+  { id: 5, titleEn: 'Format 5: SHG Profit and Loss Statement', titleMr: 'नमुना ५: गट नफा व तोटा पत्रक', subtitle: 'Income vs Expenditure with Net Profit / Net Loss', subtitleMr: 'उत्पन्न विरुद्ध खर्च, निव्वळ नफा / निव्वळ तोट्यासह' },
+  { id: 6, titleEn: 'Format 6: Trial Balance Sheet', titleMr: 'नमुना ६: तेरीज पत्रक (Trial Balance)', subtitle: 'Closing balances as of period end (opening + movement)', subtitleMr: 'कालावधी अखेरची शिल्लक (आरंभीची + हालचाल)' },
+  { id: 7, titleEn: 'Format 7: Balance Sheet', titleMr: 'नमुना ७: ताळेबंद (Balance Sheet)', subtitle: 'Assets vs Liabilities + Profit / Loss', subtitleMr: 'मालमत्ता विरुद्ध देणी + नफा / तोटा' },
 ];
 
 export const OfficialShgFormatsView: React.FC<OfficialShgFormatsViewProps> = ({
@@ -81,7 +82,7 @@ export const OfficialShgFormatsView: React.FC<OfficialShgFormatsViewProps> = ({
   toDate,
   language,
   bilingual,
-  canExport = true,
+  canExport = false,
   onExportDenied,
 }) => {
   const [activeFormat, setActiveFormat] = useState<OfficialFormatNumber>(1);
@@ -118,7 +119,7 @@ export const OfficialShgFormatsView: React.FC<OfficialShgFormatsViewProps> = ({
 
   const meta: ShgFormatHeaderMeta = useMemo(
     () => ({
-      shgNameEn: activeShg ? activeShg.nameEn : `${orgNameEn} (All SHGs)`,
+      shgNameEn: activeShg ? activeShg.nameEn : i18n.t('ui.orgAllShgs', { org: language === 'mr' ? orgNameMr : orgNameEn }),
       shgNameMr: activeShg ? activeShg.nameMr : `${orgNameMr} (सर्व गट)`,
       shgCode: activeShg?.code || 'ALL',
       clusterCode: activeCluster?.code || 'ALL',
@@ -215,25 +216,25 @@ export const OfficialShgFormatsView: React.FC<OfficialShgFormatsViewProps> = ({
         {includeMember && (
           <>
             <div className="sm:col-span-2">
-              <span className="font-semibold text-navy-900">Name of Member: </span>
+              <span className="font-semibold text-navy-900">{i18n.t('ui.nameOfMember')} </span>
               <span>{meta.memberNameEn || '-'} {meta.memberNameMr ? `(${meta.memberNameMr})` : ''}</span>
             </div>
             <div>
-              <span className="font-semibold text-navy-900">Member ID: </span>
+              <span className="font-semibold text-navy-900">{i18n.t('ui.memberId2dc8')} </span>
               <span className="font-mono">{meta.memberCode || '-'}</span>
             </div>
           </>
         )}
         <div>
-          <span className="font-semibold text-navy-900">Name of SHG: </span>
+          <span className="font-semibold text-navy-900">{i18n.t('ui.nameOfShg')} </span>
           <span>{language === 'mr' ? meta.shgNameMr : meta.shgNameEn}</span>
         </div>
         <div>
-          <span className="font-semibold text-navy-900">SHG ID: </span>
+          <span className="font-semibold text-navy-900">{i18n.t('ui.shgId689b')} </span>
           <span className="font-mono">{meta.shgCode}</span>
         </div>
         <div>
-          <span className="font-semibold text-navy-900">Cluster ID: </span>
+          <span className="font-semibold text-navy-900">{i18n.t('ui.clusterId01c8')} </span>
           <span className="font-mono">{meta.clusterCode}</span>
         </div>
       </div>
@@ -261,14 +262,14 @@ export const OfficialShgFormatsView: React.FC<OfficialShgFormatsViewProps> = ({
     }
     const save = (fileBase: string, title: string, headers: string[], rows: (string | number)[][], footer?: (string | number)[]) => {
       if (asExcel) exportToExcel(`${fileBase}.xls`, title, headers, rows, footer);
-      else exportToCsv(`${fileBase}.csv`, headers, rows);
+      else exportToCsv(`${fileBase}.csv`, headers, rows, footer);
     };
 
     if (fmt === 1) {
       const headers = [
-        'S.No.', "Member's Name", 'SHG Member ID', 'SHG ID', 'Cluster ID',
+        i18n.t('ui.sNo3527'), i18n.t('ui.membersName'), i18n.t('ui.shgMemberId'), i18n.t('ui.shgId'), i18n.t('ui.clusterId'),
         ...FY_MONTHS.map((m, idx) => `${idx + 1} (${m.labelEn})`),
-        'Current Year Saving', 'Previous Year Saving', 'Total Saving',
+        i18n.t('ui.currentYearSaving'), i18n.t('ui.previousYearSaving'), i18n.t('ui.totalSaving'),
       ];
       const rows = format1.rows
         .filter((r) => r.memberCode)
@@ -285,9 +286,9 @@ export const OfficialShgFormatsView: React.FC<OfficialShgFormatsViewProps> = ({
       save('Format_1_SHG_Monthly_Saving_Chart', `Format 1 - ${meta.shgNameEn}`, headers, rows, footer);
     } else if (fmt === 2) {
       const headers = [
-        'S.No.', "Member's Name", 'Member ID', 'Loan Amount', 'Principal Amount',
-        'Outstanding Loan Amt.', 'Interest Payable', 'Int. Paid', 'Int. Balance',
-        'Penalty Amt.', 'Total Paid Amt.', 'Pay Mode Cash / UPI', 'Rate of Int.',
+        i18n.t('ui.sNo3527'), i18n.t('ui.membersName'), i18n.t('ui.memberId'), i18n.t('ui.loanAmount'), i18n.t('ui.principalAmount'),
+        i18n.t('ui.outstandingLoanAmt'), i18n.t('ui.interestPayable'), i18n.t('ui.intPaid'), i18n.t('ui.intBalance'),
+        i18n.t('ui.penaltyAmt'), i18n.t('ui.totalPaidAmt'), i18n.t('ui.payModeCashUpi11ce'), i18n.t('ui.rateOfInt'),
       ];
       const rows = format2.rows
         .filter((r) => r.memberCode)
@@ -298,7 +299,7 @@ export const OfficialShgFormatsView: React.FC<OfficialShgFormatsViewProps> = ({
           r.payMode, r.rateOfInterestLabel,
         ]);
       const footer = [
-        'Total', '', '', format2.totals.loanAmountPaise / 100, format2.totals.principalPaidPaise / 100,
+        i18n.t('app.total'), '', '', format2.totals.loanAmountPaise / 100, format2.totals.principalPaidPaise / 100,
         format2.totals.outstandingLoanPaise / 100, format2.totals.interestPayablePaise / 100,
         format2.totals.interestPaidPaise / 100, format2.totals.interestBalancePaise / 100,
         format2.totals.penaltyPaise / 100, format2.totals.totalPaidPaise / 100, '', '',
@@ -306,10 +307,10 @@ export const OfficialShgFormatsView: React.FC<OfficialShgFormatsViewProps> = ({
       save('Format_2_SHG_Loan_Transaction_Chart', `Format 2 - ${meta.shgNameEn}`, headers, rows, footer);
     } else if (fmt === 3 && format3) {
       const headers = [
-        'S.No.', 'Date', 'Monthly Saving', 'Previous Saving Amount', 'Total Saving Amount',
-        'Loan A/c (Issued)', 'Principal Amount (Received)', 'Loan Outstanding', 'Interest Rate',
-        'Interest Payable', 'Interest Paid', 'Interest Balance', 'Penalty Amount',
-        'Total Amount Paid', 'Monthly Saving Refund', 'Pay Mode Cash/UPI',
+        i18n.t('ui.sNo3527'), i18n.t('app.date'), i18n.t('ui.monthlySaving'), i18n.t('ui.previousSavingAmount'), i18n.t('ui.totalSavingAmount'),
+        i18n.t('ui.loanACIssued'), i18n.t('ui.principalAmountReceived'), 'Loan Outstanding', i18n.t('ui.interestRate0b6e'),
+        i18n.t('ui.interestPayable'), i18n.t('member.interestPaid'), i18n.t('ui.interestBalance'), i18n.t('ui.penaltyAmount'),
+        i18n.t('ui.totalAmountPaid'), i18n.t('ui.monthlySavingRefund'), i18n.t('ui.payModeCashUpib037'),
       ];
       const rows = format3.rows
         .filter((r) => r.date)
@@ -322,26 +323,26 @@ export const OfficialShgFormatsView: React.FC<OfficialShgFormatsViewProps> = ({
         ]);
       save(`Format_3_Member_Ledger_${meta.memberCode || 'member'}`, `Format 3 - ${meta.memberNameEn}`, headers, rows);
     } else if (fmt === 4) {
-      const headers = ['S.No.', 'Receipts (Debit Side)', 'Amount', 'S.No.', 'Payments (Credit Side)', 'Amount'];
+      const headers = [i18n.t('ui.sNo3527'), i18n.t('ui.receiptsDebitSide'), i18n.t('app.amount'), i18n.t('ui.sNo3527'), i18n.t('ui.paymentsCreditSide'), i18n.t('app.amount')];
       const rows = formats4to7.format4.rows.map((r) => [
         r.srNo, r.receiptLabelEn, r.receiptAmountPaise / 100, r.srNo, r.paymentLabelEn, r.paymentAmountPaise / 100,
       ]);
       const footer = ['Total', '', formats4to7.format4.totalReceiptsSidePaise / 100, '', 'Total', formats4to7.format4.totalPaymentsSidePaise / 100];
       save('Format_4_SHG_Receipts_Payment', `Format 4 - ${meta.shgNameEn}`, headers, rows, footer);
     } else if (fmt === 5) {
-      const headers = ['S.No.', 'Income Particular', 'Amount', 'S.No.', 'Expenditure Particular', 'Amount'];
+      const headers = [i18n.t('ui.sNo3527'), i18n.t('ui.incomeParticular'), i18n.t('app.amount'), i18n.t('ui.sNo3527'), i18n.t('ui.expenditureParticular'), i18n.t('app.amount')];
       const rows = formats4to7.format5.rows.map((r) => [
         r.srNo, r.incomeLabelEn, r.incomeAmountPaise / 100, r.srNo, r.expenditureLabelEn, r.expenditureAmountPaise / 100,
       ]);
       const footer = ['Total', '', formats4to7.format5.totalIncomeSidePaise / 100, '', 'Total', formats4to7.format5.totalExpenditureSidePaise / 100];
       save('Format_5_SHG_Profit_Loss', `Format 5 - ${meta.shgNameEn}`, headers, rows, footer);
     } else if (fmt === 6) {
-      const headers = ['S.No.', 'Particular Accounts', 'Debit', 'Credit'];
+      const headers = [i18n.t('ui.sNo3527'), i18n.t('ui.particularAccounts'), i18n.t('finance.debit'), i18n.t('finance.credit')];
       const rows = formats4to7.format6.rows.map((r) => [r.srNo, r.accountNameEn, r.debitPaise / 100, r.creditPaise / 100]);
       const footer = ['Total', '', formats4to7.format6.totalDebitPaise / 100, formats4to7.format6.totalCreditPaise / 100];
       save('Format_6_Trial_Balance_Sheet', `Format 6 - ${meta.shgNameEn}`, headers, rows, footer);
     } else if (fmt === 7) {
-      const headers = ['Asset', 'Amount', 'Liability', 'Amount'];
+      const headers = [i18n.t('ui.asset'), i18n.t('app.amount'), i18n.t('ui.liability'), i18n.t('app.amount')];
       const rows = formats4to7.format7.rows.map((r) => [r.assetLabelEn, r.assetAmountPaise / 100, r.liabilityLabelEn, r.liabilityAmountPaise / 100]);
       const footer = ['Total Assets', formats4to7.format7.totalAssetsPaise / 100, 'Total Liabilities', formats4to7.format7.totalLiabilitiesPaise / 100];
       save('Format_7_Balance_Sheet', `Format 7 - ${meta.shgNameEn}`, headers, rows, footer);
@@ -350,12 +351,23 @@ export const OfficialShgFormatsView: React.FC<OfficialShgFormatsViewProps> = ({
 
   const showFmt = (n: OfficialFormatNumber) => printAll || activeFormat === n;
 
+  if (fromDate && toDate && fromDate > toDate) {
+    return (
+      <Card>
+        <p className="text-sm text-rose-800">
+          Invalid date range: From Date ({fromDate}) is after To Date ({toDate}). No format is
+          shown or exported until the range is fixed.
+        </p>
+      </Card>
+    );
+  }
+
   return (
     <div className="space-y-4">
       {/* Selector & Toolbar */}
       <Card
         title={lbl('Official SHG Register & Statement Formats (1–7)', 'अधिकृत बचत गट नोंदवही व आर्थिक पत्रक नमुने (१–७)')}
-        subtitle={`Derived live from posted ERP ledger & register records • Financial Year ${financialYear}`}
+        subtitle={i18n.t('ui.derivedLiveFy', { fy: financialYear })}
         className="no-print"
         action={
           <div className="flex flex-wrap items-center gap-2">
@@ -365,17 +377,32 @@ export const OfficialShgFormatsView: React.FC<OfficialShgFormatsViewProps> = ({
             </label>
             <label className="inline-flex items-center gap-1.5 text-xs bg-white border border-surface-border rounded-lg px-2.5 py-1.5">
               <input type="checkbox" checked={printAll} onChange={(e) => setPrintAll(e.target.checked)} />
-              <span>Show All 7 Together</span>
+              <span>{i18n.t('ui.showAll7Together')}</span>
             </label>
-            <Button size="sm" variant="outline" onClick={() => exportFormat(activeFormat, false)}>
-              <Download className="w-3.5 h-3.5" /> CSV
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() =>
+                printAll
+                  ? ([1, 2, 3, 4, 5, 6, 7] as OfficialFormatNumber[]).forEach((f) => exportFormat(f, false))
+                  : exportFormat(activeFormat, false)
+              }
+            >
+              <Download className="w-3.5 h-3.5" /> CSV{printAll ? ' (All 7)' : ` (Format ${activeFormat})`}
             </Button>
-            <Button size="sm" variant="outline" onClick={() => exportFormat(activeFormat, true)}>
-              <FileSpreadsheet className="w-3.5 h-3.5" /> Excel
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() =>
+                printAll
+                  ? ([1, 2, 3, 4, 5, 6, 7] as OfficialFormatNumber[]).forEach((f) => exportFormat(f, true))
+                  : exportFormat(activeFormat, true)
+              }
+            >
+              <FileSpreadsheet className="w-3.5 h-3.5" /> Excel{printAll ? ' (All 7)' : ` (Format ${activeFormat})`}
             </Button>
             <Button size="sm" onClick={() => window.print()}>
-              <Printer className="w-3.5 h-3.5" /> Print / PDF
-            </Button>
+              <Printer className="w-3.5 h-3.5" /> {i18n.t('app.printPdf')} </Button>
           </div>
         }
       >
@@ -400,7 +427,7 @@ export const OfficialShgFormatsView: React.FC<OfficialShgFormatsViewProps> = ({
                   {language === 'mr' ? f.titleMr : f.titleEn}
                 </div>
                 <div className={`text-[10px] mt-0.5 ${selected ? 'text-navy-200' : 'text-slate-500'}`}>
-                  {f.subtitle}
+                  {language === 'mr' ? f.subtitleMr : f.subtitle}
                 </div>
               </button>
             );
@@ -409,13 +436,13 @@ export const OfficialShgFormatsView: React.FC<OfficialShgFormatsViewProps> = ({
 
         <div className="flex flex-wrap items-center gap-3 pt-2 border-t border-surface-border text-xs">
           <div className="flex items-center gap-2">
-            <span className="font-medium text-slate-600">SHG Scope:</span>
+            <span className="font-medium text-slate-600">{i18n.t('ui.shgScope')}</span>
             <select
               className="rounded-lg border border-surface-border px-2.5 py-1.5 bg-white text-navy-900"
               value={selectedShgId}
               onChange={(e) => onSelectShg(e.target.value)}
             >
-              <option value="">All Authorized SHGs (Consolidated)</option>
+              <option value="">{i18n.t('ui.allAuthorizedShgsConsolidated')}</option>
               {shgs.map((s) => (
                 <option key={s.id} value={s.id}>
                   {s.code} — {language === 'mr' ? s.nameMr : s.nameEn}
@@ -425,7 +452,7 @@ export const OfficialShgFormatsView: React.FC<OfficialShgFormatsViewProps> = ({
           </div>
           {(showFmt(3)) && (
             <div className="flex items-center gap-2">
-              <span className="font-medium text-slate-600">Member (Format 3):</span>
+              <span className="font-medium text-slate-600">{i18n.t('ui.memberFormat3')}</span>
               <select
                 className="rounded-lg border border-surface-border px-2.5 py-1.5 bg-white text-navy-900"
                 value={activeMember?.id || ''}
@@ -450,15 +477,15 @@ export const OfficialShgFormatsView: React.FC<OfficialShgFormatsViewProps> = ({
             <table className="w-full text-[11px] border-collapse">
               <thead className="bg-navy-900 text-white">
                 <tr>
-                  <th rowSpan={2} className="border border-navy-700 px-1.5 py-1.5 text-center">S.No.</th>
+                  <th rowSpan={2} className="border border-navy-700 px-1.5 py-1.5 text-center">{i18n.t('ui.sNo3527')}</th>
                   <th rowSpan={2} className="border border-navy-700 px-2 py-1.5 text-left min-w-[140px]">Member&apos;s Name</th>
-                  <th rowSpan={2} className="border border-navy-700 px-1.5 py-1.5 text-left">SHG Member ID</th>
-                  <th rowSpan={2} className="border border-navy-700 px-1.5 py-1.5 text-left">SHG ID</th>
-                  <th rowSpan={2} className="border border-navy-700 px-1.5 py-1.5 text-left">Cluster ID</th>
+                  <th rowSpan={2} className="border border-navy-700 px-1.5 py-1.5 text-left">{i18n.t('ui.shgMemberId')}</th>
+                  <th rowSpan={2} className="border border-navy-700 px-1.5 py-1.5 text-left">{i18n.t('ui.shgId')}</th>
+                  <th rowSpan={2} className="border border-navy-700 px-1.5 py-1.5 text-left">{i18n.t('ui.clusterId')}</th>
                   <th colSpan={12} className="border border-navy-700 px-2 py-1 text-center">Monthly Saving Amount / A/c (FY {financialYear})</th>
-                  <th rowSpan={2} className="border border-navy-700 px-2 py-1.5 text-right">Current Year Saving</th>
-                  <th rowSpan={2} className="border border-navy-700 px-2 py-1.5 text-right">Previous Year Saving</th>
-                  <th rowSpan={2} className="border border-navy-700 px-2 py-1.5 text-right">Total Saving</th>
+                  <th rowSpan={2} className="border border-navy-700 px-2 py-1.5 text-right">{i18n.t('ui.currentYearSaving')}</th>
+                  <th rowSpan={2} className="border border-navy-700 px-2 py-1.5 text-right">{i18n.t('ui.previousYearSaving')}</th>
+                  <th rowSpan={2} className="border border-navy-700 px-2 py-1.5 text-right">{i18n.t('ui.totalSaving')}</th>
                 </tr>
                 <tr>
                   {FY_MONTHS.map((fm, idx) => (
@@ -499,7 +526,7 @@ export const OfficialShgFormatsView: React.FC<OfficialShgFormatsViewProps> = ({
                   </tr>
                 ))}
                 <tr className="bg-navy-100 font-bold text-navy-950">
-                  <td colSpan={5} className="border border-slate-400 px-2 py-1.5 text-right">Total</td>
+                  <td colSpan={5} className="border border-slate-400 px-2 py-1.5 text-right">{i18n.t('app.total')}</td>
                   {Array.from({ length: 12 }, (_, idx) => (
                     <td key={idx} className="border border-slate-400 px-1 py-1.5 text-right tabular-nums">
                       {(format1.columnTotalsPaise[idx + 1] / 100).toLocaleString('en-IN')}
@@ -523,19 +550,19 @@ export const OfficialShgFormatsView: React.FC<OfficialShgFormatsViewProps> = ({
             <table className="w-full text-[11px] border-collapse">
               <thead className="bg-navy-900 text-white">
                 <tr>
-                  <th className="border border-navy-700 px-1.5 py-2 text-center">S.No.</th>
+                  <th className="border border-navy-700 px-1.5 py-2 text-center">{i18n.t('ui.sNo3527')}</th>
                   <th className="border border-navy-700 px-2 py-2 text-left min-w-[140px]">Member&apos;s Name</th>
-                  <th className="border border-navy-700 px-1.5 py-2 text-left">Member ID</th>
-                  <th className="border border-navy-700 px-2 py-2 text-right">Loan Amount</th>
-                  <th className="border border-navy-700 px-2 py-2 text-right">Principal Amount</th>
-                  <th className="border border-navy-700 px-2 py-2 text-right">Outstanding Loan Amt.</th>
-                  <th className="border border-navy-700 px-2 py-2 text-right">Interest Payable</th>
-                  <th className="border border-navy-700 px-2 py-2 text-right">Int. Paid</th>
-                  <th className="border border-navy-700 px-2 py-2 text-right">Int. Balance</th>
-                  <th className="border border-navy-700 px-2 py-2 text-right">Penalty Amt.</th>
-                  <th className="border border-navy-700 px-2 py-2 text-right">Total Paid Amt.</th>
-                  <th className="border border-navy-700 px-2 py-2 text-center">Pay Mode Cash / UPI</th>
-                  <th className="border border-navy-700 px-2 py-2 text-center">Rate of Int.</th>
+                  <th className="border border-navy-700 px-1.5 py-2 text-left">{i18n.t('ui.memberId')}</th>
+                  <th className="border border-navy-700 px-2 py-2 text-right">{i18n.t('ui.loanAmount')}</th>
+                  <th className="border border-navy-700 px-2 py-2 text-right">{i18n.t('ui.principalAmount')}</th>
+                  <th className="border border-navy-700 px-2 py-2 text-right">{i18n.t('ui.outstandingLoanAmt')}</th>
+                  <th className="border border-navy-700 px-2 py-2 text-right">{i18n.t('ui.interestPayable')}</th>
+                  <th className="border border-navy-700 px-2 py-2 text-right">{i18n.t('ui.intPaid')}</th>
+                  <th className="border border-navy-700 px-2 py-2 text-right">{i18n.t('ui.intBalance')}</th>
+                  <th className="border border-navy-700 px-2 py-2 text-right">{i18n.t('ui.penaltyAmt')}</th>
+                  <th className="border border-navy-700 px-2 py-2 text-right">{i18n.t('ui.totalPaidAmt')}</th>
+                  <th className="border border-navy-700 px-2 py-2 text-center">{i18n.t('ui.payModeCashUpi11ce')}</th>
+                  <th className="border border-navy-700 px-2 py-2 text-center">{i18n.t('ui.rateOfInt')}</th>
                 </tr>
               </thead>
               <tbody>
@@ -559,7 +586,7 @@ export const OfficialShgFormatsView: React.FC<OfficialShgFormatsViewProps> = ({
                   </tr>
                 ))}
                 <tr className="bg-navy-100 font-bold text-navy-950">
-                  <td colSpan={3} className="border border-slate-400 px-2 py-2 text-right">Total</td>
+                  <td colSpan={3} className="border border-slate-400 px-2 py-2 text-right">{i18n.t('app.total')}</td>
                   <td className="border border-slate-400 px-2 py-2 text-right tabular-nums">{fmtAmt(format2.totals.loanAmountPaise)}</td>
                   <td className="border border-slate-400 px-2 py-2 text-right tabular-nums">{fmtAmt(format2.totals.principalPaidPaise)}</td>
                   <td className="border border-slate-400 px-2 py-2 text-right tabular-nums">{fmtAmt(format2.totals.outstandingLoanPaise)}</td>
@@ -584,22 +611,22 @@ export const OfficialShgFormatsView: React.FC<OfficialShgFormatsViewProps> = ({
             <table className="w-full text-[11px] border-collapse">
               <thead className="bg-navy-900 text-white">
                 <tr>
-                  <th className="border border-navy-700 px-1.5 py-2 text-center">S.No.</th>
-                  <th className="border border-navy-700 px-2 py-2 text-left whitespace-nowrap">Date</th>
-                  <th className="border border-navy-700 px-1.5 py-2 text-right">Monthly Saving</th>
-                  <th className="border border-navy-700 px-1.5 py-2 text-right">Previous Saving Amount</th>
-                  <th className="border border-navy-700 px-1.5 py-2 text-right">Total Saving Amount</th>
-                  <th className="border border-navy-700 px-1.5 py-2 text-right">Loan A/c (Issued)</th>
-                  <th className="border border-navy-700 px-1.5 py-2 text-right">Principal Amount (Received)</th>
-                  <th className="border border-navy-700 px-1.5 py-2 text-right">Loan Out-standing</th>
-                  <th className="border border-navy-700 px-1.5 py-2 text-center">Interest Rate</th>
-                  <th className="border border-navy-700 px-1.5 py-2 text-right">Interest Payable</th>
-                  <th className="border border-navy-700 px-1.5 py-2 text-right">Interest Paid</th>
-                  <th className="border border-navy-700 px-1.5 py-2 text-right">Interest Balance</th>
-                  <th className="border border-navy-700 px-1.5 py-2 text-right">Penalty Amount</th>
-                  <th className="border border-navy-700 px-1.5 py-2 text-right">Total Amount Paid</th>
-                  <th className="border border-navy-700 px-1.5 py-2 text-right">Monthly Saving Refund</th>
-                  <th className="border border-navy-700 px-1.5 py-2 text-center">Pay Mode Cash/UPI</th>
+                  <th className="border border-navy-700 px-1.5 py-2 text-center">{i18n.t('ui.sNo3527')}</th>
+                  <th className="border border-navy-700 px-2 py-2 text-left whitespace-nowrap">{i18n.t('app.date')}</th>
+                  <th className="border border-navy-700 px-1.5 py-2 text-right">{i18n.t('ui.monthlySaving')}</th>
+                  <th className="border border-navy-700 px-1.5 py-2 text-right">{i18n.t('ui.previousSavingAmount')}</th>
+                  <th className="border border-navy-700 px-1.5 py-2 text-right">{i18n.t('ui.totalSavingAmount')}</th>
+                  <th className="border border-navy-700 px-1.5 py-2 text-right">{i18n.t('ui.loanACIssued')}</th>
+                  <th className="border border-navy-700 px-1.5 py-2 text-right">{i18n.t('ui.principalAmountReceived')}</th>
+                  <th className="border border-navy-700 px-1.5 py-2 text-right">{i18n.t('ui.loanOutStanding')}</th>
+                  <th className="border border-navy-700 px-1.5 py-2 text-center">{i18n.t('ui.interestRate0b6e')}</th>
+                  <th className="border border-navy-700 px-1.5 py-2 text-right">{i18n.t('ui.interestPayable')}</th>
+                  <th className="border border-navy-700 px-1.5 py-2 text-right">{i18n.t('member.interestPaid')}</th>
+                  <th className="border border-navy-700 px-1.5 py-2 text-right">{i18n.t('ui.interestBalance')}</th>
+                  <th className="border border-navy-700 px-1.5 py-2 text-right">{i18n.t('ui.penaltyAmount')}</th>
+                  <th className="border border-navy-700 px-1.5 py-2 text-right">{i18n.t('ui.totalAmountPaid')}</th>
+                  <th className="border border-navy-700 px-1.5 py-2 text-right">{i18n.t('ui.monthlySavingRefund')}</th>
+                  <th className="border border-navy-700 px-1.5 py-2 text-center">{i18n.t('ui.payModeCashUpib037')}</th>
                 </tr>
               </thead>
               <tbody>
@@ -624,7 +651,7 @@ export const OfficialShgFormatsView: React.FC<OfficialShgFormatsViewProps> = ({
                   </tr>
                 ))}
                 <tr className="bg-navy-100 font-bold text-navy-950">
-                  <td colSpan={2} className="border border-slate-400 px-2 py-2 text-right">Summary / Closing</td>
+                  <td colSpan={2} className="border border-slate-400 px-2 py-2 text-right">{i18n.t('ui.summaryClosing')}</td>
                   <td className="border border-slate-400 px-1.5 py-2 text-right tabular-nums">{fmtAmt(format3.totals.monthlySavingPaise)}</td>
                   <td className="border border-slate-400 px-1.5 py-2 text-right tabular-nums">—</td>
                   <td className="border border-slate-400 px-1.5 py-2 text-right tabular-nums">{fmtAmt(format3.totals.closingSavingPaise)}</td>
@@ -652,23 +679,26 @@ export const OfficialShgFormatsView: React.FC<OfficialShgFormatsViewProps> = ({
           {renderFormatHeaderBar('Format - 4', 'SHG Receipts & Payment Statement', 'बचत गट जमा व खर्च (प्राप्ती व शोधन) पत्रक')}
           <div className="mb-2 flex justify-end no-print">
             <Badge tone={formats4to7.format4.reconciles ? 'green' : 'amber'}>
-              {formats4to7.format4.reconciles ? 'Debit Side = Credit Side ✓' : 'Check Opening/Closing Diff'}
+              {formats4to7.format4.reconciles ? i18n.t('ui.debitSideCreditSide') : i18n.t('ui.checkOpeningClosingDiff')}
             </Badge>
+            {(formats4to7.format4.bazarReceiptsPaise !== 0 || formats4to7.format4.bazarPaymentsPaise !== 0) && (
+              <Badge tone="navy">{i18n.t('ui.bazarTradingShownSeparatelyRow9NotInShgHeads')}</Badge>
+            )}
           </div>
           <div className="overflow-x-auto border border-slate-400 rounded">
             <table className="w-full text-xs border-collapse">
               <thead className="bg-navy-900 text-white">
                 <tr>
-                  <th colSpan={3} className="border border-navy-700 px-3 py-1.5 text-center">Debit Side</th>
-                  <th colSpan={3} className="border border-navy-700 px-3 py-1.5 text-center">Credit Side</th>
+                  <th colSpan={3} className="border border-navy-700 px-3 py-1.5 text-center">{i18n.t('ui.debitSide')}</th>
+                  <th colSpan={3} className="border border-navy-700 px-3 py-1.5 text-center">{i18n.t('ui.creditSide')}</th>
                 </tr>
                 <tr>
-                  <th className="border border-navy-700 px-2 py-1.5 text-center w-12">S.No.</th>
-                  <th className="border border-navy-700 px-3 py-1.5 text-left">Receipts</th>
-                  <th className="border border-navy-700 px-3 py-1.5 text-right w-36">Amount</th>
-                  <th className="border border-navy-700 px-2 py-1.5 text-center w-12">S.No.</th>
-                  <th className="border border-navy-700 px-3 py-1.5 text-left">Payments</th>
-                  <th className="border border-navy-700 px-3 py-1.5 text-right w-36">Amount</th>
+                  <th className="border border-navy-700 px-2 py-1.5 text-center w-12">{i18n.t('ui.sNo3527')}</th>
+                  <th className="border border-navy-700 px-3 py-1.5 text-left">{i18n.t('ui.receipts')}</th>
+                  <th className="border border-navy-700 px-3 py-1.5 text-right w-36">{i18n.t('app.amount')}</th>
+                  <th className="border border-navy-700 px-2 py-1.5 text-center w-12">{i18n.t('ui.sNo3527')}</th>
+                  <th className="border border-navy-700 px-3 py-1.5 text-left">{i18n.t('ui.payments')}</th>
+                  <th className="border border-navy-700 px-3 py-1.5 text-right w-36">{i18n.t('app.amount')}</th>
                 </tr>
               </thead>
               <tbody>
@@ -683,9 +713,9 @@ export const OfficialShgFormatsView: React.FC<OfficialShgFormatsViewProps> = ({
                   </tr>
                 ))}
                 <tr className="bg-navy-100 font-bold text-navy-950">
-                  <td colSpan={2} className="border border-slate-400 px-3 py-2 text-right">Total</td>
+                  <td colSpan={2} className="border border-slate-400 px-3 py-2 text-right">{i18n.t('app.total')}</td>
                   <td className="border border-slate-400 px-3 py-2 text-right tabular-nums">{formatCurrency(formats4to7.format4.totalReceiptsSidePaise, language)}</td>
-                  <td colSpan={2} className="border border-slate-400 px-3 py-2 text-right">Total</td>
+                  <td colSpan={2} className="border border-slate-400 px-3 py-2 text-right">{i18n.t('app.total')}</td>
                   <td className="border border-slate-400 px-3 py-2 text-right tabular-nums">{formatCurrency(formats4to7.format4.totalPaymentsSidePaise, language)}</td>
                 </tr>
               </tbody>
@@ -710,16 +740,16 @@ export const OfficialShgFormatsView: React.FC<OfficialShgFormatsViewProps> = ({
             <table className="w-full text-xs border-collapse">
               <thead className="bg-navy-900 text-white">
                 <tr>
-                  <th colSpan={3} className="border border-navy-700 px-3 py-1.5 text-center">Income</th>
-                  <th colSpan={3} className="border border-navy-700 px-3 py-1.5 text-center">Expenditure</th>
+                  <th colSpan={3} className="border border-navy-700 px-3 py-1.5 text-center">{i18n.t('finance.income')}</th>
+                  <th colSpan={3} className="border border-navy-700 px-3 py-1.5 text-center">{i18n.t('finance.expenditure')}</th>
                 </tr>
                 <tr>
-                  <th className="border border-navy-700 px-2 py-1.5 text-center w-12">S.No.</th>
-                  <th className="border border-navy-700 px-3 py-1.5 text-left">Particular</th>
-                  <th className="border border-navy-700 px-3 py-1.5 text-right w-36">AMOUNT</th>
-                  <th className="border border-navy-700 px-2 py-1.5 text-center w-12">S.No.</th>
-                  <th className="border border-navy-700 px-3 py-1.5 text-left">Particular</th>
-                  <th className="border border-navy-700 px-3 py-1.5 text-right w-36">AMOUNT</th>
+                  <th className="border border-navy-700 px-2 py-1.5 text-center w-12">{i18n.t('ui.sNo3527')}</th>
+                  <th className="border border-navy-700 px-3 py-1.5 text-left">{i18n.t('ui.particular')}</th>
+                  <th className="border border-navy-700 px-3 py-1.5 text-right w-36">{i18n.t('ui.amount')}</th>
+                  <th className="border border-navy-700 px-2 py-1.5 text-center w-12">{i18n.t('ui.sNo3527')}</th>
+                  <th className="border border-navy-700 px-3 py-1.5 text-left">{i18n.t('ui.particular')}</th>
+                  <th className="border border-navy-700 px-3 py-1.5 text-right w-36">{i18n.t('ui.amount')}</th>
                 </tr>
               </thead>
               <tbody>
@@ -734,9 +764,9 @@ export const OfficialShgFormatsView: React.FC<OfficialShgFormatsViewProps> = ({
                   </tr>
                 ))}
                 <tr className="bg-navy-100 font-bold text-navy-950">
-                  <td colSpan={2} className="border border-slate-400 px-3 py-2 text-right">Total</td>
+                  <td colSpan={2} className="border border-slate-400 px-3 py-2 text-right">{i18n.t('app.total')}</td>
                   <td className="border border-slate-400 px-3 py-2 text-right tabular-nums">{formatCurrency(formats4to7.format5.totalIncomeSidePaise, language)}</td>
-                  <td colSpan={2} className="border border-slate-400 px-3 py-2 text-right">Total</td>
+                  <td colSpan={2} className="border border-slate-400 px-3 py-2 text-right">{i18n.t('app.total')}</td>
                   <td className="border border-slate-400 px-3 py-2 text-right tabular-nums">{formatCurrency(formats4to7.format5.totalExpenditureSidePaise, language)}</td>
                 </tr>
               </tbody>
@@ -752,17 +782,17 @@ export const OfficialShgFormatsView: React.FC<OfficialShgFormatsViewProps> = ({
           {renderFormatHeaderBar('Format - 6', 'Trial Balance Sheet', 'तेरीज पत्रक (Trial Balance)')}
           <div className="mb-2 flex justify-end no-print">
             <Badge tone={formats4to7.format6.isBalanced ? 'green' : 'red'}>
-              {formats4to7.format6.isBalanced ? 'Total Debit = Total Credit ✓' : 'Trial Balance Mismatch'}
+              {formats4to7.format6.isBalanced ? i18n.t('ui.totalDebitTotalCredit') : i18n.t('ui.trialBalanceMismatch')}
             </Badge>
           </div>
           <div className="overflow-x-auto border border-slate-400 rounded">
             <table className="w-full text-xs border-collapse">
               <thead className="bg-navy-900 text-white">
                 <tr>
-                  <th className="border border-navy-700 px-2 py-2 text-center w-14">S.No.</th>
-                  <th className="border border-navy-700 px-3 py-2 text-left">Particular Accounts</th>
-                  <th className="border border-navy-700 px-3 py-2 text-right w-40">Debit</th>
-                  <th className="border border-navy-700 px-3 py-2 text-right w-40">Credit</th>
+                  <th className="border border-navy-700 px-2 py-2 text-center w-14">{i18n.t('ui.sNo3527')}</th>
+                  <th className="border border-navy-700 px-3 py-2 text-left">{i18n.t('ui.particularAccounts')}</th>
+                  <th className="border border-navy-700 px-3 py-2 text-right w-40">{i18n.t('finance.debit')}</th>
+                  <th className="border border-navy-700 px-3 py-2 text-right w-40">{i18n.t('finance.credit')}</th>
                 </tr>
               </thead>
               <tbody>
@@ -775,7 +805,7 @@ export const OfficialShgFormatsView: React.FC<OfficialShgFormatsViewProps> = ({
                   </tr>
                 ))}
                 <tr className="bg-navy-100 font-bold text-navy-950">
-                  <td colSpan={2} className="border border-slate-400 px-3 py-2 text-right">Total</td>
+                  <td colSpan={2} className="border border-slate-400 px-3 py-2 text-right">{i18n.t('app.total')}</td>
                   <td className="border border-slate-400 px-3 py-2 text-right tabular-nums">{formatCurrency(formats4to7.format6.totalDebitPaise, language)}</td>
                   <td className="border border-slate-400 px-3 py-2 text-right tabular-nums">{formatCurrency(formats4to7.format6.totalCreditPaise, language)}</td>
                 </tr>
@@ -792,17 +822,17 @@ export const OfficialShgFormatsView: React.FC<OfficialShgFormatsViewProps> = ({
           {renderFormatHeaderBar('Format - 7', 'Balance Sheet', 'ताळेबंद (Balance Sheet)')}
           <div className="mb-2 flex justify-end no-print">
             <Badge tone={formats4to7.format7.isBalanced ? 'green' : 'red'}>
-              {formats4to7.format7.isBalanced ? 'Assets = Liabilities ✓' : 'Check Balance Sheet'}
+              {formats4to7.format7.isBalanced ? i18n.t('ui.assetsLiabilities') : i18n.t('ui.checkBalanceSheet')}
             </Badge>
           </div>
           <div className="overflow-x-auto border border-slate-400 rounded">
             <table className="w-full text-xs border-collapse">
               <thead className="bg-navy-900 text-white">
                 <tr>
-                  <th className="border border-navy-700 px-3 py-2 text-left">Asset</th>
-                  <th className="border border-navy-700 px-3 py-2 text-right w-40">AMOUNT</th>
-                  <th className="border border-navy-700 px-3 py-2 text-left">Liability</th>
-                  <th className="border border-navy-700 px-3 py-2 text-right w-40">AMOUNT</th>
+                  <th className="border border-navy-700 px-3 py-2 text-left">{i18n.t('ui.asset')}</th>
+                  <th className="border border-navy-700 px-3 py-2 text-right w-40">{i18n.t('ui.amount')}</th>
+                  <th className="border border-navy-700 px-3 py-2 text-left">{i18n.t('ui.liability')}</th>
+                  <th className="border border-navy-700 px-3 py-2 text-right w-40">{i18n.t('ui.amount')}</th>
                 </tr>
               </thead>
               <tbody>
@@ -815,9 +845,9 @@ export const OfficialShgFormatsView: React.FC<OfficialShgFormatsViewProps> = ({
                   </tr>
                 ))}
                 <tr className="bg-navy-100 font-bold text-navy-950">
-                  <td className="border border-slate-400 px-3 py-2 text-right">Total</td>
+                  <td className="border border-slate-400 px-3 py-2 text-right">{i18n.t('app.total')}</td>
                   <td className="border border-slate-400 px-3 py-2 text-right tabular-nums">{formatCurrency(formats4to7.format7.totalAssetsPaise, language)}</td>
-                  <td className="border border-slate-400 px-3 py-2 text-right">Total</td>
+                  <td className="border border-slate-400 px-3 py-2 text-right">{i18n.t('app.total')}</td>
                   <td className="border border-slate-400 px-3 py-2 text-right tabular-nums">{formatCurrency(formats4to7.format7.totalLiabilitiesPaise, language)}</td>
                 </tr>
               </tbody>

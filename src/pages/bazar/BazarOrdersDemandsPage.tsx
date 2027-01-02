@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react';
+import i18n from '../../i18n';
 import { useTranslation } from 'react-i18next';
 import type { ColumnDef } from '@tanstack/react-table';
 import { ArrowRightCircle, Check, ClipboardList, Download, FileText, Plus, Printer, X } from 'lucide-react';
@@ -6,6 +7,7 @@ import { bazarPackLabel, isBazarOrgWideRole } from '../../domain/bazarEngine';
 import type { BazarDemandForm, BazarDemandLineItem, BazarOrder } from '../../domain/bazarTypes';
 import { formatCurrency, formatDate, uid } from '../../domain/money';
 import { useApp } from '../../services/appContext';
+import { evaluateExportAccess } from '../../domain/entitlements';
 import {
   convertApprovedDemandToOrders,
   createOrUpdateDemandForm,
@@ -39,7 +41,7 @@ function buildInitialDemandRows(count = 13): BazarDemandLineItem[] {
 
 export const BazarOrdersDemandsPage: React.FC = () => {
   const { t } = useTranslation();
-  const { db, currentOrg, currentUser, currentMembership, session, can, mutateDb, notify } = useApp();
+  const { db, currentOrg, currentUser, currentMembership, session, can, entitlementCtx, mutateDb, notify } = useApp();
 
   const orgId = currentOrg?.id || '';
   const bazar = db.bazar;
@@ -75,7 +77,10 @@ export const BazarOrdersDemandsPage: React.FC = () => {
   const isAdminOrMgr = isBazarOrgWideRole(roleCodes);
   const isShgScoped = roleCodes.some((r) => ['bazar_shg_rep', 'shg_admin', 'secretary', 'accountant'].includes(r));
   const isClusterScoped = roleCodes.some((r) => ['cluster_admin', 'bazar_cluster_rep'].includes(r));
-  const canExport = can('bazar_demands', 'export').allowed || can('bazar_reports', 'export').allowed;
+  // Role export permission AND plan export feature (evaluateExportAccess).
+  const exportDecision = evaluateExportAccess(entitlementCtx, can('bazar_demands', 'export').allowed || can('bazar_reports', 'export').allowed);
+  const canExport = exportDecision.allowed;
+  const exportDeniedReason = exportDecision.reason || i18n.t('ui.exportIsNotAvailable');
   const canApproveSellerOrders = can('bazar_seller', 'approve').allowed || can('bazar_admin', 'approve').allowed;
   const canApproveDemands = can('bazar_demands', 'approve').allowed || can('bazar_admin', 'approve').allowed;
   const canCreateOrders = can('bazar_storefront', 'create').allowed || can('bazar_admin', 'approve').allowed;
@@ -98,9 +103,28 @@ export const BazarOrdersDemandsPage: React.FC = () => {
     (isShgScoped && assignedShgs.includes(o.buyerShgId || '')) ||
     (isClusterScoped && assignedClusters.includes(o.buyerClusterId || ''));
 
-  const clusters = db.clusters.filter((c) => c.organizationId === orgId && (isAdminOrMgr || assignedClusters.length === 0 || assignedClusters.includes(c.id)));
-  const shgs = db.shgs.filter((s) => s.organizationId === orgId && (!demandClusterId || s.clusterId === demandClusterId) && (isAdminOrMgr || assignedShgs.length === 0 || assignedShgs.includes(s.id)));
-  const members = db.members.filter((m) => m.organizationId === orgId && (!demandShgId || m.shgId === demandShgId));
+  // Demand create/edit dropdowns follow scope: cluster reps pick
+  // within their cluster, SHG reps within their SHG, members only
+  // themselves. (Previously "no assignment" meant the whole org.)
+  const linkedMember = linkedMemberId ? db.members.find((m) => m.id === linkedMemberId) : undefined;
+  const clusterInDemandScope = (clusterId: string) =>
+    isAdminOrMgr ||
+    assignedClusters.includes(clusterId) ||
+    db.shgs.some((shg) => shg.clusterId === clusterId && assignedShgs.includes(shg.id)) ||
+    linkedMember?.clusterId === clusterId;
+  const shgInDemandScope = (shg: { id: string; clusterId: string }) =>
+    isAdminOrMgr ||
+    assignedShgs.includes(shg.id) ||
+    assignedClusters.includes(shg.clusterId) ||
+    linkedMember?.shgId === shg.id;
+  const clusters = db.clusters.filter((c) => c.organizationId === orgId && clusterInDemandScope(c.id));
+  const shgs = db.shgs.filter((s) => s.organizationId === orgId && (!demandClusterId || s.clusterId === demandClusterId) && shgInDemandScope(s));
+  const members = db.members.filter(
+    (m) =>
+      m.organizationId === orgId &&
+      (!demandShgId || m.shgId === demandShgId) &&
+      (isAdminOrMgr || assignedClusters.includes(m.clusterId) || assignedShgs.includes(m.shgId) || m.id === linkedMemberId)
+  );
   const orgProducts = (bazar?.products || []).filter((p) => p.organizationId === orgId && p.approvalStatus === 'approved' && p.active);
 
   const visibleOrders = useMemo(() => {
@@ -130,7 +154,7 @@ export const BazarOrdersDemandsPage: React.FC = () => {
   );
 
   if (!canView) {
-    return <AccessRestricted reason="You do not have permission to view Bazar orders or demand forms." />;
+    return <AccessRestricted reason={i18n.t('ui.noPermissionBazarOrders')} />;
   }
 
   const openOrderDetail = (o: BazarOrder) => {
@@ -216,7 +240,7 @@ export const BazarOrdersDemandsPage: React.FC = () => {
   const orderCols: ColumnDef<BazarOrder, unknown>[] = [
     {
       id: 'num',
-      header: 'Order # / Date',
+      header: i18n.t('ui.orderDate'),
       accessorFn: (o) => `${o.orderNumber} ${o.buyerName} ${o.sellerName}`,
       cell: ({ row }) => {
         const o = row.original;
@@ -230,7 +254,7 @@ export const BazarOrdersDemandsPage: React.FC = () => {
     },
     {
       id: 'buyer',
-      header: 'Buyer',
+      header: i18n.t('ui.buyer'),
       accessorFn: (o) => o.buyerName,
       cell: ({ row }) => {
         const o = row.original;
@@ -242,10 +266,10 @@ export const BazarOrdersDemandsPage: React.FC = () => {
         );
       },
     },
-    { id: 'seller', header: 'Seller Enterprise', accessorKey: 'sellerName' },
+    { id: 'seller', header: i18n.t('ui.sellerEnterprise'), accessorKey: 'sellerName' },
     {
       id: 'total',
-      header: 'Amount',
+      header: i18n.t('app.amount'),
       cell: ({ row }) => {
         const o = row.original;
         return (
@@ -256,21 +280,21 @@ export const BazarOrdersDemandsPage: React.FC = () => {
         );
       },
     },
-    { id: 'payStatus', header: 'Payment', cell: ({ row }) => <StatusBadge status={row.original.paymentStatus} /> },
-    { id: 'ordStatus', header: 'Order Status', cell: ({ row }) => <StatusBadge status={row.original.orderStatus} /> },
+    { id: 'payStatus', header: i18n.t('ui.payment'), cell: ({ row }) => <StatusBadge status={row.original.paymentStatus} /> },
+    { id: 'ordStatus', header: i18n.t('ui.orderStatusbbd3'), cell: ({ row }) => <StatusBadge status={row.original.orderStatus} /> },
     {
       id: 'actions',
-      header: 'Workflow Actions',
+      header: i18n.t('ui.workflowActions'),
       cell: ({ row }) => {
         const o = row.original;
         return (
           <div className="flex flex-wrap gap-1">
-            <Button size="sm" variant="outline" onClick={() => openOrderDetail(o)}>Manage</Button>
+            <Button size="sm" variant="outline" onClick={() => openOrderDetail(o)}>{i18n.t('ui.manage')}</Button>
             {(o.orderStatus === 'order_submitted' || o.orderStatus === 'seller_review') && canApproveSellerOrders && canManageOrder(o) && (
-              <Button size="sm" variant="success" onClick={() => runOrderTransition(o.id, 'accepted')}><Check className="w-3 h-3" /> Accept</Button>
+              <Button size="sm" variant="success" onClick={() => runOrderTransition(o.id, 'accepted')}><Check className="w-3 h-3" /> {i18n.t('ui.accept')}</Button>
             )}
             {o.orderStatus === 'accepted' && canManageOrder(o) && (
-              <Button size="sm" onClick={() => runOrderTransition(o.id, 'confirmed')}>Confirm & Invoice</Button>
+              <Button size="sm" onClick={() => runOrderTransition(o.id, 'confirmed')}>{i18n.t('ui.confirmInvoice')}</Button>
             )}
           </div>
         );
@@ -281,21 +305,21 @@ export const BazarOrdersDemandsPage: React.FC = () => {
   const demandCols: ColumnDef<BazarDemandForm, unknown>[] = [
     {
       id: 'serial',
-      header: 'Serial # / Date',
+      header: i18n.t('ui.serialDate'),
       accessorFn: (d) => `${d.serialNumber} ${d.orderByName} ${d.shgId}`,
       cell: ({ row }) => {
         const d = row.original;
         return (
           <div>
             <div className="font-mono font-bold text-navy-900">{d.serialNumber}</div>
-            <div className="text-[11px] text-slate-500">Req: {formatDate(d.date)} • Del: {formatDate(d.deliveryDate)}</div>
+            <div className="text-[11px] text-slate-500">{i18n.t('ui.reqDel', { req: formatDate(d.date), del: formatDate(d.deliveryDate) })}</div>
           </div>
         );
       },
     },
     {
       id: 'scope',
-      header: 'Cluster & SHG',
+      header: i18n.t('ui.clusterShg'),
       cell: ({ row }) => {
         const d = row.original;
         const cl = clusters.find((c) => c.id === d.clusterId);
@@ -310,7 +334,7 @@ export const BazarOrdersDemandsPage: React.FC = () => {
     },
     {
       id: 'items',
-      header: 'Items Demanded',
+      header: i18n.t('ui.itemsDemanded'),
       cell: ({ row }) => {
         const nonEmpty = row.original.items.filter((i) => i.itemName.trim().length > 0);
         return <span className="text-xs">{nonEmpty.length} line(s) • Total Qty: {nonEmpty.reduce((s, i) => s + i.quantity, 0)}</span>;
@@ -318,22 +342,22 @@ export const BazarOrdersDemandsPage: React.FC = () => {
     },
     {
       id: 'sigs',
-      header: 'Order / Checked / Delivery By',
+      header: i18n.t('ui.orderCheckedDeliveryBy'),
       cell: ({ row }) => {
         const d = row.original;
         return <div className="text-[11px] text-slate-600">{d.orderByName} / {d.checkedByName || '-'} / {d.deliveryByName || '-'}</div>;
       },
     },
-    { id: 'status', header: 'Status', cell: ({ row }) => <StatusBadge status={row.original.status} /> },
+    { id: 'status', header: i18n.t('app.status'), cell: ({ row }) => <StatusBadge status={row.original.status} /> },
     {
       id: 'actions',
-      header: 'Actions',
+      header: i18n.t('app.actions'),
       cell: ({ row }) => {
         const d = row.original;
         return (
           <div className="flex flex-wrap gap-1">
-            <Button size="sm" variant="outline" onClick={() => setPreviewDemand(d)}><FileText className="w-3 h-3" /> Print/View</Button>
-            {d.status === 'draft' && <Button size="sm" variant="outline" onClick={() => openEditDemandModal(d)}>Edit</Button>}
+            <Button size="sm" variant="outline" onClick={() => setPreviewDemand(d)}><FileText className="w-3 h-3" /> {i18n.t('ui.printView')}</Button>
+            {d.status === 'draft' && <Button size="sm" variant="outline" onClick={() => openEditDemandModal(d)}>{i18n.t('app.edit')}</Button>}
             {d.status === 'submitted' && canApproveDemands && (
               <>
                 <Button
@@ -342,18 +366,14 @@ export const BazarOrdersDemandsPage: React.FC = () => {
                   onClick={() =>
 { const res = transitionDemandFormStatus(db, d.id, 'approved', actor); if (res.ok) mutateDb(() => res.db); notify(res.ok ? 'success' : 'error', res.message); }
                   }
-                >
-                  Approve
-                </Button>
+                >{i18n.t('app.approve')} </Button>
                 <Button
                   size="sm"
                   variant="danger"
                   onClick={() =>
 { const res = transitionDemandFormStatus(db, d.id, 'rejected', actor, 'Out of cycle'); if (res.ok) mutateDb(() => res.db); notify(res.ok ? 'success' : 'error', res.message); }
                   }
-                >
-                  Reject
-                </Button>
+                >{i18n.t('app.reject')} </Button>
               </>
             )}
             {d.status === 'approved' && canCreateOrders && (
@@ -363,8 +383,7 @@ export const BazarOrdersDemandsPage: React.FC = () => {
 { const res = convertApprovedDemandToOrders(db, d.id, actor); if (res.ok) mutateDb(() => res.db); notify(res.ok ? 'success' : 'error', res.message); }
                 }
               >
-                <ArrowRightCircle className="w-3 h-3" /> Convert to Order
-              </Button>
+                <ArrowRightCircle className="w-3 h-3" /> {i18n.t('ui.convertToOrder')} </Button>
             )}
           </div>
         );
@@ -374,12 +393,12 @@ export const BazarOrdersDemandsPage: React.FC = () => {
 
   const exportDemandRows = (d: BazarDemandForm, asExcel: boolean) => {
     if (!canExport) {
-      notify('error', 'Your role does not have export permission.');
+      notify('error', exportDeniedReason);
       return;
     }
-    const headers = ['Sr. No.', 'Category', 'Item Name', 'Weight', 'Quantity'];
+    const headers = [i18n.t('ui.srNo'), i18n.t('ui.category'), i18n.t('ui.itemName'), i18n.t('ui.weight'), i18n.t('ui.quantity')];
     const rows = d.items.map((r) => [r.serialNumber, r.category, r.itemName, r.weight, r.quantity]);
-    if (asExcel) exportToExcel(`Demand-${d.serialNumber}.xls`, `Goods Demand ${d.serialNumber} (NOT FOR ACCOUNTING)`, headers, rows);
+    if (asExcel) exportToExcel(`Demand-${d.serialNumber}.xls`, i18n.t('ui.goodsDemandNotAccounting', { serial: d.serialNumber }), headers, rows);
     else exportToCsv(`Demand-${d.serialNumber}.csv`, headers, rows);
   };
 
@@ -387,40 +406,37 @@ export const BazarOrdersDemandsPage: React.FC = () => {
     <div className="space-y-5">
       <PageHeader
         title={t('bazar.ordersAndDemands')}
-        subtitle="Full Marketplace Order Fulfilment Workflow & Operational Goods Demand Form (PDF Page 2)"
-        actions={<Button size="sm" onClick={openNewDemandModal}><Plus className="w-4 h-4" /> New Goods Demand Form</Button>}
+        subtitle={i18n.t('ui.fullMarketplaceOrderFulfilmentWorkflowOperat76c635')} actions={<Button size="sm" onClick={openNewDemandModal}><Plus className="w-4 h-4" /> {i18n.t('ui.newGoodsDemandForm')}</Button>}
       />
 
       <Tabs
         activeId={tab}
         onChange={(k) => setTab(k as typeof tab)}
         tabs={[
-          { id: 'orders', label: 'Marketplace Orders', count: visibleOrders.length },
+          { id: 'orders', label: i18n.t('ui.marketplaceOrders'), count: visibleOrders.length },
           { id: 'demands', label: t('bazar.goodsDemandTitle'), count: visibleDemands.length },
         ]}
       />
 
       {tab === 'orders' && (
         <Card
-          title="Buyer & Seller Orders"
-          subtitle="Cart → Submitted → Seller Review → Accepted → Confirmed (Invoice) → Processing → Ready → Dispatched → Delivered → Completed"
-          action={
+          title={i18n.t('ui.buyerSellerOrders')} subtitle={i18n.t('ui.cartSubmittedSellerReviewAcceptedConfirmedInf1f9d9')} action={
             <select className={`${inputCls} w-44`} value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)}>
-              <option value="">All Order Statuses</option>
-              <option value="order_submitted">Order Submitted</option>
-              <option value="seller_review">Seller Review</option>
-              <option value="accepted">Accepted</option>
-              <option value="confirmed">Confirmed</option>
-              <option value="processing">Processing</option>
-              <option value="ready_for_delivery">Ready for Delivery</option>
-              <option value="dispatched">Dispatched</option>
-              <option value="delivered">Delivered</option>
-              <option value="completed">Completed</option>
-              <option value="rejected">Rejected</option>
+              <option value="">{i18n.t('ui.allOrderStatuses')}</option>
+              <option value="order_submitted">{i18n.t('ui.orderSubmitted')}</option>
+              <option value="seller_review">{i18n.t('ui.sellerReview')}</option>
+              <option value="accepted">{i18n.t('ui.accepted')}</option>
+              <option value="confirmed">{i18n.t('ui.confirmed')}</option>
+              <option value="processing">{i18n.t('ui.processing')}</option>
+              <option value="ready_for_delivery">{i18n.t('ui.readyForDelivery')}</option>
+              <option value="dispatched">{i18n.t('ui.dispatched')}</option>
+              <option value="delivered">{i18n.t('ui.delivered')}</option>
+              <option value="completed">{i18n.t('ui.completed')}</option>
+              <option value="rejected">{i18n.t('app.rejected')}</option>
             </select>
           }
         >
-          <DataTable data={visibleOrders} columns={orderCols} searchPlaceholder="Search order number, buyer, seller..." />
+          <DataTable data={visibleOrders} columns={orderCols} searchPlaceholder={i18n.t('ui.searchOrderBuyerSeller')} />
         </Card>
       )}
 
@@ -434,31 +450,31 @@ export const BazarOrdersDemandsPage: React.FC = () => {
             <span>Operational demand document only. Does not create ledger entries; approved demands convert to Orders upon confirmation.</span>
           </div>
 
-          <Card title={t('bazar.goodsDemandTitle')} subtitle="Minimum 13 demand line items per register sheet">
-            <DataTable data={visibleDemands} columns={demandCols} searchPlaceholder="Search serial number, SHG, ordered by..." />
+          <Card title={t('bazar.goodsDemandTitle')} subtitle={i18n.t('ui.minimum13DemandLineItemsPerRegisterSheet')}>
+            <DataTable data={visibleDemands} columns={demandCols} searchPlaceholder={i18n.t('ui.searchSerialShgOrderedBy')} />
           </Card>
         </div>
       )}
 
-      <Modal open={Boolean(selectedOrder)} onClose={() => setSelectedOrder(null)} title={selectedOrder ? `Order ${selectedOrder.orderNumber} — Fulfilment Console` : ''} size="lg">
+      <Modal open={Boolean(selectedOrder)} onClose={() => setSelectedOrder(null)} title={selectedOrder ? i18n.t('ui.orderFulfilmentConsole', { number: selectedOrder.orderNumber }) : ''} size="lg">
         {selectedOrder && (
           <div className="space-y-4 text-xs">
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 bg-surface-muted p-3 rounded-lg">
-              <div><span className="text-slate-500">Buyer:</span> <strong>{selectedOrder.buyerName}</strong></div>
-              <div><span className="text-slate-500">Seller:</span> <strong>{selectedOrder.sellerName}</strong></div>
-              <div><span className="text-slate-500">Order Status:</span> <StatusBadge status={selectedOrder.orderStatus} /></div>
-              <div><span className="text-slate-500">Payment Status:</span> <StatusBadge status={selectedOrder.paymentStatus} /></div>
+              <div><span className="text-slate-500">{i18n.t('ui.buyer713c')}</span> <strong>{selectedOrder.buyerName}</strong></div>
+              <div><span className="text-slate-500">{i18n.t('ui.seller00be')}</span> <strong>{selectedOrder.sellerName}</strong></div>
+              <div><span className="text-slate-500">{i18n.t('ui.orderStatus')}</span> <StatusBadge status={selectedOrder.orderStatus} /></div>
+              <div><span className="text-slate-500">{i18n.t('ui.paymentStatus')}</span> <StatusBadge status={selectedOrder.paymentStatus} /></div>
             </div>
 
             <div className="border border-surface-border rounded-lg overflow-hidden">
               <table className="w-full text-left text-xs">
                 <thead className="bg-surface-muted border-b border-surface-border">
                   <tr>
-                    <th className="px-3 py-2">Item</th>
-                    <th className="px-3 py-2">Ordered</th>
-                    <th className="px-3 py-2">Fulfilled Qty</th>
-                    <th className="px-3 py-2 text-right">Rate</th>
-                    <th className="px-3 py-2 text-right">Total</th>
+                    <th className="px-3 py-2">{i18n.t('ui.item')}</th>
+                    <th className="px-3 py-2">{i18n.t('ui.ordered')}</th>
+                    <th className="px-3 py-2">{i18n.t('ui.fulfilledQty')}</th>
+                    <th className="px-3 py-2 text-right">{i18n.t('ui.rate')}</th>
+                    <th className="px-3 py-2 text-right">{i18n.t('app.total')}</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-surface-border">
@@ -487,21 +503,21 @@ export const BazarOrdersDemandsPage: React.FC = () => {
             <div className="flex flex-wrap gap-2 pt-2 border-t border-surface-border">
               {(selectedOrder.orderStatus === 'order_submitted' || selectedOrder.orderStatus === 'seller_review') && canManageOrder(selectedOrder) && (
                 <>
-                  <Button size="sm" variant="success" onClick={() => runOrderTransition(selectedOrder.id, 'accepted', { fulfilledQtyByItemId: partialMap })}><Check className="w-4 h-4" /> Accept Full / Approved Qty</Button>
-                  <Button size="sm" variant="outline" onClick={() => runOrderTransition(selectedOrder.id, 'partially_fulfilled', { fulfilledQtyByItemId: partialMap })}>Partial Fulfil</Button>
-                  <Button size="sm" variant="danger" onClick={() => runOrderTransition(selectedOrder.id, 'rejected', { rejectionReason: 'Insufficient inventory' })}><X className="w-4 h-4" /> Reject Order</Button>
+                  <Button size="sm" variant="success" onClick={() => runOrderTransition(selectedOrder.id, 'accepted', { fulfilledQtyByItemId: partialMap })}><Check className="w-4 h-4" /> {i18n.t('ui.acceptFullApprovedQty')}</Button>
+                  <Button size="sm" variant="outline" onClick={() => runOrderTransition(selectedOrder.id, 'partially_fulfilled', { fulfilledQtyByItemId: partialMap })}>{i18n.t('ui.partialFulfil')}</Button>
+                  <Button size="sm" variant="danger" onClick={() => runOrderTransition(selectedOrder.id, 'rejected', { rejectionReason: 'Insufficient inventory' })}><X className="w-4 h-4" /> {i18n.t('ui.rejectOrder')}</Button>
                 </>
               )}
               {(selectedOrder.orderStatus === 'accepted' || selectedOrder.orderStatus === 'partially_fulfilled') && canManageOrder(selectedOrder) && (
-                <Button size="sm" onClick={() => runOrderTransition(selectedOrder.id, 'confirmed')}>Confirm Order & Generate Sales Invoice</Button>
+                <Button size="sm" onClick={() => runOrderTransition(selectedOrder.id, 'confirmed')}>{i18n.t('ui.confirmOrderGenerateSalesInvoice')}</Button>
               )}
-              {selectedOrder.orderStatus === 'confirmed' && canManageOrder(selectedOrder) && <Button size="sm" onClick={() => runOrderTransition(selectedOrder.id, 'processing')}>Move to Processing</Button>}
-              {selectedOrder.orderStatus === 'processing' && canManageOrder(selectedOrder) && <Button size="sm" onClick={() => runOrderTransition(selectedOrder.id, 'ready_for_delivery')}>Mark Ready for Delivery</Button>}
-              {selectedOrder.orderStatus === 'ready_for_delivery' && canManageOrder(selectedOrder) && <Button size="sm" onClick={() => runOrderTransition(selectedOrder.id, 'dispatched')}>Mark Dispatched</Button>}
-              {selectedOrder.orderStatus === 'dispatched' && canManageOrder(selectedOrder) && <Button size="sm" variant="success" onClick={() => runOrderTransition(selectedOrder.id, 'delivered')}>Mark Delivered</Button>}
-              {selectedOrder.orderStatus === 'delivered' && canManageOrder(selectedOrder) && <Button size="sm" variant="success" onClick={() => runOrderTransition(selectedOrder.id, 'completed')}>Mark Completed</Button>}
+              {selectedOrder.orderStatus === 'confirmed' && canManageOrder(selectedOrder) && <Button size="sm" onClick={() => runOrderTransition(selectedOrder.id, 'processing')}>{i18n.t('ui.moveToProcessing')}</Button>}
+              {selectedOrder.orderStatus === 'processing' && canManageOrder(selectedOrder) && <Button size="sm" onClick={() => runOrderTransition(selectedOrder.id, 'ready_for_delivery')}>{i18n.t('ui.markReadyForDelivery')}</Button>}
+              {selectedOrder.orderStatus === 'ready_for_delivery' && canManageOrder(selectedOrder) && <Button size="sm" onClick={() => runOrderTransition(selectedOrder.id, 'dispatched')}>{i18n.t('ui.markDispatched')}</Button>}
+              {selectedOrder.orderStatus === 'dispatched' && canManageOrder(selectedOrder) && <Button size="sm" variant="success" onClick={() => runOrderTransition(selectedOrder.id, 'delivered')}>{i18n.t('ui.markDelivered')}</Button>}
+              {selectedOrder.orderStatus === 'delivered' && canManageOrder(selectedOrder) && <Button size="sm" variant="success" onClick={() => runOrderTransition(selectedOrder.id, 'completed')}>{i18n.t('ui.markCompleted')}</Button>}
               {selectedOrder.orderStatus !== 'completed' && selectedOrder.orderStatus !== 'cancelled' && selectedOrder.orderStatus !== 'rejected' && !selectedOrder.salesInvoiceId && canCancelOrder(selectedOrder) && (
-                <Button size="sm" variant="outline" onClick={() => runOrderTransition(selectedOrder.id, 'cancelled')}>Cancel Order</Button>
+                <Button size="sm" variant="outline" onClick={() => runOrderTransition(selectedOrder.id, 'cancelled')}>{i18n.t('ui.cancelOrder')}</Button>
               )}
             </div>
           </div>
@@ -510,53 +526,51 @@ export const BazarOrdersDemandsPage: React.FC = () => {
 
       <Modal open={demandModalOpen} onClose={() => setDemandModalOpen(false)} title={`${t('bazar.goodsDemandTitle')} (${t('bazar.notForAccounting')})`} size="xl">
         <div className="space-y-4">
-          <div className="rounded-lg bg-amber-50 border border-amber-300 px-3 py-2 text-xs font-semibold text-amber-900">
-            NOT FOR ACCOUNTING — Operational SHG / Member Inventory Demand Sheet
-          </div>
+          <div className="rounded-lg bg-amber-50 border border-amber-300 px-3 py-2 text-xs font-semibold text-amber-900">{i18n.t('ui.notForAccountingOperationalShgMemberInventor7f0097')} </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-            <FormField label="Cluster ID" required>
+            <FormField label={i18n.t('ui.clusterId')} required>
               <select className={inputCls} value={demandClusterId} onChange={(e) => { setDemandClusterId(e.target.value); setDemandShgId(''); }}>
                 <option value="">-- Select Cluster --</option>
                 {clusters.map((c) => <option key={c.id} value={c.id}>{c.code} — {c.nameEn}</option>)}
               </select>
             </FormField>
-            <FormField label="SHG ID" required>
+            <FormField label={i18n.t('ui.shgId')} required>
               <select className={inputCls} value={demandShgId} onChange={(e) => setDemandShgId(e.target.value)}>
                 <option value="">-- Select SHG --</option>
                 {shgs.map((s) => <option key={s.id} value={s.id}>{s.code} — {s.nameEn}</option>)}
               </select>
             </FormField>
-            <FormField label="Member ID (Optional)">
+            <FormField label={i18n.t('ui.memberIdOptional')}>
               <select className={inputCls} value={demandMemberId} onChange={(e) => setDemandMemberId(e.target.value)}>
                 <option value="">-- Whole SHG Demand --</option>
                 {members.map((m) => <option key={m.id} value={m.id}>{m.memberCode} — {m.fullNameEn}</option>)}
               </select>
             </FormField>
-            <FormField label="Date" required><input type="date" className={inputCls} value={demandDate} onChange={(e) => setDemandDate(e.target.value)} /></FormField>
-            <FormField label="Delivery Date" required><input type="date" className={inputCls} value={demandDeliveryDate} onChange={(e) => setDemandDeliveryDate(e.target.value)} /></FormField>
-            <FormField label="Notes"><input className={inputCls} value={demandNotes} onChange={(e) => setDemandNotes(e.target.value)} /></FormField>
+            <FormField label={i18n.t('app.date')} required><input type="date" className={inputCls} value={demandDate} onChange={(e) => setDemandDate(e.target.value)} /></FormField>
+            <FormField label={i18n.t('ui.deliveryDate5656')} required><input type="date" className={inputCls} value={demandDeliveryDate} onChange={(e) => setDemandDeliveryDate(e.target.value)} /></FormField>
+            <FormField label={i18n.t('ui.notes')}><input className={inputCls} value={demandNotes} onChange={(e) => setDemandNotes(e.target.value)} /></FormField>
           </div>
 
           <div className="border border-surface-border rounded-lg overflow-x-auto max-h-72 overflow-y-auto">
             <table className="w-full text-xs text-left">
               <thead className="bg-surface-muted border-b border-surface-border sticky top-0">
                 <tr>
-                  <th className="px-2 py-2 w-12">Sr.</th>
-                  <th className="px-2 py-2">Category</th>
-                  <th className="px-2 py-2">Item Name (or Pick Catalog Item)</th>
-                  <th className="px-2 py-2 w-28">Weight</th>
-                  <th className="px-2 py-2 w-24">Quantity</th>
+                  <th className="px-2 py-2 w-12">{i18n.t('ui.sr')}</th>
+                  <th className="px-2 py-2">{i18n.t('ui.category')}</th>
+                  <th className="px-2 py-2">{i18n.t('ui.itemNameOrPickCatalogItem')}</th>
+                  <th className="px-2 py-2 w-28">{i18n.t('ui.weight')}</th>
+                  <th className="px-2 py-2 w-24">{i18n.t('ui.quantity')}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-surface-border">
                 {demandRows.map((row, idx) => (
                   <tr key={row.id}>
                     <td className="px-2 py-1.5 font-mono text-slate-500">{idx + 1}</td>
-                    <td className="px-2 py-1.5"><input className={inputCls} value={row.category} placeholder="Category" onChange={(e) => setDemandRows((prev) => prev.map((r, i) => (i === idx ? { ...r, category: e.target.value } : r)))} /></td>
+                    <td className="px-2 py-1.5"><input className={inputCls} value={row.category} placeholder={i18n.t('ui.category')} onChange={(e) => setDemandRows((prev) => prev.map((r, i) => (i === idx ? { ...r, category: e.target.value } : r)))} /></td>
                     <td className="px-2 py-1.5">
                       <div className="flex gap-1">
-                        <input className={inputCls} value={row.itemName} placeholder="Item Name" onChange={(e) => setDemandRows((prev) => prev.map((r, i) => (i === idx ? { ...r, itemName: e.target.value } : r)))} />
+                        <input className={inputCls} value={row.itemName} placeholder={i18n.t('ui.itemName')} onChange={(e) => setDemandRows((prev) => prev.map((r, i) => (i === idx ? { ...r, itemName: e.target.value } : r)))} />
                         <select
                           className="text-[11px] border border-surface-border rounded px-1.5 bg-surface-muted max-w-[110px]"
                           value={row.productId || ''}
@@ -572,7 +586,7 @@ export const BazarOrdersDemandsPage: React.FC = () => {
                             );
                           }}
                         >
-                          <option value="">Catalog…</option>
+                          <option value="">{i18n.t('ui.catalog')}</option>
                           {orgProducts.map((p) => <option key={p.id} value={p.id}>{p.itemCode}: {p.nameEn}</option>)}
                         </select>
                       </div>
@@ -600,16 +614,16 @@ export const BazarOrdersDemandsPage: React.FC = () => {
               <Plus className="w-3.5 h-3.5" /> Add Row ({demandRows.length})
             </Button>
             <div className="grid grid-cols-3 gap-2 w-2/3">
-              <input className={inputCls} placeholder="Order By" value={demandOrderBy} onChange={(e) => setDemandOrderBy(e.target.value)} />
-              <input className={inputCls} placeholder="Checked By" value={demandCheckedBy} onChange={(e) => setDemandCheckedBy(e.target.value)} />
-              <input className={inputCls} placeholder="Delivery By" value={demandDeliveryBy} onChange={(e) => setDemandDeliveryBy(e.target.value)} />
+              <input className={inputCls} placeholder={i18n.t('ui.orderBy8013')} value={demandOrderBy} onChange={(e) => setDemandOrderBy(e.target.value)} />
+              <input className={inputCls} placeholder={i18n.t('ui.checkedBy74dc')} value={demandCheckedBy} onChange={(e) => setDemandCheckedBy(e.target.value)} />
+              <input className={inputCls} placeholder={i18n.t('ui.deliveryBy4f7d')} value={demandDeliveryBy} onChange={(e) => setDemandDeliveryBy(e.target.value)} />
             </div>
           </div>
 
           <div className="flex justify-end gap-2 pt-2 border-t border-surface-border">
-            <Button type="button" variant="outline" size="sm" onClick={() => setDemandModalOpen(false)}>Cancel</Button>
-            <Button type="button" variant="outline" size="sm" onClick={() => saveDemand(false)}>Save Draft</Button>
-            <Button type="button" size="sm" onClick={() => saveDemand(true)}>Submit Demand</Button>
+            <Button type="button" variant="outline" size="sm" onClick={() => setDemandModalOpen(false)}>{i18n.t('app.cancel')}</Button>
+            <Button type="button" variant="outline" size="sm" onClick={() => saveDemand(false)}>{i18n.t('ui.saveDraft')}</Button>
+            <Button type="button" size="sm" onClick={() => saveDemand(true)}>{i18n.t('ui.submitDemand')}</Button>
           </div>
         </div>
       </Modal>
@@ -625,27 +639,27 @@ export const BazarOrdersDemandsPage: React.FC = () => {
               <div className="flex gap-1.5 no-print">
                 <Button size="sm" variant="outline" onClick={() => exportDemandRows(previewDemand, false)}><Download className="w-3 h-3" /> CSV</Button>
                 <Button size="sm" variant="outline" onClick={() => exportDemandRows(previewDemand, true)}><Download className="w-3 h-3" /> Excel</Button>
-                <Button size="sm" onClick={() => window.print()}><Printer className="w-3 h-3" /> Print / PDF</Button>
+                <Button size="sm" onClick={() => window.print()}><Printer className="w-3 h-3" /> {i18n.t('app.printPdf')}</Button>
               </div>
             </div>
 
             <div className="grid grid-cols-3 gap-2 bg-surface-muted p-2.5 rounded">
-              <div><strong>Serial No:</strong> {previewDemand.serialNumber}</div>
-              <div><strong>Cluster ID:</strong> {previewDemand.clusterId}</div>
-              <div><strong>SHG ID:</strong> {previewDemand.shgId}</div>
-              <div><strong>Member ID:</strong> {previewDemand.memberId || 'Whole SHG'}</div>
-              <div><strong>Date:</strong> {previewDemand.date}</div>
-              <div><strong>Delivery Date:</strong> {previewDemand.deliveryDate}</div>
+              <div><strong>{i18n.t('ui.serialNo')}</strong> {previewDemand.serialNumber}</div>
+              <div><strong>{i18n.t('ui.clusterId01c8')}</strong> {previewDemand.clusterId}</div>
+              <div><strong>{i18n.t('ui.shgId689b')}</strong> {previewDemand.shgId}</div>
+              <div><strong>{i18n.t('ui.memberId2dc8')}</strong> {previewDemand.memberId || 'Whole SHG'}</div>
+              <div><strong>{i18n.t('ui.date0d8d')}</strong> {previewDemand.date}</div>
+              <div><strong>{i18n.t('ui.deliveryDate')}</strong> {previewDemand.deliveryDate}</div>
             </div>
 
             <table className="w-full border border-surface-border text-xs">
               <thead className="bg-surface-muted">
                 <tr>
-                  <th className="border px-2 py-1.5">Sr. No.</th>
-                  <th className="border px-2 py-1.5">Category</th>
-                  <th className="border px-2 py-1.5">Item Name</th>
-                  <th className="border px-2 py-1.5">Weight</th>
-                  <th className="border px-2 py-1.5 text-right">Quantity</th>
+                  <th className="border px-2 py-1.5">{i18n.t('ui.srNo')}</th>
+                  <th className="border px-2 py-1.5">{i18n.t('ui.category')}</th>
+                  <th className="border px-2 py-1.5">{i18n.t('ui.itemName')}</th>
+                  <th className="border px-2 py-1.5">{i18n.t('ui.weight')}</th>
+                  <th className="border px-2 py-1.5 text-right">{i18n.t('ui.quantity')}</th>
                 </tr>
               </thead>
               <tbody>
@@ -662,9 +676,9 @@ export const BazarOrdersDemandsPage: React.FC = () => {
             </table>
 
             <div className="grid grid-cols-3 gap-4 pt-3 text-center">
-              <div className="border-t border-slate-400 pt-1"><strong>Order By:</strong> {previewDemand.orderByName}</div>
-              <div className="border-t border-slate-400 pt-1"><strong>Checked By:</strong> {previewDemand.checkedByName || '-'}</div>
-              <div className="border-t border-slate-400 pt-1"><strong>Delivery By:</strong> {previewDemand.deliveryByName || '-'}</div>
+              <div className="border-t border-slate-400 pt-1"><strong>{i18n.t('ui.orderBy')}</strong> {previewDemand.orderByName}</div>
+              <div className="border-t border-slate-400 pt-1"><strong>{i18n.t('ui.checkedBy')}</strong> {previewDemand.checkedByName || '-'}</div>
+              <div className="border-t border-slate-400 pt-1"><strong>{i18n.t('ui.deliveryBy')}</strong> {previewDemand.deliveryByName || '-'}</div>
             </div>
           </div>
         )}

@@ -22,8 +22,30 @@ import {
   isPlatformAdmin,
   type PermissionCheckResult,
 } from '../domain/rbac';
-import { checkFeatureEntitlement, checkLimitEntitlement, getPlanForOrg, type FeatureKey, type LimitKey } from '../domain/entitlements';
-import { mockRepository } from '../repositories/mockRepository';
+import {
+  checkFeatureEntitlement,
+  checkLimitEntitlement,
+  effectiveMakerCheckerEnabled,
+  evaluateExportAccess,
+  getPlanForOrg,
+  type EntitlementContext,
+  type EntitlementDecision,
+  type FeatureKey,
+  type LimitKey,
+} from '../domain/entitlements';
+import {
+  getLastSaveResult,
+  loadMockDatabase,
+  resetMockDatabase,
+  restoreMockDatabase,
+  subscribeExternalChange,
+  subscribeSaveStatus,
+  writeMockDatabase,
+  type ExternalChange,
+  type RecoveryInfo,
+  type SaveResult,
+} from '../repositories/mockStorage';
+import { downloadBackup, downloadTextFile, parseBackupText, type BackupPreview } from './backup';
 import { uid } from '../domain/money';
 import i18n, { setAppLanguage } from '../i18n';
 
@@ -166,6 +188,19 @@ interface AppContextValue {
   setDemoMode: (on: boolean) => void;
   /** Reset Demo Data is restricted to real org_admin / platform_admin users. */
   canResetDemoData: boolean;
+  /** Backup export / restore / reset: same org_admin / platform_admin gate. */
+  canManageDataSafety: boolean;
+  /** Last LocalStorage write outcome; ok:false means changes are NOT persisted. */
+  saveStatus: SaveResult;
+  /** Set when another tab changed the database and this tab has not resolved it. */
+  externalChange: ExternalChange | null;
+  /** Download full backup JSON. Admin only; returns filename or null. */
+  exportBackup: () => string | null;
+  /**
+   * Restore an already-validated backup payload. Admin only. Auto-downloads
+   * a backup of the current DB first; all-or-nothing.
+   */
+  restoreBackup: (data: DatabaseState) => { ok: boolean; error?: string };
 
   // Auth & Demo Switching
   loginAsUser: (userId: string, orgId?: string, preferredRoleCode?: string) => void;
@@ -196,6 +231,43 @@ interface AppContextValue {
     }
   ) => PermissionCheckResult;
   hasFeature: (feature: FeatureKey) => boolean;
+  /** Entitlement context for the active org/plan (module/export checks). */
+  entitlementCtx: EntitlementContext;
+  /**
+   * Maker-checker as actually in force: platform workflow module AND
+   * plan feature AND org toggle. Use this — never the raw org toggle —
+   * to decide whether a posting needs checker approval.
+   */
+  makerCheckerEffective: boolean;
+  /**
+   * Export gate combining the role 'export' permission for a resource
+   * with the plan export feature. Denial carries a user-facing reason.
+   */
+  exportAccess: (resource: PermissionResource) => EntitlementDecision;
+  /** Same, when any one of several resources' export permission suffices. */
+  exportAccessAny: (resources: PermissionResource[]) => EntitlementDecision;
+  /**
+   * Permission-aware mutation guard for sensitive admin actions:
+   * verifies a real signed-in actor exists and holds
+   * (resource, action) — optionally against a target scope/amount —
+   * before applying the updater. Returns false (with an error toast)
+   * when blocked. This is a client-side guard only; a backend must
+   * re-check authorization server-side.
+   */
+  guardedMutateDb: (
+    resource: PermissionResource,
+    action: PermissionAction,
+    updater: (prev: DatabaseState) => DatabaseState,
+    audit?: { action: string; resource: string; entityId?: string; details: string; organizationId?: string | null; severity?: 'info' | 'warning' | 'security' },
+    options?: {
+      targetOrganizationId?: string;
+      targetClusterId?: string;
+      targetShgId?: string;
+      targetMemberId?: string;
+      amountPaise?: number;
+      createdByUserId?: string;
+    }
+  ) => boolean;
   checkLimit: (limitKey: LimitKey, currentCount: number) => { allowed: boolean; current: number; max: number; percentUsed: number };
 
   // Toasts
@@ -207,13 +279,24 @@ interface AppContextValue {
 const AppContext = createContext<AppContextValue | null>(null);
 
 export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const [db, setDb] = useState<DatabaseState>(() => mockRepository.loadState());
+  // Single initial load: corrupt/incompatible saved data yields a recovery
+  // state (seed in memory only, stored payload untouched) instead of a wipe.
+  const [initialLoad] = useState(() => loadMockDatabase());
+  const [db, setDb] = useState<DatabaseState>(initialLoad.db);
+  const [recovery, setRecovery] = useState<RecoveryInfo | null>(
+    initialLoad.status === 'recovery' ? initialLoad.recovery : null
+  );
+  const [saveStatus, setSaveStatus] = useState<SaveResult>(() => getLastSaveResult());
+  const [externalChange, setExternalChange] = useState<ExternalChange | null>(null);
   const [demoMode, setDemoModeState] = useState<boolean>(() => loadDemoMode());
   const [session, setSession] = useState<SessionState>(() =>
-    loadInitialSession(mockRepository.loadState(), loadDemoMode())
+    loadInitialSession(initialLoad.db, loadDemoMode())
   );
   const [language, setLangState] = useState<Language>(() => (i18n.language === 'mr' ? 'mr' : 'en'));
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
+
+  useEffect(() => subscribeSaveStatus(setSaveStatus), []);
+  useEffect(() => subscribeExternalChange(setExternalChange), []);
 
   const dismissToast = useCallback((id: string) => {
     setToasts((prev) => prev.filter((t) => t.id !== id));
@@ -310,6 +393,27 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         severity?: 'info' | 'warning' | 'security';
       }
     ) => {
+      // Actor guard: mutations require a real, active signed-in user.
+      // The only anonymous writes allowed are the two public
+      // application submissions (org onboarding / member request),
+      // which create pending applications and nothing else. Every
+      // other caller that forgets its own permission check still
+      // cannot write as nobody. (Client-side only — the backend must
+      // enforce authorization server-side; see guardedMutateDb for
+      // permission-aware checks on sensitive admin mutations.)
+      const PUBLIC_ANONYMOUS_ACTIONS = ['PUBLIC_ORG_APPLIED', 'PUBLIC_MEMBER_APPLIED'];
+      if (!currentUser || !currentUser.active) {
+        if (!audit || !PUBLIC_ANONYMOUS_ACTIONS.includes(audit.action)) {
+          notify('error', i18n.t('ui.mustSignInToChange'));
+          return;
+        }
+      }
+      // No silent last-write-wins: another tab changed the DB and the user
+      // has not yet chosen reload vs keep-this-tab in the banner.
+      if (externalChange) {
+        notify('error', i18n.t('dataSafety.multiTabBlocked'));
+        return;
+      }
       setDb((prev) => {
         let next = updater(prev);
         if (audit) {
@@ -334,12 +438,21 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             auditLogs: [logEntry, ...next.auditLogs],
           };
         }
-        mockRepository.saveState(next);
+        // Save result is published via subscribeSaveStatus → banner + toast,
+        // so a quota/write failure is never hidden behind a success toast.
+        writeMockDatabase(next);
         return next;
       });
     },
-    [currentUser, session.activeOrganizationId, session.activeRoleCode]
+    [currentUser, session.activeOrganizationId, session.activeRoleCode, externalChange, notify]
   );
+
+  // Visible warning the moment a save fails (banner below stays until a
+  // later save succeeds).
+  useEffect(() => {
+    if (!saveStatus.ok && saveStatus.error) notify('error', saveStatus.error);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [saveStatus.at, saveStatus.ok]);
 
   const loginAsUser = useCallback(
     (userId: string, preferredOrgId?: string, preferredRoleCode?: string) => {
@@ -413,7 +526,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (!currentUser) return;
       if (orgId === '__PLATFORM__') {
         if (!isPlatformAdmin(currentUser)) {
-          notify('error', 'Only Platform Admin users can enter Platform Mode.');
+          notify('error', i18n.t('ui.onlyPlatformAdminMode'));
           return;
         }
         const next: SessionState = {
@@ -431,7 +544,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         (m) => m.userId === currentUser.id && m.organizationId === orgId && m.active
       );
       if (!membership && !demoMode && !isPlatformAdmin(currentUser)) {
-        notify('error', 'You are not a member of that organization. Turn on Demo Mode to explore it.');
+        notify('error', i18n.t('ui.notMemberOfOrgDemo'));
         return;
       }
       const currentRoleUsable =
@@ -474,18 +587,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           (r.organizationId === null || r.organizationId === session.activeOrganizationId)
       );
       if (!role) {
-        notify('error', 'That role is not available in this organization.');
+        notify('error', i18n.t('ui.roleNotAvailableOrg'));
         return;
       }
       if (role.level === 'platform' && !isPlatformAdmin(currentUser)) {
-        notify('error', 'Platform roles are restricted to Platform Admin users.');
+        notify('error', i18n.t('ui.platformRolesRestricted'));
         return;
       }
       const assigned =
         currentMembership?.roleCodes.includes(roleCode) ||
         (isPlatformAdmin(currentUser) && roleCode === (currentUser.platformRoleCode || 'platform_super_admin'));
       if (!assigned && !demoMode) {
-        notify('error', 'That role is not assigned to you. Turn on Demo Mode to explore it.');
+        notify('error', i18n.t('ui.roleNotAssignedDemo'));
         return;
       }
       const next: SessionState = { ...session, activeRoleCode: roleCode };
@@ -501,15 +614,94 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     [currentUser, currentMembership, session, db.roles, demoMode, notify]
   );
 
+  const exportBackup = useCallback((): string | null => {
+    if (!canResetDemoDataFor(currentUser, db.memberships)) {
+      notify('error', i18n.t('dataSafety.adminOnly'));
+      return null;
+    }
+    const file = downloadBackup(db, currentUser?.name);
+    notify('success', i18n.t('dataSafety.exportDone', { file }));
+    return file;
+  }, [currentUser, db, notify]);
+
+  const restoreBackup = useCallback(
+    (data: DatabaseState): { ok: boolean; error?: string } => {
+      if (!canResetDemoDataFor(currentUser, db.memberships)) {
+        const error = i18n.t('dataSafety.adminOnly');
+        notify('error', error);
+        return { ok: false, error };
+      }
+      // Auto-backup current DB before replacing it (undo path if the
+      // restored backup turns out to be the wrong one).
+      downloadBackup(db, currentUser?.name, 'bachat-gat-auto-backup-before-restore');
+      const withAudit: DatabaseState = {
+        ...data,
+        auditLogs: [
+          {
+            id: uid('aud'),
+            organizationId: session.activeOrganizationId,
+            actorUserId: currentUser?.id || 'unknown',
+            actorName: currentUser?.name || 'Unknown',
+            actorRole: session.activeRoleCode || 'admin',
+            action: 'BACKUP_RESTORED',
+            resource: 'settings',
+            details: 'Database restored from backup file (previous data auto-backed up).',
+            severity: 'warning' as const,
+            timestamp: new Date().toISOString(),
+          },
+          ...(data.auditLogs || []),
+        ],
+      };
+      const result = restoreMockDatabase(withAudit);
+      if (!result.ok) {
+        notify('error', `${i18n.t('dataSafety.restoreFailed')} ${result.error}`);
+        return { ok: false, error: result.error };
+      }
+      setExternalChange(null);
+      setDb(result.db);
+      notify('success', i18n.t('dataSafety.restoreDone'));
+      return { ok: true };
+    },
+    [currentUser, db, session.activeOrganizationId, session.activeRoleCode, notify]
+  );
+
   const resetDemoData = useCallback(() => {
     if (!canResetDemoDataFor(currentUser, db.memberships)) {
-      notify('error', 'Only Organization Admin or Platform Admin users can reset demo data.');
+      notify('error', i18n.t('ui.onlyOrgPlatformReset'));
       return;
     }
-    const fresh = mockRepository.resetDemo();
+    // Auto-backup before the destructive reset so it is always undoable.
+    downloadBackup(db, currentUser?.name, 'bachat-gat-auto-backup-before-reset');
+    const fresh = resetMockDatabase();
+    setExternalChange(null);
     setDb(fresh);
-    notify('success', 'Demo database reset to initial seeded state.');
-  }, [currentUser, db.memberships, notify]);
+    notify('success', `${i18n.t('ui.demoDbReset')} ${i18n.t('dataSafety.autoBackupBeforeReset')}`);
+  }, [currentUser, db, notify]);
+
+  /** Multi-tab banner: adopt the other tab's saved state. */
+  const reloadFromStorage = useCallback(() => {
+    const loaded = loadMockDatabase();
+    setExternalChange(null);
+    if (loaded.status === 'recovery') {
+      setRecovery(loaded.recovery);
+      return;
+    }
+    setDb(loaded.db);
+    notify('info', i18n.t('dataSafety.multiTabReload'));
+  }, [notify]);
+
+  const entitlementCtx: EntitlementContext = useMemo(
+    () => ({
+      org: currentOrg,
+      plan: currentPlan,
+      platformSettings: db.platformSettings,
+      isPlatformAdmin: userIsPlatformAdmin,
+      demoMode,
+    }),
+    [currentOrg, currentPlan, db.platformSettings, userIsPlatformAdmin, demoMode]
+  );
+
+  const makerCheckerEffective = effectiveMakerCheckerEnabled(entitlementCtx);
 
   const can = useCallback(
     (
@@ -536,11 +728,66 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         action,
         {
           ...options,
-          makerCheckerEnabled: currentOrg?.makerCheckerEnabled ?? true,
+          // Self-approval is blocked only when maker-checker is
+          // effectively on (platform + plan + org toggle), matching
+          // the needsApproval decision at posting time.
+          makerCheckerEnabled: makerCheckerEffective,
         }
       );
     },
-    [currentUser, currentMembership, session.activeOrganizationId, session.activeRoleCode, db.roles, currentOrg]
+    [currentUser, currentMembership, session.activeOrganizationId, session.activeRoleCode, db.roles, makerCheckerEffective]
+  );
+
+  const exportAccess = useCallback(
+    (resource: PermissionResource): EntitlementDecision =>
+      evaluateExportAccess(entitlementCtx, can(resource, 'export').allowed),
+    [entitlementCtx, can]
+  );
+
+  const exportAccessAny = useCallback(
+    (resources: PermissionResource[]): EntitlementDecision =>
+      evaluateExportAccess(
+        entitlementCtx,
+        resources.some((r) => can(r, 'export').allowed)
+      ),
+    [entitlementCtx, can]
+  );
+
+  const guardedMutateDb = useCallback(
+    (
+      resource: PermissionResource,
+      action: PermissionAction,
+      updater: (prev: DatabaseState) => DatabaseState,
+      audit?: {
+        action: string;
+        resource: string;
+        entityId?: string;
+        details: string;
+        organizationId?: string | null;
+        severity?: 'info' | 'warning' | 'security';
+      },
+      options?: {
+        targetOrganizationId?: string;
+        targetClusterId?: string;
+        targetShgId?: string;
+        targetMemberId?: string;
+        amountPaise?: number;
+        createdByUserId?: string;
+      }
+    ): boolean => {
+      if (!currentUser || !currentUser.active) {
+        notify('error', i18n.t('ui.mustSignInToChange'));
+        return false;
+      }
+      const perm = can(resource, action, options);
+      if (!perm.allowed) {
+        notify('error', perm.reason || i18n.t('ui.noPermissionOnResource', { action, resource }));
+        return false;
+      }
+      mutateDb(updater, audit);
+      return true;
+    },
+    [currentUser, can, mutateDb, notify]
   );
 
   const hasFeature = useCallback(
@@ -570,6 +817,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     demoMode,
     setDemoMode,
     canResetDemoData,
+    canManageDataSafety: canResetDemoData,
+    saveStatus,
+    externalChange,
+    exportBackup,
+    restoreBackup,
     loginAsUser,
     loginWithCredentials,
     logout,
@@ -577,7 +829,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     switchRole,
     resetDemoData,
     mutateDb,
+    guardedMutateDb,
     can,
+    entitlementCtx,
+    makerCheckerEffective,
+    exportAccess,
+    exportAccessAny,
     hasFeature,
     checkLimit,
     toasts,
@@ -585,7 +842,170 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     dismissToast,
   };
 
-  return <AppContext.Provider value={value}>{children}</AppContext.Provider>;
+  if (recovery) {
+    return (
+      <AppContext.Provider value={value}>
+        <RecoveryScreen
+          recovery={recovery}
+          language={language}
+          setLanguage={setLanguage}
+          onRestored={(restored) => {
+            setDb(restored);
+            setRecovery(null);
+            setSession(EMPTY_SESSION);
+            persistSession(EMPTY_SESSION);
+            notify('success', i18n.t('dataSafety.restoreDone'));
+          }}
+          onReset={() => {
+            const fresh = resetMockDatabase();
+            setDb(fresh);
+            setRecovery(null);
+            setSession(EMPTY_SESSION);
+            persistSession(EMPTY_SESSION);
+          }}
+        />
+      </AppContext.Provider>
+    );
+  }
+
+  return (
+    <AppContext.Provider value={value}>
+      {!saveStatus.ok && (
+        <div className="fixed top-0 inset-x-0 z-[70] bg-rose-900 text-white text-xs font-medium px-4 py-2.5 flex flex-wrap items-center justify-center gap-3 no-print" role="alert">
+          <span>{saveStatus.error || i18n.t('dataSafety.saveFailed')}</span>
+          <button
+            type="button"
+            className="underline font-semibold"
+            onClick={() => downloadBackup(db, currentUser?.name)}
+          >
+            {i18n.t('dataSafety.downloadBackupNow')}
+          </button>
+        </div>
+      )}
+      {externalChange && (
+        <div className="fixed top-0 inset-x-0 z-[69] bg-amber-900 text-white text-xs font-medium px-4 py-2.5 flex flex-wrap items-center justify-center gap-3 no-print" role="alert">
+          <span>{i18n.t('dataSafety.multiTabWarning')}</span>
+          <button type="button" className="underline font-semibold" onClick={reloadFromStorage}>
+            {i18n.t('dataSafety.multiTabReload')}
+          </button>
+          <button type="button" className="underline" onClick={() => setExternalChange(null)}>
+            {i18n.t('dataSafety.multiTabKeepMine')}
+          </button>
+        </div>
+      )}
+      {children}
+    </AppContext.Provider>
+  );
+};
+
+/**
+ * Shown instead of the app when saved LocalStorage data is corrupt or from
+ * an incompatible schema. The stored payload is left untouched (and
+ * quarantined) until the user explicitly restores a backup or resets.
+ */
+const RecoveryScreen: React.FC<{
+  recovery: RecoveryInfo;
+  language: Language;
+  setLanguage: (lang: Language) => void;
+  onRestored: (db: DatabaseState) => void;
+  onReset: () => void;
+}> = ({ recovery, language, setLanguage, onRestored, onReset }) => {
+  const [preview, setPreview] = useState<BackupPreview | null>(null);
+  const [pendingData, setPendingData] = useState<DatabaseState | null>(null);
+  const [errors, setErrors] = useState<string[]>([]);
+
+  const onFile = async (file: File | undefined) => {
+    setPreview(null);
+    setPendingData(null);
+    setErrors([]);
+    if (!file) return;
+    const result = parseBackupText(await file.text());
+    if (!result.ok) {
+      setErrors(result.errors);
+      return;
+    }
+    setPreview(result.preview);
+    setPendingData(result.data);
+  };
+
+  return (
+    <div className="min-h-screen flex items-center justify-center bg-slate-50 px-4 py-10">
+      <div className="max-w-lg w-full bg-white border border-rose-200 rounded-xl shadow p-6 space-y-4">
+        <div className="flex items-start justify-between gap-3">
+          <h1 className="text-lg font-semibold text-rose-900">{i18n.t('dataSafety.recoveryTitle')}</h1>
+          <div className="flex gap-1 text-xs">
+            <button type="button" className={language === 'en' ? 'font-bold underline' : ''} onClick={() => setLanguage('en')}>EN</button>
+            <span>/</span>
+            <button type="button" className={language === 'mr' ? 'font-bold underline' : ''} onClick={() => setLanguage('mr')}>मराठी</button>
+          </div>
+        </div>
+        <p className="text-sm text-slate-700">{i18n.t('dataSafety.recoveryBody')}</p>
+        <ul className="text-xs text-rose-800 bg-rose-50 border border-rose-100 rounded-lg px-3 py-2 space-y-1">
+          {recovery.errors.map((e) => (
+            <li key={e}>{e}</li>
+          ))}
+        </ul>
+
+        <label className="block text-sm font-medium text-slate-800">
+          {i18n.t('dataSafety.importBackup')}
+          <input
+            type="file"
+            accept="application/json,.json"
+            className="mt-1 block w-full text-xs"
+            onChange={(e) => void onFile(e.target.files?.[0])}
+          />
+        </label>
+        {errors.length > 0 && (
+          <ul className="text-xs text-rose-800 bg-rose-50 border border-rose-100 rounded-lg px-3 py-2 space-y-1">
+            {errors.map((e) => (
+              <li key={e}>{e}</li>
+            ))}
+          </ul>
+        )}
+        {preview && pendingData && (
+          <div className="text-xs bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 space-y-1">
+            <p className="font-semibold">{i18n.t('dataSafety.importPreviewTitle')}</p>
+            <p>{i18n.t('dataSafety.exportedAt')}: {preview.exportedAt || '—'}</p>
+            <p>
+              {i18n.t('dataSafety.organizations')}: {preview.organizations.map((o) => o.nameEn).join(', ')} ·{' '}
+              {i18n.t('dataSafety.members')}: {preview.counts.members} · {i18n.t('dataSafety.records')}: {preview.counts.totalRecords}
+            </p>
+            {preview.willMigrate && <p>{i18n.t('dataSafety.willMigrate')}</p>}
+            <button
+              type="button"
+              className="mt-1 bg-rose-900 text-white text-xs font-semibold px-3 py-2 rounded-lg"
+              onClick={() => {
+                const result = restoreMockDatabase(pendingData);
+                if (result.ok) onRestored(result.db);
+                else setErrors([result.error]);
+              }}
+            >
+              {i18n.t('dataSafety.confirmRestore')}
+            </button>
+          </div>
+        )}
+
+        <div className="flex flex-wrap gap-2 pt-1">
+          <button
+            type="button"
+            className="border border-slate-300 text-xs font-medium px-3 py-2 rounded-lg"
+            onClick={() => downloadTextFile(recovery.raw, 'bachat-gat-unreadable-data.json')}
+          >
+            {i18n.t('dataSafety.recoveryDownloadRaw')}
+          </button>
+          <button
+            type="button"
+            className="border border-rose-300 text-rose-900 text-xs font-medium px-3 py-2 rounded-lg"
+            onClick={() => {
+              if (window.confirm(i18n.t('dataSafety.recoveryResetConfirm'))) onReset();
+            }}
+          >
+            {i18n.t('dataSafety.recoveryReset')}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
 };
 
 export function useApp(): AppContextValue {

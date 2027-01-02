@@ -679,6 +679,7 @@ export function createSeedDatabase(): DatabaseState {
       financialYearStartMonth: 4,
       memberPortalEnabled: true,
       makerCheckerEnabled: true,
+      bazarEnabled: true,
       defaultInterestRateAnnual: 12,
       interestCalculationMethod: 'reducing_balance' as const,
       monthlySavingsTargetPaise: toPaise(500),

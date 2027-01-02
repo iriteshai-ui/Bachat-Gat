@@ -11,6 +11,7 @@
 
 import type {
   AccountHead,
+  BankAccount,
   FinancialPeriod,
   FinancialTransaction,
   LedgerEntry,
@@ -1081,4 +1082,87 @@ export function calculateFdMaturityPaise(
   const years = (end - start) / (365.25 * 24 * 60 * 60 * 1000);
   const r = annualRatePercent / 100;
   return Math.round(principalPaise * Math.pow(1 + r / 4, 4 * years));
+}
+
+// ============================================================
+// Bank account balances derived from the ledger
+// ============================================================
+
+export interface DerivedBankBalance {
+  account: BankAccount;
+  /** Balance shown to users: derived from posted GL bank movements. */
+  derivedBalancePaise: number;
+  /** True for the account that absorbs unallocated bank movements. */
+  isPrimary: boolean;
+}
+
+export interface BankBalanceDerivation {
+  accounts: DerivedBankBalance[];
+  /** GL bank head (1002) balance from posted vouchers. */
+  glBankBalancePaise: number;
+  /** Sum of derived account balances; always equals the GL balance. */
+  totalDerivedPaise: number;
+}
+
+/**
+ * Derive bank balances from posted vouchers instead of trusting the
+ * static currentBalancePaise field (which never moved when savings,
+ * loans, expenses etc. posted to the bank head).
+ *
+ * Ledger entries are not tagged with a bank-account id, so exact
+ * per-account movement allocation is impossible from existing data.
+ * The derivation therefore anchors non-primary accounts at their
+ * recorded balance and lets the primary (org-level) account absorb
+ * every bank movement: primary = GL bank balance - sum(others).
+ * The total always reconciles to the GL (seed Sahyadri: ₹2,30,625),
+ * and any new posting to the bank head moves the primary balance
+ * immediately. When entries gain a bankAccountId tag, allocate
+ * per-account here instead.
+ */
+export function deriveBankAccountBalances(params: {
+  bankAccounts: BankAccount[];
+  transactions: FinancialTransaction[];
+  accountHeads: AccountHead[];
+  organizationId: string;
+}): BankBalanceDerivation {
+  const { organizationId } = params;
+  const bankHeadIds = new Set(
+    params.accountHeads
+      .filter(
+        (a) =>
+          a.organizationId === organizationId &&
+          (a.code === '1002' || a.microBankCategory === 'bank_saving')
+      )
+      .map((a) => a.id)
+  );
+  let glBankBalancePaise = 0;
+  for (const tx of params.transactions) {
+    if (tx.organizationId !== organizationId) continue;
+    if (tx.status !== 'posted' && tx.status !== 'reversed') continue;
+    for (const entry of tx.entries) {
+      if (!bankHeadIds.has(entry.accountHeadId)) continue;
+      glBankBalancePaise += entry.debitPaise - entry.creditPaise;
+    }
+  }
+
+  const accounts = params.bankAccounts.filter((b) => b.organizationId === organizationId);
+  const primary =
+    accounts.find((b) => !b.shgId && !b.clusterId) || accounts[0];
+  const othersAnchorPaise = accounts
+    .filter((b) => b !== primary)
+    .reduce((sum, b) => sum + b.currentBalancePaise, 0);
+
+  const derived = accounts.map((account) => ({
+    account,
+    isPrimary: account === primary,
+    derivedBalancePaise:
+      account === primary
+        ? glBankBalancePaise - othersAnchorPaise
+        : account.currentBalancePaise,
+  }));
+  return {
+    accounts: derived,
+    glBankBalancePaise,
+    totalDerivedPaise: derived.reduce((sum, d) => sum + d.derivedBalancePaise, 0),
+  };
 }

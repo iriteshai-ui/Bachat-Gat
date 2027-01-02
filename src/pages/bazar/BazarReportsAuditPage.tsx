@@ -1,11 +1,13 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
+import i18n from '../../i18n';
 import { useTranslation } from 'react-i18next';
 import type { ColumnDef } from '@tanstack/react-table';
 import { Check, Download, Printer, ShieldCheck, X } from 'lucide-react';
-import { computeCreditorIndividualLedger, getBazarSettingsForOrg, isBazarOrgWideRole, isValidGstPercent } from '../../domain/bazarEngine';
+import { computeCreditorIndividualLedger, computeFormat3StockRegister, computeGstNetting, computePeriodicCogs, getBazarSettingsForOrg, isBazarOrgWideRole, isValidGstPercent } from '../../domain/bazarEngine';
 import type { BazarApproval, BazarAuditLog } from '../../domain/bazarTypes';
 import { formatCurrency, formatDateTime } from '../../domain/money';
 import { useApp } from '../../services/appContext';
+import { evaluateExportAccess } from '../../domain/entitlements';
 import {
   approveOrRejectPurchaseBill,
   createOrApproveSalesReturn,
@@ -42,7 +44,7 @@ type ReportKind =
 
 export const BazarReportsAuditPage: React.FC = () => {
   const { t } = useTranslation();
-  const { db, currentOrg, currentUser, currentMembership, session, can, mutateDb, notify } = useApp();
+  const { db, currentOrg, currentUser, currentMembership, session, can, entitlementCtx, mutateDb, guardedMutateDb, notify } = useApp();
 
   const orgId = currentOrg?.id || '';
   const bazar = db.bazar;
@@ -55,11 +57,24 @@ export const BazarReportsAuditPage: React.FC = () => {
 
   const settings = useMemo(() => getBazarSettingsForOrg(bazar, orgId), [bazar, orgId]);
   const [settingsForm, setSettingsForm] = useState(settings);
+  // Refresh the form whenever the organization (or its saved
+  // settings) changes: previously the form kept the first org's
+  // values, and saving after an org switch overwrote the new org
+  // with the previous org's settings.
+  useEffect(() => {
+    // Only on org switch (form still holds another org's row), so
+    // in-progress edits are not clobbered by unrelated Bazar changes.
+    if (settingsForm.organizationId !== orgId) setSettingsForm(settings);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [orgId, settings]);
 
   const canView = can('bazar_reports', 'view').allowed || can('bazar_admin', 'view').allowed;
   const canApproveAdmin = can('bazar_admin', 'approve').allowed;
   const canConfigureAdmin = can('bazar_admin', 'configure').allowed;
-  const canExport = can('bazar_reports', 'export').allowed || can('bazar_admin', 'export').allowed;
+  // Role export permission AND plan export feature (evaluateExportAccess).
+  const exportDecision = evaluateExportAccess(entitlementCtx, can('bazar_reports', 'export').allowed || can('bazar_admin', 'export').allowed);
+  const canExport = exportDecision.allowed;
+  const exportDeniedReason = exportDecision.reason || i18n.t('ui.exportIsNotAvailable');
   const roleCodes = session.activeRoleCode ? [session.activeRoleCode] : currentMembership?.roleCodes || [];
   const isOrgWide = isBazarOrgWideRole(roleCodes) || roleCodes.some((r) => ['accountant', 'treasurer', 'auditor'].includes(r));
   const assignedShgs = currentMembership?.assignedShgIds || [];
@@ -107,6 +122,66 @@ export const BazarReportsAuditPage: React.FC = () => {
     [bazar, orgId, fromDate, toDate, isOrgWide, assignedShgs, assignedClusters]
   );
 
+  // Dropdown/format scope: scoped users only ever see their own
+  // cluster/SHG/member options (org admin unchanged).
+  const scopedClusters = db.clusters.filter(
+    (c) => c.organizationId === orgId && (isOrgWide || assignedClusters.includes(c.id) || db.shgs.some((shg) => shg.clusterId === c.id && assignedShgs.includes(shg.id)))
+  );
+  const scopedShgs = db.shgs.filter(
+    (shg) => shg.organizationId === orgId && inScope([shg.clusterId], [shg.id])
+  );
+  const scopedMembers = db.members.filter(
+    (m) => m.organizationId === orgId && inScope([m.clusterId], [m.shgId], [m.id])
+  );
+
+  // GST netting for the selected period/scope: output GST (net of
+  // approved sales-return reversal) minus input GST = net payable.
+  const gstNetting = useMemo(
+    () =>
+      computeGstNetting({
+        invoices,
+        bills,
+        salesReturns: (bazar?.salesReturns || []).filter(
+          (r) => r.organizationId === orgId && invoices.some((inv) => inv.id === r.salesInvoiceId)
+        ),
+      }),
+    [invoices, bills, bazar, orgId]
+  );
+
+  // Periodic-inventory COGS (reporting adjustment, no GL posting):
+  // opening stock + net purchases - closing stock, valued at landed cost.
+  const periodicCogs = useMemo(() => {
+    const scopedProducts = (bazar?.products || []).filter(
+      (prod) =>
+        prod.organizationId === orgId &&
+        inScope([prod.sellerClusterId], [prod.sellerShgId], [prod.sellerMemberId])
+    );
+    const sellerNameMap = new Map((bazar?.sellers || []).map((sel) => [sel.id, sel.shopNameEn || sel.memberNameEn]));
+    const rows = computeFormat3StockRegister(scopedProducts, bazar?.stockMovements || [], sellerNameMap, {
+      fromDate: fromDate || undefined,
+      toDate: toDate || undefined,
+    });
+    const landedByProduct = new Map(scopedProducts.map((prod) => [prod.id, prod.landedCostPaise]));
+    const openingStockPaise = rows.reduce(
+      (sum, r) => sum + r.openingStockQty * (landedByProduct.get(r.productId) || 0),
+      0
+    );
+    const closingStockPaise = rows.reduce((sum, r) => sum + r.valuationPaise, 0);
+    const returnsNetPaise = (bazar?.salesReturns || [])
+      .filter((r) => r.organizationId === orgId && r.approvalStatus === 'approved' && invoices.some((inv) => inv.id === r.salesInvoiceId))
+      .reduce((sum, r) => sum + r.refundAmountPaise, 0);
+    return computePeriodicCogs({
+      openingStockPaise,
+      purchasesNetPaise: bills.reduce((sum, b) => sum + b.netAmountPaise, 0),
+      closingStockPaise,
+      // Net sales after returns (refund is gross; GST part removed via netting summary).
+      netSalesPaise:
+        invoices.reduce((sum, i) => sum + i.netAmountPaise, 0) -
+        Math.max(0, returnsNetPaise - gstNetting.returnGstReversalPaise),
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [bazar, orgId, invoices, bills, fromDate, toDate, isOrgWide, assignedShgs, assignedClusters, linkedMemberId, gstNetting.returnGstReversalPaise]);
+
   const reportData = useMemo(() => {
     const groupSales = (keyFn: (inv: (typeof invoices)[number]) => string) => {
       const m = new Map<string, { label: string; count: number; netPaise: number; gstPaise: number; grossPaise: number; paidPaise: number; duePaise: number }>();
@@ -129,7 +204,7 @@ export const BazarReportsAuditPage: React.FC = () => {
 
     if (reportKind === 'member_sales') {
       return {
-        headers: ['Seller Member', 'Invoices', 'Net Sales', 'GST', 'Gross Sales', 'Collected', 'Receivable'],
+        headers: [i18n.t('ui.sellerMember'), i18n.t('ui.invoices'), i18n.t('ui.netSales'), 'GST', i18n.t('ui.grossSales'), i18n.t('ui.collected'), i18n.t('ui.receivable')],
         rows: groupSales((inv) => {
           const mbr = db.members.find((m) => m.id === inv.sellerMemberId);
           return mbr ? `${mbr.memberCode} — ${mbr.fullNameEn}` : inv.sellerMemberId;
@@ -138,7 +213,7 @@ export const BazarReportsAuditPage: React.FC = () => {
     }
     if (reportKind === 'shg_sales') {
       return {
-        headers: ['Seller SHG', 'Invoices', 'Net Sales', 'GST', 'Gross Sales', 'Collected', 'Receivable'],
+        headers: [i18n.t('ui.sellerShg'), i18n.t('ui.invoices'), i18n.t('ui.netSales'), 'GST', i18n.t('ui.grossSales'), i18n.t('ui.collected'), i18n.t('ui.receivable')],
         rows: groupSales((inv) => db.shgs.find((s) => s.id === inv.sellerShgId)?.nameEn || inv.sellerShgId).map((g) => [
           g.label, g.count, formatCurrency(g.netPaise), formatCurrency(g.gstPaise), formatCurrency(g.grossPaise), formatCurrency(g.paidPaise), formatCurrency(g.duePaise),
         ]),
@@ -146,7 +221,7 @@ export const BazarReportsAuditPage: React.FC = () => {
     }
     if (reportKind === 'cluster_sales') {
       return {
-        headers: ['Seller Cluster', 'Invoices', 'Net Sales', 'GST', 'Gross Sales', 'Collected', 'Receivable'],
+        headers: [i18n.t('ui.sellerCluster'), i18n.t('ui.invoices'), i18n.t('ui.netSales'), 'GST', i18n.t('ui.grossSales'), i18n.t('ui.collected'), i18n.t('ui.receivable')],
         rows: groupSales((inv) => db.clusters.find((c) => c.id === inv.sellerClusterId)?.nameEn || inv.sellerClusterId).map((g) => [
           g.label, g.count, formatCurrency(g.netPaise), formatCurrency(g.gstPaise), formatCurrency(g.grossPaise), formatCurrency(g.paidPaise), formatCurrency(g.duePaise),
         ]),
@@ -154,7 +229,7 @@ export const BazarReportsAuditPage: React.FC = () => {
     }
     if (reportKind === 'seller_sales') {
       return {
-        headers: ['Seller Enterprise', 'Invoices', 'Net Sales', 'GST', 'Gross Sales', 'Collected', 'Receivable'],
+        headers: [i18n.t('ui.sellerEnterprise'), i18n.t('ui.invoices'), i18n.t('ui.netSales'), 'GST', i18n.t('ui.grossSales'), i18n.t('ui.collected'), i18n.t('ui.receivable')],
         rows: groupSales((inv) => inv.sellerName).map((g) => [
           g.label, g.count, formatCurrency(g.netPaise), formatCurrency(g.gstPaise), formatCurrency(g.grossPaise), formatCurrency(g.paidPaise), formatCurrency(g.duePaise),
         ]),
@@ -162,7 +237,7 @@ export const BazarReportsAuditPage: React.FC = () => {
     }
     if (reportKind === 'buyer_purchase') {
       return {
-        headers: ['Buyer (Member/SHG/Cluster)', 'Orders / Invoices', 'Net Value', 'GST', 'Gross Purchase', 'Paid', 'Pending'],
+        headers: [i18n.t('ui.buyerMemberShgCluster'), i18n.t('ui.ordersInvoices'), i18n.t('ui.netValue'), 'GST', i18n.t('ui.grossPurchase'), i18n.t('ui.paid'), i18n.t('app.pending')],
         rows: groupSales((inv) => inv.buyerName).map((g) => [
           g.label, g.count, formatCurrency(g.netPaise), formatCurrency(g.gstPaise), formatCurrency(g.grossPaise), formatCurrency(g.paidPaise), formatCurrency(g.duePaise),
         ]),
@@ -181,13 +256,13 @@ export const BazarReportsAuditPage: React.FC = () => {
         })
       );
       return {
-        headers: [reportKind === 'product_sales' ? 'Product' : 'Category', 'Quantity Sold', 'GST', 'Total Sales'],
+        headers: [reportKind === 'product_sales' ? i18n.t('ui.product') : i18n.t('ui.category'), i18n.t('ui.quantitySold'), 'GST', i18n.t('ui.totalSales')],
         rows: Array.from(m.values()).map((g) => [g.label, g.qty, formatCurrency(g.gstPaise), formatCurrency(g.totalPaise)]),
       };
     }
     if (reportKind === 'period_sales') {
       return {
-        headers: ['Month (YYYY-MM)', 'Invoices', 'Net Sales', 'GST', 'Gross Sales', 'Collected', 'Balance Due'],
+        headers: [i18n.t('ui.monthYyyyMm'), i18n.t('ui.invoices'), i18n.t('ui.netSales'), 'GST', i18n.t('ui.grossSales'), i18n.t('ui.collected'), i18n.t('ui.balanceDue69a5')],
         rows: groupSales((inv) => inv.invoiceDate.slice(0, 7)).map((g) => [
           g.label, g.count, formatCurrency(g.netPaise), formatCurrency(g.gstPaise), formatCurrency(g.grossPaise), formatCurrency(g.paidPaise), formatCurrency(g.duePaise),
         ]),
@@ -197,7 +272,7 @@ export const BazarReportsAuditPage: React.FC = () => {
       const custRows = invoices
         .filter((i) => i.grossAmountPaise - i.paidAmountPaise > 0)
         .map((i) => [
-          'Customer Receivable',
+          i18n.t('ui.customerReceivable'),
           i.invoiceNumber,
           i.buyerName,
           i.invoiceDate,
@@ -206,14 +281,14 @@ export const BazarReportsAuditPage: React.FC = () => {
           formatCurrency(i.grossAmountPaise - i.paidAmountPaise),
         ]);
       const supRows = (bazar?.suppliers || [])
-        .filter((s) => s.organizationId === orgId)
+        .filter((s) => s.organizationId === orgId && isOrgWide)
         .map((sup) => ({
           sup,
           ledger: computeCreditorIndividualLedger(sup, (bazar?.creditorTransactions || []).filter((c) => c.organizationId === orgId)),
         }))
         .filter((x) => x.ledger.closingBalancePaise > 0)
         .map(({ sup, ledger }) => [
-          'Supplier Payable',
+          i18n.t('ui.supplierPayable'),
           '-',
           sup.name,
           toDate,
@@ -222,7 +297,7 @@ export const BazarReportsAuditPage: React.FC = () => {
           formatCurrency(ledger.closingBalancePaise),
         ]);
       return {
-        headers: ['Type', 'Reference', 'Party Name', 'As Of', 'Gross Billed', 'Settled / Adjusted', 'Outstanding Balance'],
+        headers: [i18n.t('ui.type'), i18n.t('ui.reference'), i18n.t('ui.partyName'), i18n.t('ui.asOf'), i18n.t('ui.grossBilled'), i18n.t('ui.settledAdjusted'), i18n.t('ui.outstandingBalance')],
         rows: [...custRows, ...supRows],
       };
     }
@@ -230,26 +305,36 @@ export const BazarReportsAuditPage: React.FC = () => {
     const totalSales = invoices.reduce((s, i) => s + i.grossAmountPaise, 0);
     const totalPurchases = bills.reduce((s, b) => s + b.grossAmountPaise, 0);
     return {
-      headers: ['Metric', 'Approved Count', 'Net Amount', 'GST', 'Gross Amount'],
+      headers: [i18n.t('ui.metric'), i18n.t('ui.approvedCount'), i18n.t('ui.netAmountf873'), 'GST', i18n.t('ui.grossAmount')],
       rows: [
         [
-          'Approved Goods Purchases',
+          i18n.t('ui.approvedGoodsPurchases'),
           bills.length,
           formatCurrency(bills.reduce((s, b) => s + b.netAmountPaise, 0)),
           formatCurrency(bills.reduce((s, b) => s + b.gstAmountPaise, 0)),
           formatCurrency(totalPurchases),
         ],
         [
-          'Bazar Marketplace Sales',
+          i18n.t('ui.bazarMarketplaceSales'),
           invoices.length,
           formatCurrency(invoices.reduce((s, i) => s + i.netAmountPaise, 0)),
           formatCurrency(invoices.reduce((s, i) => s + i.gstAmountPaise, 0)),
           formatCurrency(totalSales),
         ],
-        ['Gross Spread / Net Position', '-', '-', '-', formatCurrency(totalSales - totalPurchases)],
+        [i18n.t('ui.grossSpreadNetPosition'), '-', '-', '-', formatCurrency(totalSales - totalPurchases)],
+        [i18n.t('ui.gstOutputNetReturn'), '-', '-', formatCurrency(gstNetting.netOutputGstPaise), '-'],
+        [i18n.t('ui.gstInputCreditPurchases'), '-', '-', formatCurrency(gstNetting.inputGstPaise), '-'],
+        [
+          gstNetting.netPayablePaise >= 0 ? i18n.t('ui.gstNetPayableOutputInput') : i18n.t('ui.gstExcessInputCreditCarriedForward'),
+          '-', '-', formatCurrency(Math.abs(gstNetting.netPayablePaise)), '-',
+        ],
+        [i18n.t('ui.openingStockLanded'), '-', formatCurrency(periodicCogs.openingStockPaise), '-', '-'],
+        [i18n.t('ui.closingStockLanded'), '-', formatCurrency(periodicCogs.closingStockPaise), '-', '-'],
+        [i18n.t('ui.cogsPeriodic'), '-', formatCurrency(periodicCogs.cogsPaise), '-', '-'],
+        [i18n.t('ui.grossProfitPeriodic'), '-', formatCurrency(periodicCogs.grossProfitPaise), '-', '-'],
       ],
     };
-  }, [reportKind, invoices, bills, bazar, orgId, db.members, db.shgs, db.clusters, toDate]);
+  }, [reportKind, invoices, bills, bazar, orgId, db.members, db.shgs, db.clusters, toDate, gstNetting, periodicCogs, isOrgWide]);
 
   const orgApprovals = useMemo(
     () =>
@@ -273,7 +358,7 @@ export const BazarReportsAuditPage: React.FC = () => {
   );
 
   if (!canView) {
-    return <AccessRestricted reason="You do not have permission to view Bazar Reports or Approvals." />;
+    return <AccessRestricted reason={i18n.t('ui.noPermissionBazarReports')} />;
   }
 
   const handleApprovalAction = (ap: BazarApproval, decision: 'approved' | 'rejected') => {
@@ -289,7 +374,7 @@ export const BazarReportsAuditPage: React.FC = () => {
     } else if (ap.entityType === 'sales_return') {
       res = createOrApproveSalesReturn(db, { mode: decision === 'approved' ? 'approve' : 'reject', returnId: ap.entityId }, actor);
     } else {
-      notify('error', 'Unknown approval type.');
+      notify('error', i18n.t('ui.unknownApprovalType'));
       return;
     }
     if (res.ok) mutateDb(() => res.db);
@@ -297,25 +382,25 @@ export const BazarReportsAuditPage: React.FC = () => {
   };
 
   const approvalCols: ColumnDef<BazarApproval, unknown>[] = [
-    { id: 'type', header: 'Module', cell: ({ row }) => <Badge tone="navy">{row.original.entityType.replace(/_/g, ' ')}</Badge> },
+    { id: 'type', header: i18n.t('ui.module'), cell: ({ row }) => <Badge tone="navy">{i18n.t(`enums.${row.original.entityType}`, row.original.entityType.replace(/_/g, ' '))}</Badge> },
     {
       id: 'title',
-      header: 'Request',
+      header: i18n.t('ui.request'),
       accessorFn: (a) => `${a.title} ${a.entityType} ${a.requestedByName}`,
       cell: ({ row }) => <div><div className="font-semibold text-navy-900">{row.original.title}</div><div className="text-[11px] text-slate-500">{row.original.summary}</div></div>,
     },
-    { id: 'reqBy', header: 'Requested By', cell: ({ row }) => <span>{row.original.requestedByName} ({row.original.createdAt})</span> },
-    { id: 'amt', header: 'Amount', cell: ({ row }) => (row.original.amountPaise ? formatCurrency(row.original.amountPaise) : '-') },
-    { id: 'status', header: 'Status', cell: ({ row }) => <StatusBadge status={row.original.status} /> },
+    { id: 'reqBy', header: i18n.t('ui.requestedBy'), cell: ({ row }) => <span>{row.original.requestedByName} ({row.original.createdAt})</span> },
+    { id: 'amt', header: i18n.t('app.amount'), cell: ({ row }) => (row.original.amountPaise ? formatCurrency(row.original.amountPaise) : '-') },
+    { id: 'status', header: i18n.t('app.status'), cell: ({ row }) => <StatusBadge status={row.original.status} /> },
     {
       id: 'actions',
-      header: 'Checker Actions',
+      header: i18n.t('ui.checkerActions'),
       cell: ({ row }) => {
         const a = row.original;
         return a.status === 'pending' && canApproveAdmin ? (
           <div className="flex gap-1">
-            <Button size="sm" variant="success" onClick={() => handleApprovalAction(a, 'approved')}><Check className="w-3 h-3" /> Approve</Button>
-            <Button size="sm" variant="danger" onClick={() => handleApprovalAction(a, 'rejected')}><X className="w-3 h-3" /> Reject</Button>
+            <Button size="sm" variant="success" onClick={() => handleApprovalAction(a, 'approved')}><Check className="w-3 h-3" /> {i18n.t('app.approve')}</Button>
+            <Button size="sm" variant="danger" onClick={() => handleApprovalAction(a, 'rejected')}><X className="w-3 h-3" /> {i18n.t('app.reject')}</Button>
           </div>
         ) : null;
       },
@@ -323,60 +408,68 @@ export const BazarReportsAuditPage: React.FC = () => {
   ];
 
   const auditCols: ColumnDef<BazarAuditLog, unknown>[] = [
-    { id: 'time', header: 'Timestamp', cell: ({ row }) => <span className="text-[11px] text-slate-500">{formatDateTime(row.original.timestamp)}</span> },
+    { id: 'time', header: i18n.t('ui.timestamp'), cell: ({ row }) => <span className="text-[11px] text-slate-500">{formatDateTime(row.original.timestamp)}</span> },
     {
       id: 'actor',
-      header: 'Actor',
+      header: i18n.t('ui.actor'),
       accessorFn: (l) => `${l.action} ${l.actorName} ${l.resource} ${l.details}`,
       cell: ({ row }) => <div><div className="font-semibold">{row.original.actorName}</div><div className="text-[10px] text-slate-500">{row.original.actorRole}</div></div>,
     },
-    { id: 'action', header: 'Action', cell: ({ row }) => <Badge tone="navy">{row.original.action}</Badge> },
-    { id: 'resource', header: 'Entity', cell: ({ row }) => <span className="font-mono text-xs">{row.original.resource} • {row.original.entityId}</span> },
-    { id: 'details', header: 'Details', cell: ({ row }) => <span className="text-xs text-slate-700">{row.original.details}</span> },
+    { id: 'action', header: i18n.t('ui.action'), cell: ({ row }) => <Badge tone="navy">{row.original.action}</Badge> },
+    { id: 'resource', header: i18n.t('ui.entity'), cell: ({ row }) => <span className="font-mono text-xs">{row.original.resource} • {row.original.entityId}</span> },
+    { id: 'details', header: i18n.t('ui.details'), cell: ({ row }) => <span className="text-xs text-slate-700">{row.original.details}</span> },
   ];
 
   const handleSaveSettings = (e: React.FormEvent) => {
     e.preventDefault();
     if (!canConfigureAdmin) {
-      notify('error', 'Your role does not have Bazar settings permission.');
+      notify('error', i18n.t('ui.yourRoleDoesNotHaveBazarSettingsPermission'));
       return;
     }
     if (!isValidGstPercent(settingsForm.defaultGstPercent)) {
-      notify('error', 'Default GST percent must be between 0% and 28%.');
+      notify('error', i18n.t('ui.defaultGstPercentMustBeBetween0And28'));
       return;
     }
     const devFund = settingsForm.shgDevelopFundPercent ?? 0;
     if (!Number.isFinite(devFund) || devFund < 0 || devFund > 100) {
-      notify('error', 'SHG Development Fund percent must be between 0% and 100%.');
+      notify('error', i18n.t('ui.shgDevelopmentFundPercentMustBeBetween0And100'));
       return;
     }
-    mutateDb((prev) => {
-      if (!prev.bazar) return prev;
-      const exists = prev.bazar.settings.some((s) => s.organizationId === orgId);
-      const nextSettings = exists
-        ? prev.bazar.settings.map((s) => (s.organizationId === orgId ? settingsForm : s))
-        : [...prev.bazar.settings, { ...settingsForm, organizationId: orgId }];
-      return { ...prev, bazar: { ...prev.bazar, settings: nextSettings } };
-    });
-    notify('success', 'Bazar settings saved.');
+    // Never trust the form's organizationId: always write the
+    // CURRENT org's row, and re-check the configure permission at
+    // mutation time via the guard.
+    const saved = guardedMutateDb(
+      'bazar_admin',
+      'configure',
+      (prev) => {
+        if (!prev.bazar) return prev;
+        const row = { ...settingsForm, organizationId: orgId };
+        const exists = prev.bazar.settings.some((s) => s.organizationId === orgId);
+        const nextSettings = exists
+          ? prev.bazar.settings.map((s) => (s.organizationId === orgId ? row : s))
+          : [...prev.bazar.settings, row];
+        return { ...prev, bazar: { ...prev.bazar, settings: nextSettings } };
+      },
+      { action: 'BAZAR_SETTINGS_SAVED', resource: 'bazar_admin', details: `Saved Bazar settings for organization ${orgId}` }
+    );
+    if (saved) notify('success', i18n.t('ui.bazarSettingsSaved'));
   };
 
   return (
     <div className="space-y-5">
       <PageHeader
         title={t('bazar.reportsAndAudit')}
-        subtitle="Additional Bazar Marketplace Sales Reports (D–M), Maker-Checker Approvals, Audit Trail & Accounting Config"
-      />
+        subtitle={i18n.t('ui.additionalBazarMarketplaceSalesReportsDMMake4bb462')}/>
 
       <Tabs
         activeId={tab}
         onChange={(k) => setTab(k as typeof tab)}
         tabs={[
-          { id: 'reports', label: 'Bazar Sales Reports (D–M)' },
-          { id: 'sale_formats', label: 'Sale Formats (1–7)' },
-          { id: 'stock_formats', label: 'Stock Formats (1–3)' },
-          { id: 'approvals', label: 'Approval Queue', count: orgApprovals.filter((a) => a.status === 'pending').length },
-          { id: 'audit', label: 'Bazar Audit Logs', count: orgAuditLogs.length },
+          { id: 'reports', label: i18n.t('ui.bazarSalesReportsDM') },
+          { id: 'sale_formats', label: i18n.t('ui.saleFormats17') },
+          { id: 'stock_formats', label: i18n.t('ui.stockFormats13') },
+          { id: 'approvals', label: i18n.t('ui.approvalQueue'), count: orgApprovals.filter((a) => a.status === 'pending').length },
+          { id: 'audit', label: i18n.t('ui.bazarAuditLogs'), count: orgAuditLogs.length },
           ...(canConfigureAdmin ? [{ id: 'settings', label: t('bazar.settings') }] : []),
         ]}
       />
@@ -385,11 +478,12 @@ export const BazarReportsAuditPage: React.FC = () => {
         <BazarFormatsView
           mode="sale"
           canExport={canExport}
+          onExportDenied={() => notify('error', exportDeniedReason)}
           bazar={{ ...bazar, salesInvoices: invoices, salesReturns: bazar.salesReturns.filter((r) => invoices.some((inv) => inv.id === r.salesInvoiceId)) }}
           organizationId={orgId}
-          clusters={db.clusters.filter((c) => c.organizationId === orgId)}
-          shgs={db.shgs.filter((s) => s.organizationId === orgId)}
-          members={db.members.filter((m) => m.organizationId === orgId)}
+          clusters={scopedClusters}
+          shgs={scopedShgs}
+          members={scopedMembers}
           fromDate={fromDate}
           toDate={toDate}
         />
@@ -399,11 +493,12 @@ export const BazarReportsAuditPage: React.FC = () => {
         <BazarFormatsView
           mode="stock"
           canExport={canExport}
+          onExportDenied={() => notify('error', exportDeniedReason)}
           bazar={isOrgWide ? bazar : { ...bazar, products: bazar.products.filter((prod) => inScope([prod.sellerClusterId], [prod.sellerShgId], [prod.sellerMemberId])), stockMovements: bazar.stockMovements.filter((m) => inScope([m.clusterId], [m.shgId])) }}
           organizationId={orgId}
-          clusters={db.clusters.filter((c) => c.organizationId === orgId)}
-          shgs={db.shgs.filter((s) => s.organizationId === orgId)}
-          members={db.members.filter((m) => m.organizationId === orgId)}
+          clusters={scopedClusters}
+          shgs={scopedShgs}
+          members={scopedMembers}
           fromDate={fromDate}
           toDate={toDate}
         />
@@ -411,60 +506,86 @@ export const BazarReportsAuditPage: React.FC = () => {
 
       {tab === 'reports' && (
         <div className="space-y-4">
-          <div className="rounded-lg border border-navy-200 bg-navy-50 px-3 py-2 text-xs text-navy-900 font-medium">
-            Bazar Marketplace Sales & Operational Reports — clearly separated from the 7 original purchase/inventory report formats.
-          </div>
+          <div className="rounded-lg border border-navy-200 bg-navy-50 px-3 py-2 text-xs text-navy-900 font-medium">{i18n.t('ui.bazarMarketplaceSalesOperationalReportsClear489815')} </div>
 
           <Card className="no-print">
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5 items-end">
               <div className="lg:col-span-2">
-                <label className="block text-[11px] text-slate-500 mb-1">Report Dimension (D–M)</label>
+                <label className="block text-[11px] text-slate-500 mb-1">{i18n.t('ui.reportDimensionDM')}</label>
                 <select className={inputCls} value={reportKind} onChange={(e) => setReportKind(e.target.value as ReportKind)}>
-                  <option value="member_sales">D. Member-wise Sales Report</option>
-                  <option value="shg_sales">E. SHG-wise Sales Report</option>
-                  <option value="cluster_sales">F. Cluster-wise Sales Report</option>
-                  <option value="seller_sales">G. Seller-wise Sales Report</option>
-                  <option value="buyer_purchase">H. Buyer-wise Purchase Report</option>
-                  <option value="product_sales">I. Product-wise Sales Report</option>
-                  <option value="category_sales">J. Category-wise Sales Report</option>
-                  <option value="period_sales">K. Periodic Sales Report</option>
-                  <option value="outstanding_payments">L. Outstanding Payment Report</option>
-                  <option value="sales_vs_purchase">M. Sales & Purchase Comparison Report</option>
+                  <option value="member_sales">{i18n.t('ui.dMemberWiseSalesReport')}</option>
+                  <option value="shg_sales">{i18n.t('ui.eShgWiseSalesReport')}</option>
+                  <option value="cluster_sales">{i18n.t('ui.fClusterWiseSalesReport')}</option>
+                  <option value="seller_sales">{i18n.t('ui.gSellerWiseSalesReport')}</option>
+                  <option value="buyer_purchase">{i18n.t('ui.hBuyerWisePurchaseReport')}</option>
+                  <option value="product_sales">{i18n.t('ui.iProductWiseSalesReport')}</option>
+                  <option value="category_sales">{i18n.t('ui.jCategoryWiseSalesReport')}</option>
+                  <option value="period_sales">{i18n.t('ui.kPeriodicSalesReport')}</option>
+                  <option value="outstanding_payments">{i18n.t('ui.lOutstandingPaymentReport')}</option>
+                  <option value="sales_vs_purchase">{i18n.t('ui.mSalesPurchaseComparisonReport')}</option>
                 </select>
               </div>
               <div>
-                <label className="block text-[11px] text-slate-500 mb-1">Cluster</label>
+                <label className="block text-[11px] text-slate-500 mb-1">{i18n.t('ui.cluster')}</label>
                 <select className={inputCls} value={clusterFilter} onChange={(e) => setClusterFilter(e.target.value)}>
-                  <option value="">All Clusters</option>
+                  <option value="">{i18n.t('ui.allClusters')}</option>
                   {db.clusters.filter((c) => c.organizationId === orgId && (isOrgWide || assignedClusters.includes(c.id))).map((c) => <option key={c.id} value={c.id}>{c.nameEn}</option>)}
                 </select>
               </div>
               <div>
-                <label className="block text-[11px] text-slate-500 mb-1">SHG</label>
+                <label className="block text-[11px] text-slate-500 mb-1">{i18n.t('ui.shg')}</label>
                 <select className={inputCls} value={shgFilter} onChange={(e) => setShgFilter(e.target.value)}>
-                  <option value="">All SHGs</option>
+                  <option value="">{i18n.t('ui.allShgs')}</option>
                   {db.shgs.filter((s) => s.organizationId === orgId && (isOrgWide || assignedShgs.includes(s.id))).map((s) => <option key={s.id} value={s.id}>{s.nameEn}</option>)}
                 </select>
               </div>
               <div className="flex gap-1.5">
-                <Button size="sm" variant="outline" onClick={() => (canExport ? exportToCsv(`Bazar-${reportKind}.csv`, reportData.headers, reportData.rows) : notify('error', 'Your role does not have export permission.'))}><Download className="w-3.5 h-3.5" /> CSV</Button>
-                <Button size="sm" variant="outline" onClick={() => (canExport ? exportToExcel(`Bazar-${reportKind}.xls`, `Bazar ${reportKind}`, reportData.headers, reportData.rows) : notify('error', 'Your role does not have export permission.'))}><Download className="w-3.5 h-3.5" /> Excel</Button>
-                <Button size="sm" variant="outline" onClick={() => window.print()}><Printer className="w-3.5 h-3.5" /> Print</Button>
+                <Button size="sm" variant="outline" onClick={() => (canExport ? exportToCsv(`Bazar-${reportKind}.csv`, reportData.headers, reportData.rows) : notify('error', exportDeniedReason))}><Download className="w-3.5 h-3.5" /> CSV</Button>
+                <Button size="sm" variant="outline" onClick={() => (canExport ? exportToExcel(`Bazar-${reportKind}.xls`, `Bazar ${reportKind}`, reportData.headers, reportData.rows) : notify('error', exportDeniedReason))}><Download className="w-3.5 h-3.5" /> Excel</Button>
+                <Button size="sm" variant="outline" onClick={() => window.print()}><Printer className="w-3.5 h-3.5" /> {i18n.t('ui.print')}</Button>
               </div>
             </div>
             <div className="flex gap-3 mt-2.5">
               <div className="flex items-center gap-2 text-xs">
-                <span className="text-slate-500">From:</span>
+                <span className="text-slate-500">{i18n.t('ui.from')}</span>
                 <input type="date" className={inputCls} value={fromDate} onChange={(e) => setFromDate(e.target.value)} />
               </div>
               <div className="flex items-center gap-2 text-xs">
-                <span className="text-slate-500">To:</span>
+                <span className="text-slate-500">{i18n.t('ui.to')}</span>
                 <input type="date" className={inputCls} value={toDate} onChange={(e) => setToDate(e.target.value)} />
               </div>
             </div>
           </Card>
 
-          <Card title="Bazar Report Output" subtitle={`Generated dynamically from ${invoices.length} invoice(s) and ${bills.length} approved purchase bill(s)`}>
+          <Card
+            title={i18n.t('ui.gstNettingPeriodicInventoryCogs')} subtitle={i18n.t('ui.gstNettingSubtitle', { from: fromDate, to: toDate, scope: isOrgWide ? '' : i18n.t('ui.yourScopeOnly') })}
+          >
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+              <div className="p-3 rounded-lg bg-surface-muted border border-surface-border">
+                <span className="text-slate-500 block">{i18n.t('ui.outputGstSales')}</span>
+                <strong className="text-navy-900 tabular-nums">{formatCurrency(gstNetting.outputGstPaise)}</strong>
+                <span className="text-slate-500 block mt-1">Less: return reversal {formatCurrency(gstNetting.returnGstReversalPaise)}</span>
+              </div>
+              <div className="p-3 rounded-lg bg-surface-muted border border-surface-border">
+                <span className="text-slate-500 block">{i18n.t('ui.inputGstPurchases')}</span>
+                <strong className="text-navy-900 tabular-nums">{formatCurrency(gstNetting.inputGstPaise)}</strong>
+              </div>
+              <div className="p-3 rounded-lg bg-navy-50 border border-navy-200">
+                <span className="text-slate-500 block">{gstNetting.netPayablePaise >= 0 ? i18n.t('ui.gstNetPayable') : i18n.t('ui.excessInputCreditCF')}</span>
+                <strong className="text-navy-900 tabular-nums">{formatCurrency(Math.abs(gstNetting.netPayablePaise))}</strong>
+                <span className="text-slate-500 block mt-1">{i18n.t('ui.netOutputInput', { output: formatCurrency(gstNetting.netOutputGstPaise), input: formatCurrency(gstNetting.inputGstPaise) })}</span>
+              </div>
+              <div className="p-3 rounded-lg bg-emerald-50 border border-emerald-200">
+                <span className="text-slate-500 block">{i18n.t('ui.grossProfitPeriodic')}</span>
+                <strong className="text-emerald-900 tabular-nums">{formatCurrency(periodicCogs.grossProfitPaise)}</strong>
+                <span className="text-slate-500 block mt-1">
+                  COGS {formatCurrency(periodicCogs.cogsPaise)} = opening {formatCurrency(periodicCogs.openingStockPaise)} + purchases {formatCurrency(periodicCogs.purchasesNetPaise)} − closing {formatCurrency(periodicCogs.closingStockPaise)}
+                </span>
+              </div>
+            </div>
+          </Card>
+
+          <Card title={i18n.t('ui.bazarReportOutput')} subtitle={i18n.t('ui.generatedFromInvoices', { invoices: invoices.length, bills: bills.length })}>
             <div className="overflow-x-auto border border-surface-border rounded-lg">
               <table className="w-full text-xs text-left">
                 <thead className="bg-surface-muted border-b border-surface-border">
@@ -477,9 +598,7 @@ export const BazarReportsAuditPage: React.FC = () => {
                 <tbody className="divide-y divide-surface-border">
                   {reportData.rows.length === 0 ? (
                     <tr>
-                      <td colSpan={reportData.headers.length} className="px-3 py-8 text-center text-slate-500">
-                        No records match the selected date or organizational filters.
-                      </td>
+                      <td colSpan={reportData.headers.length} className="px-3 py-8 text-center text-slate-500">{i18n.t('ui.noRecordsMatchTheSelectedDateOrOrganizationalFilters')} </td>
                     </tr>
                   ) : (
                     reportData.rows.map((row, idx) => (
@@ -498,50 +617,55 @@ export const BazarReportsAuditPage: React.FC = () => {
       )}
 
       {tab === 'approvals' && (
-        <Card title="Bazar Maker-Checker Approvals" subtitle="Unified queue for Sellers, Products, Purchase Bills, Bulk Orders & Sales Returns">
-          <DataTable data={orgApprovals} columns={approvalCols} searchPlaceholder="Search approval requests..." />
+        <Card title={i18n.t('ui.bazarMakerCheckerApprovals')} subtitle={i18n.t('ui.unifiedQueueForSellersProductsPurchaseBillsBbd9530')}>
+          <DataTable data={orgApprovals} columns={approvalCols} searchPlaceholder={i18n.t('ui.searchApprovalRequests')} />
         </Card>
       )}
 
       {tab === 'audit' && (
-        <Card title="Bazar Immutable Audit Trail" subtitle="Every registration, approval, inventory movement, and settlement is recorded">
-          <DataTable data={orgAuditLogs} columns={auditCols} searchPlaceholder="Search action, actor, entity ID..." />
+        <Card title={i18n.t('ui.bazarImmutableAuditTrail')} subtitle={i18n.t('ui.everyRegistrationApprovalInventoryMovementAnb62748')}>
+          <DataTable data={orgAuditLogs} columns={auditCols} searchPlaceholder={i18n.t('ui.searchActionActorEntity')} />
         </Card>
       )}
 
       {tab === 'settings' && (
-        <Card title="Bazar Marketplace & Accounting Integration Settings" subtitle="Configurable rules and ERP Chart of Accounts mapping">
+        <Card title={i18n.t('ui.bazarMarketplaceAccountingIntegrationSettings')} subtitle={i18n.t('ui.configurableRulesAndErpChartOfAccountsMapping')}>
           <form onSubmit={handleSaveSettings} className="space-y-4 text-xs">
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <label className="flex items-center gap-2 p-3 rounded-lg border border-surface-border">
                 <input type="checkbox" checked={settingsForm.allowCreditSales} onChange={(e) => setSettingsForm({ ...settingsForm, allowCreditSales: e.target.checked })} />
-                <span>Allow Authorized Credit Sales Orders</span>
+                <span>{i18n.t('ui.allowAuthorizedCreditSalesOrders')}</span>
               </label>
               <label className="flex items-center gap-2 p-3 rounded-lg border border-surface-border">
                 <input type="checkbox" checked={settingsForm.allowWholesaleForShgAndCluster} onChange={(e) => setSettingsForm({ ...settingsForm, allowWholesaleForShgAndCluster: e.target.checked })} />
-                <span>Enable Wholesale Rate for SHG & Cluster Bulk Buyers</span>
+                <span>{i18n.t('ui.enableWholesaleRateForShgClusterBulkBuyers')}</span>
               </label>
               <label className="flex items-center gap-2 p-3 rounded-lg border border-surface-border">
                 <input type="checkbox" checked={settingsForm.requireProductApproval} onChange={(e) => setSettingsForm({ ...settingsForm, requireProductApproval: e.target.checked })} />
-                <span>Require Bazar Admin Approval Before Publishing Products</span>
+                <span>{i18n.t('ui.requireBazarAdminApprovalBeforePublishingProducts')}</span>
               </label>
-              <FormField label="Default GST %">
+              <FormField label={i18n.t('ui.defaultGst')}>
                 <input type="number" className={inputCls} value={settingsForm.defaultGstPercent} onChange={(e) => setSettingsForm({ ...settingsForm, defaultGstPercent: Number(e.target.value) || 0 })} />
               </FormField>
-              <FormField label="SHG Development Fund %">
+              <FormField label={i18n.t('ui.shgDevelopmentFund351b')}>
                 <input type="number" step="0.5" className={inputCls} value={settingsForm.shgDevelopFundPercent ?? 2} onChange={(e) => setSettingsForm({ ...settingsForm, shgDevelopFundPercent: Number(e.target.value) || 0 })} />
               </FormField>
             </div>
 
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-2 border-t border-surface-border">
-              <FormField label="Goods Purchase A/C (Trading Dr)"><input className={inputCls} value={settingsForm.purchaseAccountCode} onChange={(e) => setSettingsForm({ ...settingsForm, purchaseAccountCode: e.target.value })} /></FormField>
-              <FormField label="Bazar Sales Revenue A/C"><input className={inputCls} value={settingsForm.salesAccountCode} onChange={(e) => setSettingsForm({ ...settingsForm, salesAccountCode: e.target.value })} /></FormField>
-              <FormField label="Sundry Creditors A/C"><input className={inputCls} value={settingsForm.creditorAccountCode} onChange={(e) => setSettingsForm({ ...settingsForm, creditorAccountCode: e.target.value })} /></FormField>
-              <FormField label="Customer Receivable A/C"><input className={inputCls} value={settingsForm.receivableAccountCode} onChange={(e) => setSettingsForm({ ...settingsForm, receivableAccountCode: e.target.value })} /></FormField>
+              <FormField label={i18n.t('ui.goodsPurchaseACTradingDr')}><input className={inputCls} value={settingsForm.purchaseAccountCode} onChange={(e) => setSettingsForm({ ...settingsForm, purchaseAccountCode: e.target.value })} /></FormField>
+              <FormField label={i18n.t('ui.bazarSalesRevenueAC')}><input className={inputCls} value={settingsForm.salesAccountCode} onChange={(e) => setSettingsForm({ ...settingsForm, salesAccountCode: e.target.value })} /></FormField>
+              <FormField label={i18n.t('ui.sundryCreditorsAC')}><input className={inputCls} value={settingsForm.creditorAccountCode} onChange={(e) => setSettingsForm({ ...settingsForm, creditorAccountCode: e.target.value })} /></FormField>
+              <FormField label={i18n.t('ui.customerReceivableAC')}><input className={inputCls} value={settingsForm.receivableAccountCode} onChange={(e) => setSettingsForm({ ...settingsForm, receivableAccountCode: e.target.value })} /></FormField>
             </div>
 
+            <div className="rounded-lg border border-navy-200 bg-navy-50 px-3 py-2 text-navy-900">
+              GST position ({fromDate} to {toDate}): output {formatCurrency(gstNetting.netOutputGstPaise)} (after return reversal {formatCurrency(gstNetting.returnGstReversalPaise)}) − input {formatCurrency(gstNetting.inputGstPaise)} ={' '}
+              <strong>{gstNetting.netPayablePaise >= 0 ? `net payable ${formatCurrency(gstNetting.netPayablePaise)}` : `excess input credit carried forward ${formatCurrency(-gstNetting.netPayablePaise)}`}</strong>.
+              Change the period on the Reports tab to recompute.
+            </div>
             <div className="flex justify-end">
-              <Button type="submit" size="sm"><ShieldCheck className="w-4 h-4" /> Save Bazar Settings</Button>
+              <Button type="submit" size="sm"><ShieldCheck className="w-4 h-4" /> {i18n.t('ui.saveBazarSettings')}</Button>
             </div>
           </form>
         </Card>

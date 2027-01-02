@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react';
+import i18n from '../../i18n';
 import { Download, FileSpreadsheet, Printer } from 'lucide-react';
 import {
   computeBazarSaleFormats1To7,
@@ -21,8 +22,10 @@ interface BazarFormatsViewProps {
   members: Member[];
   fromDate: string;
   toDate: string;
-  /** Export buttons are hidden unless the caller verified export permission. */
+  /** Role+plan export decision from the caller (evaluateExportAccess). */
   canExport?: boolean;
+  /** Called when export is clicked but denied, so the caller can toast the reason. */
+  onExportDenied?: () => void;
 }
 
 export const BazarFormatsView: React.FC<BazarFormatsViewProps> = ({
@@ -35,6 +38,7 @@ export const BazarFormatsView: React.FC<BazarFormatsViewProps> = ({
   fromDate,
   toDate,
   canExport = false,
+  onExportDenied,
 }) => {
   const orgProducts = useMemo(
     () => bazar.products.filter((p) => p.organizationId === organizationId),
@@ -115,33 +119,33 @@ export const BazarFormatsView: React.FC<BazarFormatsViewProps> = ({
   const fmtInr = (p: number) => (p / 100).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
   const handleExport = (asExcel: boolean) => {
-    if (!canExport) return;
+    if (!canExport) { onExportDenied?.(); return; }
     const save = (name: string, title: string, headers: string[], rows: (string | number)[][], footer?: (string | number)[]) => {
       if (asExcel) exportToExcel(`${name}.xls`, title, headers, rows, footer);
-      else exportToCsv(`${name}.csv`, headers, rows);
+      else exportToCsv(`${name}.csv`, headers, rows, footer);
     };
 
     if (mode === 'stock') {
       if (stockFmt === 1) {
         save(
           'Bazar_General_Stock_Register_Format_1',
-          'GENERAL STOCK REGISTER (Format - 1)',
-          ['S.No.', 'Date', 'Opening Stock', 'Item Group', 'Item Code', 'Item Name', 'Purch Qty', 'Purch Rate', 'Purch Ret Q', 'Purch Ret RT', 'Purch Ret AMT', 'Purch AMT', 'Sale Bill No.', 'Sale Qty', 'Sale Rate', 'Sale Ret QTY', 'Sale Ret RT', 'Sale Ret AMT', 'Scrap QTY', 'Scrap RT', 'Scrap AMT', 'Closing Qty', 'Closing AMT'],
+          i18n.t('ui.generalStockRegisterFormat1'),
+          [i18n.t('ui.sNo3527'), i18n.t('app.date'), i18n.t('ui.openingStock'), i18n.t('ui.itemGroup'), i18n.t('ui.itemCode'), i18n.t('ui.itemName'), i18n.t('ui.purchQty'), i18n.t('ui.purchRate'), i18n.t('ui.purchRetQ'), i18n.t('ui.purchRetRt'), i18n.t('ui.purchRetAmt'), i18n.t('ui.purchAmt'), i18n.t('ui.saleBillNo'), i18n.t('ui.saleQty'), i18n.t('ui.saleRate'), i18n.t('ui.saleRetQty'), i18n.t('ui.saleRetRt'), i18n.t('ui.saleRetAmt'), i18n.t('ui.scrapQty'), i18n.t('ui.scrapRt'), i18n.t('ui.scrapAmt'), i18n.t('ui.closingQty'), i18n.t('ui.closingAmt')],
           stock1.map((r) => [r.srNo, r.date, r.openingStockQty, r.itemGroup, r.itemCode, r.itemName, r.purchaseQty, r.purchaseRatePaise / 100, r.purchaseReturnQty, r.purchaseReturnRatePaise / 100, r.purchaseReturnAmountPaise / 100, r.purchaseAmountPaise / 100, r.saleBillNo, r.saleQty, r.saleRatePaise / 100, r.saleReturnQty, r.saleReturnRatePaise / 100, r.saleReturnAmountPaise / 100, r.scrapQty, r.scrapRatePaise / 100, r.scrapAmountPaise / 100, r.closingQty, r.closingAmountPaise / 100])
         );
       } else if (stockFmt === 2) {
         save(
           'Bazar_Group_Stock_Report_Format_2',
           "Item's Group / Category wise STOCK REPORT (Format - 2)",
-          ["Item's Group", 'Date', 'Opening Stock', "Item's Name", 'Purchase Qty', 'Purchase AMT', 'Sale Qty', 'Sale AMT', 'Scrap Qty', 'Scrap AMT', 'Closing Qty', 'Closing AMT'],
+          [i18n.t('ui.itemSGroup'), i18n.t('app.date'), i18n.t('ui.openingStock'), i18n.t('ui.itemSName'), i18n.t('ui.purchaseQty'), i18n.t('ui.purchaseAmt'), i18n.t('ui.saleQty'), i18n.t('ui.saleAmt'), i18n.t('ui.scrapQtye40f'), i18n.t('ui.scrapAmt'), i18n.t('ui.closingQty'), i18n.t('ui.closingAmt')],
           stock2.rows.map((r) => [r.itemGroup, r.date, r.openingStockQty, r.itemName, r.purchaseQty, r.purchaseAmountPaise / 100, r.saleQty, r.saleAmountPaise / 100, r.scrapQty, r.scrapAmountPaise / 100, r.closingQty, r.closingAmountPaise / 100]),
-          ['Total', '', stock2.totals.openingQty, '', stock2.totals.purchaseQty, stock2.totals.purchaseAmountPaise / 100, stock2.totals.saleQty, stock2.totals.saleAmountPaise / 100, stock2.totals.scrapQty, stock2.totals.scrapAmountPaise / 100, stock2.totals.closingQty, stock2.totals.closingAmountPaise / 100]
+          [i18n.t('app.total'), '', stock2.totals.openingQty, '', stock2.totals.purchaseQty, stock2.totals.purchaseAmountPaise / 100, stock2.totals.saleQty, stock2.totals.saleAmountPaise / 100, stock2.totals.scrapQty, stock2.totals.scrapAmountPaise / 100, stock2.totals.closingQty, stock2.totals.closingAmountPaise / 100]
         );
       } else {
         save(
           'Bazar_Itemwise_Stock_Report_Format_3',
-          `Itemwise STOCK REPORT (Format 3) - ${stock3.product?.nameEn || ''}`,
-          ['Date', 'Opening Stock', 'Purchase Qty', 'Purchase AMT', 'Sale Qty', 'Sale AMT', 'Scrap Qty', 'Scrap AMT', 'Closing QTY', 'Closing AMT'],
+          i18n.t('ui.itemwiseStockReportName', { name: stock3.product?.nameEn || '' }),
+          [i18n.t('app.date'), i18n.t('ui.openingStock'), i18n.t('ui.purchaseQty'), i18n.t('ui.purchaseAmt'), i18n.t('ui.saleQty'), i18n.t('ui.saleAmt'), i18n.t('ui.scrapQtye40f'), i18n.t('ui.scrapAmt'), i18n.t('ui.closingQtyc7e0'), i18n.t('ui.closingAmt')],
           stock3.rows.map((r) => [r.date, r.openingStockQty, r.purchaseQty, r.purchaseAmountPaise / 100, r.saleQty, r.saleAmountPaise / 100, r.scrapQty, r.scrapAmountPaise / 100, r.closingQty, r.closingAmountPaise / 100])
         );
       }
@@ -152,72 +156,78 @@ export const BazarFormatsView: React.FC<BazarFormatsViewProps> = ({
     if (saleFmt === 1) {
       save(
         'Goods_Sale_Register_Format_1',
-        'Goods SALE Register (Format - 1)',
-        ['S.No.', 'Date', 'Bill No.', "Member's Name", 'Member ID', 'SHG ID', 'Cluster ID', 'Item Code', 'Item Group', 'Item Name', 'Qty Kg/Nos', 'Sale Rate', 'SHG Dev Fund %', 'SHG Dev AMT', 'Sale Return', 'Debit', 'Credit', 'Pay. Mode'],
+        i18n.t('ui.goodsSaleRegisterFormat1'),
+        [i18n.t('ui.sNo3527'), i18n.t('app.date'), i18n.t('ui.billNo'), i18n.t('ui.membersName'), i18n.t('ui.memberId'), i18n.t('ui.shgId'), i18n.t('ui.clusterId'), i18n.t('ui.itemCode'), i18n.t('ui.itemGroup'), i18n.t('ui.itemName'), i18n.t('ui.qtyKgNos'), i18n.t('ui.saleRate'), i18n.t('ui.shgDevFund'), i18n.t('ui.shgDevAmt'), i18n.t('ui.saleReturn'), i18n.t('finance.debit'), i18n.t('finance.credit'), i18n.t('ui.payMode')],
         saleFormats.format1Rows.map((r) => [r.srNo, r.date, r.billNo, r.memberName, r.memberCode, r.shgCode, r.clusterCode, r.itemCode, r.itemGroup, r.itemName, r.qtyWeightLabel, r.saleRatePaise / 100, r.shgDevelopFundPercent, r.shgDevelopFundPaise / 100, r.saleReturnPaise / 100, r.debitPaise / 100, r.creditPaise / 100, r.payMode])
       );
     } else if (saleFmt === 2 && saleFormats.format2Bill) {
       const b = saleFormats.format2Bill;
       save(
         `Sale_Bill_${b.billNo}_Format_2`,
-        `Sale Bill (Format - 2) - ${b.billNo}`,
-        ['S.No.', 'Item Code', 'Item Name', 'Quantity Wt./Nos.', 'Sale Rate', 'GST', 'SHG Development Fund', 'MRP.', 'AMOUNT'],
+        i18n.t('ui.saleBillFormat2Bill', { bill: b.billNo }),
+        [i18n.t('ui.sNo3527'), i18n.t('ui.itemCode'), i18n.t('ui.itemName'), i18n.t('ui.quantityWtNosee1b'), i18n.t('ui.saleRate'), 'GST', i18n.t('ui.shgDevelopmentFund'), i18n.t('ui.mrp'), i18n.t('ui.amount')],
         b.items.map((it) => [it.srNo, it.itemCode, it.itemName, it.qtyWeightLabel, it.saleRatePaise / 100, it.gstPaise / 100, it.shgDevelopFundPaise / 100, it.mrpPaise / 100, it.amountPaise / 100]),
         ['Gross Amount', '', '', '', '', '', '', '', b.grossAmountPaise / 100]
       );
     } else if (saleFmt === 3) {
       save(
         'Sale_Bill_SHG_Format_3',
-        `Sale Bill - for SHG (Format - 3) - ${saleFormats.format3Shg?.nameEn || ''}`,
-        ['S.No.', 'Date', 'Member ID', "Member's Name", 'Debit', 'Credit', 'SHG Development Fund'],
+        i18n.t('ui.saleBillFormat3Name', { name: saleFormats.format3Shg?.nameEn || '' }),
+        [i18n.t('ui.sNo3527'), i18n.t('app.date'), i18n.t('ui.memberId'), i18n.t('ui.membersName'), i18n.t('finance.debit'), i18n.t('finance.credit'), i18n.t('ui.shgDevelopmentFund')],
         saleFormats.format3Rows.filter((r) => r.date).map((r) => [r.srNo, r.date, r.memberCode, r.memberName, r.debitPaise / 100, r.creditPaise / 100, r.shgDevelopFundPaise / 100])
       );
     } else if (saleFmt === 4) {
       save(
         'Daily_Sale_Report_Format_4',
-        'Daily Sale Report (Format - 4)',
-        ['S.No.', 'Bill No.', 'Cluster ID', 'SHG ID', 'Mem. ID', 'Customer Name', 'Debit', 'Credit', 'SHG Develop Fund', 'Pay Mode'],
+        i18n.t('ui.dailySaleReportFormat4'),
+        [i18n.t('ui.sNo3527'), i18n.t('ui.billNo'), i18n.t('ui.clusterId'), i18n.t('ui.shgId'), i18n.t('ui.memId'), i18n.t('ui.customerName2ea9'), i18n.t('finance.debit'), i18n.t('finance.credit'), i18n.t('ui.shgDevelopFund'), i18n.t('ui.payModebeec')],
         saleFormats.format4Rows.map((r) => [r.srNo, r.billNo, r.clusterCode, r.shgCode, r.memberCode, r.customerName, r.debitPaise / 100, r.creditPaise / 100, r.shgDevelopFundPaise / 100, r.payMode])
       );
     } else if (saleFmt === 5) {
       save(
         'Cluster_Wise_Sale_Report_Format_5',
-        `Cluster wise Sale Report (Format - 5) - ${saleFormats.format5Cluster?.nameEn || ''}`,
-        ['S.No.', 'SHG ID', 'SHG Name', 'Amount Debit', 'Amount Credit', 'SHG Develop Fund Debit', 'SHG Develop Fund Credit'],
+        i18n.t('ui.clusterSaleReportName', { name: saleFormats.format5Cluster?.nameEn || '' }),
+        [i18n.t('ui.sNo3527'), i18n.t('ui.shgId'), i18n.t('ui.shgName'), i18n.t('ui.amountDebit'), i18n.t('ui.amountCredit'), i18n.t('ui.shgDevelopFundDebitMemo'), i18n.t('ui.shgDevelopFundCreditMemoIncludedInSaleAmount')],
         saleFormats.format5Rows.map((r) => [r.srNo, r.shgCode, r.shgName, r.debitPaise / 100, r.creditPaise / 100, r.fundDebitPaise / 100, r.fundCreditPaise / 100])
       );
     } else if (saleFmt === 6) {
       save(
         'Category_Wise_Sale_Report_Format_6',
         "Item's Group OR Category wise Sale Report (Format - 6)",
-        ['S.No.', 'Item Group', 'Item Name', 'Quantity', 'AMOUNT'],
+        [i18n.t('ui.sNo3527'), i18n.t('ui.itemGroup'), i18n.t('ui.itemName'), i18n.t('ui.quantity'), i18n.t('ui.amount')],
         saleFormats.format6Rows.map((r) => [r.srNo, r.itemGroup, r.itemName, r.quantity, r.amountPaise / 100])
       );
     } else if (saleFmt === 7) {
       save(
         'Item_Wise_Sale_Report_Format_7',
-        'Item wise Sale Report (Format - 7)',
-        ['S.No.', 'Item Code', 'Item Name', 'Item Group', 'Quantity', 'AMOUNT'],
+        i18n.t('ui.itemWiseSaleReportFormat7'),
+        [i18n.t('ui.sNo3527'), i18n.t('ui.itemCode'), i18n.t('ui.itemName'), i18n.t('ui.itemGroup'), i18n.t('ui.quantity'), i18n.t('ui.amount')],
         saleFormats.format7Rows.map((r) => [r.srNo, r.itemCode, r.itemName, r.itemGroup, r.quantity, r.amountPaise / 100])
       );
     }
   };
 
+  if (fromDate && toDate && fromDate > toDate) {
+    return (
+      <Card>
+        <p className="text-sm text-rose-800">
+          Invalid date range: From Date ({fromDate}) is after To Date ({toDate}). No format is
+          shown or exported until the range is fixed.
+        </p>
+      </Card>
+    );
+  }
+
   return (
     <div className="space-y-4">
       <Card
-        title={mode === 'stock' ? 'Bazar Stock Report Formats (1–3)' : 'Bazar Sale Report Formats (1–7)'}
-        subtitle="Official structured formats derived live from approved Bazar stock movements, sales invoices, and SHG development fund rules"
-        className="no-print"
+        title={mode === 'stock' ? i18n.t('ui.bazarStockReportFormats13') : i18n.t('ui.bazarSaleReportFormats17')}
+        subtitle={i18n.t('ui.officialStructuredFormatsDerivedLiveFromAppra3a26e')} className="no-print"
         action={
           <div className="flex flex-wrap gap-1.5">
-            {canExport && (
-              <>
-                <Button size="sm" variant="outline" onClick={() => handleExport(false)}><Download className="w-3.5 h-3.5" /> CSV</Button>
-                <Button size="sm" variant="outline" onClick={() => handleExport(true)}><FileSpreadsheet className="w-3.5 h-3.5" /> Excel</Button>
-              </>
-            )}
-            <Button size="sm" onClick={() => window.print()}><Printer className="w-3.5 h-3.5" /> Print / PDF</Button>
+            <Button size="sm" variant="outline" onClick={() => handleExport(false)}><Download className="w-3.5 h-3.5" /> CSV (Format {mode === 'stock' ? stockFmt : saleFmt})</Button>
+            <Button size="sm" variant="outline" onClick={() => handleExport(true)}><FileSpreadsheet className="w-3.5 h-3.5" /> Excel (Format {mode === 'stock' ? stockFmt : saleFmt})</Button>
+            <Button size="sm" onClick={() => window.print()}><Printer className="w-3.5 h-3.5" /> {i18n.t('app.printPdf')}</Button>
           </div>
         }
       >
@@ -225,9 +235,9 @@ export const BazarFormatsView: React.FC<BazarFormatsViewProps> = ({
           <div className="space-y-3">
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
               {[
-                { id: 1 as const, label: 'Format 1: GENERAL STOCK REGISTER' },
-                { id: 2 as const, label: "Format 2: Group / Category wise STOCK REPORT" },
-                { id: 3 as const, label: 'Format 3: Itemwise STOCK REPORT' },
+                { id: 1 as const, label: i18n.t('ui.format1GeneralStockRegister') },
+                { id: 2 as const, label: i18n.t('ui.format2GroupCategoryWiseStockReport') },
+                { id: 3 as const, label: i18n.t('ui.format3ItemwiseStockReport') },
               ].map((f) => (
                 <button
                   key={f.id}
@@ -244,16 +254,16 @@ export const BazarFormatsView: React.FC<BazarFormatsViewProps> = ({
             <div className="flex flex-wrap gap-3 text-xs pt-2 border-t border-surface-border">
               {(stockFmt === 1 || stockFmt === 2) && (
                 <div className="flex items-center gap-2">
-                  <span className="text-slate-600 font-medium">Item Group:</span>
+                  <span className="text-slate-600 font-medium">{i18n.t('ui.itemGroup311a')}</span>
                   <select className={inputCls} value={groupFilter} onChange={(e) => setGroupFilter(e.target.value)}>
-                    <option value="">All Item Groups</option>
+                    <option value="">{i18n.t('ui.allItemGroups')}</option>
                     {orgCategories.map((c) => <option key={c.id} value={c.groupCode}>{c.groupCode} — {c.nameEn}</option>)}
                   </select>
                 </div>
               )}
               {stockFmt === 3 && (
                 <div className="flex items-center gap-2">
-                  <span className="text-slate-600 font-medium">Select Item:</span>
+                  <span className="text-slate-600 font-medium">{i18n.t('ui.selectItem')}</span>
                   <select className={inputCls} value={selectedProductId} onChange={(e) => setSelectedProductId(e.target.value)}>
                     {orgProducts.map((p) => <option key={p.id} value={p.id}>{p.itemCode} — {p.nameEn} ({p.groupCode})</option>)}
                   </select>
@@ -265,13 +275,13 @@ export const BazarFormatsView: React.FC<BazarFormatsViewProps> = ({
           <div className="space-y-3">
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
               {[
-                { id: 1 as const, label: 'Format 1: Goods SALE Register' },
-                { id: 2 as const, label: 'Format 2: Sale Bill (SHG Member)' },
-                { id: 3 as const, label: 'Format 3: Sale Bill - for SHG' },
-                { id: 4 as const, label: 'Format 4: Daily Sale Report' },
-                { id: 5 as const, label: 'Format 5: Cluster wise Sale Report' },
-                { id: 6 as const, label: "Format 6: Group / Category Sale Report" },
-                { id: 7 as const, label: 'Format 7: Item wise Sale Report' },
+                { id: 1 as const, label: i18n.t('ui.format1GoodsSaleRegister') },
+                { id: 2 as const, label: i18n.t('ui.format2SaleBillShgMember') },
+                { id: 3 as const, label: i18n.t('ui.format3SaleBillForShg') },
+                { id: 4 as const, label: i18n.t('ui.format4DailySaleReport') },
+                { id: 5 as const, label: i18n.t('ui.format5ClusterWiseSaleReport') },
+                { id: 6 as const, label: i18n.t('ui.format6GroupCategorySaleReport') },
+                { id: 7 as const, label: i18n.t('ui.format7ItemWiseSaleReport') },
               ].map((f) => (
                 <button
                   key={f.id}
@@ -288,7 +298,7 @@ export const BazarFormatsView: React.FC<BazarFormatsViewProps> = ({
             <div className="flex flex-wrap gap-3 text-xs pt-2 border-t border-surface-border">
               {saleFmt === 2 && (
                 <div className="flex items-center gap-2">
-                  <span className="text-slate-600 font-medium">Select Bill No.:</span>
+                  <span className="text-slate-600 font-medium">{i18n.t('ui.selectBillNo')}</span>
                   <select className={inputCls} value={selectedInvoiceId} onChange={(e) => setSelectedInvoiceId(e.target.value)}>
                     {orgInvoices.map((i) => <option key={i.id} value={i.id}>{i.invoiceNumber} — {i.buyerName}</option>)}
                   </select>
@@ -296,7 +306,7 @@ export const BazarFormatsView: React.FC<BazarFormatsViewProps> = ({
               )}
               {saleFmt === 3 && (
                 <div className="flex items-center gap-2">
-                  <span className="text-slate-600 font-medium">Select SHG:</span>
+                  <span className="text-slate-600 font-medium">{i18n.t('ui.selectShg')}</span>
                   <select className={inputCls} value={selectedShgId} onChange={(e) => setSelectedShgId(e.target.value)}>
                     {shgs.map((s) => <option key={s.id} value={s.id}>{s.code} — {s.nameEn}</option>)}
                   </select>
@@ -304,13 +314,13 @@ export const BazarFormatsView: React.FC<BazarFormatsViewProps> = ({
               )}
               {saleFmt === 4 && (
                 <div className="flex items-center gap-2">
-                  <span className="text-slate-600 font-medium">Filter Date (Optional):</span>
+                  <span className="text-slate-600 font-medium">{i18n.t('ui.filterDateOptional')}</span>
                   <input type="date" className={inputCls} value={dailyDate} onChange={(e) => setDailyDate(e.target.value)} />
                 </div>
               )}
               {saleFmt === 5 && (
                 <div className="flex items-center gap-2">
-                  <span className="text-slate-600 font-medium">Select Cluster:</span>
+                  <span className="text-slate-600 font-medium">{i18n.t('ui.selectCluster')}</span>
                   <select className={inputCls} value={selectedClusterId} onChange={(e) => setSelectedClusterId(e.target.value)}>
                     {clusters.map((c) => <option key={c.id} value={c.id}>{c.code} — {c.nameEn}</option>)}
                   </select>
@@ -324,47 +334,45 @@ export const BazarFormatsView: React.FC<BazarFormatsViewProps> = ({
       {/* ============ STOCK FORMAT 1 ============ */}
       {mode === 'stock' && stockFmt === 1 && (
         <Card>
-          <h3 className="text-center text-base font-bold text-navy-900 border-b-2 border-navy-900 pb-2 mb-3">
-            GENERAL STOCK REGISTER (Format - 1)
-          </h3>
+          <h3 className="text-center text-base font-bold text-navy-900 border-b-2 border-navy-900 pb-2 mb-3">{i18n.t('ui.generalStockRegisterFormat1')} </h3>
           <div className="overflow-x-auto border border-slate-400 rounded">
             <table className="w-full text-[10px] border-collapse whitespace-nowrap">
               <thead className="bg-navy-900 text-white">
                 <tr>
-                  <th rowSpan={3} className="border border-navy-700 px-1.5 py-1.5">S. No.</th>
-                  <th rowSpan={3} className="border border-navy-700 px-2 py-1.5">Date</th>
-                  <th rowSpan={3} className="border border-navy-700 px-1.5 py-1.5 text-right">Opening Stock</th>
-                  <th rowSpan={3} className="border border-navy-700 px-1.5 py-1.5">Item Group</th>
-                  <th rowSpan={3} className="border border-navy-700 px-1.5 py-1.5">Item Code</th>
-                  <th colSpan={7} className="border border-navy-700 px-2 py-1 text-center bg-navy-800">PURCHASE - SIDE</th>
-                  <th colSpan={6} className="border border-navy-700 px-2 py-1 text-center bg-slate-800">SALE SIDE</th>
-                  <th colSpan={3} rowSpan={2} className="border border-navy-700 px-2 py-1 text-center">Scrap</th>
-                  <th colSpan={2} className="border border-navy-700 px-2 py-1 text-center bg-emerald-900">Stock</th>
+                  <th rowSpan={3} className="border border-navy-700 px-1.5 py-1.5">{i18n.t('ui.sNo')}</th>
+                  <th rowSpan={3} className="border border-navy-700 px-2 py-1.5">{i18n.t('app.date')}</th>
+                  <th rowSpan={3} className="border border-navy-700 px-1.5 py-1.5 text-right">{i18n.t('ui.openingStock')}</th>
+                  <th rowSpan={3} className="border border-navy-700 px-1.5 py-1.5">{i18n.t('ui.itemGroup')}</th>
+                  <th rowSpan={3} className="border border-navy-700 px-1.5 py-1.5">{i18n.t('ui.itemCode')}</th>
+                  <th colSpan={7} className="border border-navy-700 px-2 py-1 text-center bg-navy-800">{i18n.t('ui.purchaseSide')}</th>
+                  <th colSpan={6} className="border border-navy-700 px-2 py-1 text-center bg-slate-800">{i18n.t('ui.saleSide')}</th>
+                  <th colSpan={3} rowSpan={2} className="border border-navy-700 px-2 py-1 text-center">{i18n.t('ui.scrap')}</th>
+                  <th colSpan={2} className="border border-navy-700 px-2 py-1 text-center bg-emerald-900">{i18n.t('ui.stock')}</th>
                 </tr>
                 <tr>
-                  <th rowSpan={2} className="border border-navy-700 px-2 py-1">Item Name</th>
-                  <th rowSpan={2} className="border border-navy-700 px-1.5 py-1 text-right">Quantity Kg/Nos</th>
-                  <th rowSpan={2} className="border border-navy-700 px-1.5 py-1 text-right">Rate</th>
-                  <th colSpan={3} className="border border-navy-700 px-1.5 py-1 text-center">Purchase Return</th>
-                  <th rowSpan={2} className="border border-navy-700 px-1.5 py-1 text-right">AMOUNT</th>
-                  <th rowSpan={2} className="border border-navy-700 px-1.5 py-1">Sale Bill No.</th>
-                  <th rowSpan={2} className="border border-navy-700 px-1.5 py-1 text-right">Quantity Wt./Nos</th>
-                  <th rowSpan={2} className="border border-navy-700 px-1.5 py-1 text-right">Rate</th>
-                  <th colSpan={3} className="border border-navy-700 px-1.5 py-1 text-center">Sale Return</th>
-                  <th colSpan={2} className="border border-navy-700 px-2 py-1 text-center">Closing Stock</th>
+                  <th rowSpan={2} className="border border-navy-700 px-2 py-1">{i18n.t('ui.itemName')}</th>
+                  <th rowSpan={2} className="border border-navy-700 px-1.5 py-1 text-right">{i18n.t('ui.quantityKgNos')}</th>
+                  <th rowSpan={2} className="border border-navy-700 px-1.5 py-1 text-right">{i18n.t('ui.rate')}</th>
+                  <th colSpan={3} className="border border-navy-700 px-1.5 py-1 text-center">{i18n.t('ui.purchaseReturn')}</th>
+                  <th rowSpan={2} className="border border-navy-700 px-1.5 py-1 text-right">{i18n.t('ui.amount')}</th>
+                  <th rowSpan={2} className="border border-navy-700 px-1.5 py-1">{i18n.t('ui.saleBillNo')}</th>
+                  <th rowSpan={2} className="border border-navy-700 px-1.5 py-1 text-right">{i18n.t('ui.quantityWtNos')}</th>
+                  <th rowSpan={2} className="border border-navy-700 px-1.5 py-1 text-right">{i18n.t('ui.rate')}</th>
+                  <th colSpan={3} className="border border-navy-700 px-1.5 py-1 text-center">{i18n.t('ui.saleReturn')}</th>
+                  <th colSpan={2} className="border border-navy-700 px-2 py-1 text-center">{i18n.t('ui.closingStock')}</th>
                 </tr>
                 <tr>
-                  <th className="border border-navy-700 px-1 py-1 text-right">Quantity (Q)</th>
+                  <th className="border border-navy-700 px-1 py-1 text-right">{i18n.t('ui.quantityQ')}</th>
                   <th className="border border-navy-700 px-1 py-1 text-right">RT</th>
-                  <th className="border border-navy-700 px-1 py-1 text-right">AMT</th>
-                  <th className="border border-navy-700 px-1 py-1 text-right">QTY</th>
+                  <th className="border border-navy-700 px-1 py-1 text-right">{i18n.t('ui.amt')}</th>
+                  <th className="border border-navy-700 px-1 py-1 text-right">{i18n.t('ui.qtye36b')}</th>
                   <th className="border border-navy-700 px-1 py-1 text-right">RT</th>
-                  <th className="border border-navy-700 px-1 py-1 text-right">AMT</th>
-                  <th className="border border-navy-700 px-1 py-1 text-right">QTY</th>
+                  <th className="border border-navy-700 px-1 py-1 text-right">{i18n.t('ui.amt')}</th>
+                  <th className="border border-navy-700 px-1 py-1 text-right">{i18n.t('ui.qtye36b')}</th>
                   <th className="border border-navy-700 px-1 py-1 text-right">RT</th>
-                  <th className="border border-navy-700 px-1 py-1 text-right">AMT</th>
-                  <th className="border border-navy-700 px-1.5 py-1 text-right">Quantity</th>
-                  <th className="border border-navy-700 px-1.5 py-1 text-right">AMOUNT</th>
+                  <th className="border border-navy-700 px-1 py-1 text-right">{i18n.t('ui.amt')}</th>
+                  <th className="border border-navy-700 px-1.5 py-1 text-right">{i18n.t('ui.quantity')}</th>
+                  <th className="border border-navy-700 px-1.5 py-1 text-right">{i18n.t('ui.amount')}</th>
                 </tr>
               </thead>
               <tbody>
@@ -412,23 +420,23 @@ export const BazarFormatsView: React.FC<BazarFormatsViewProps> = ({
               <thead className="bg-navy-900 text-white">
                 <tr>
                   <th rowSpan={2} className="border border-navy-700 px-2 py-2">Item&apos;s Group</th>
-                  <th rowSpan={2} className="border border-navy-700 px-2 py-2">Date</th>
-                  <th rowSpan={2} className="border border-navy-700 px-2 py-2 text-right">Opening Stock</th>
+                  <th rowSpan={2} className="border border-navy-700 px-2 py-2">{i18n.t('app.date')}</th>
+                  <th rowSpan={2} className="border border-navy-700 px-2 py-2 text-right">{i18n.t('ui.openingStock')}</th>
                   <th rowSpan={2} className="border border-navy-700 px-2 py-2 text-left">Item&apos;s Name</th>
-                  <th colSpan={2} className="border border-navy-700 px-2 py-1 text-center">PURCHASE</th>
-                  <th colSpan={2} className="border border-navy-700 px-2 py-1 text-center">SALE</th>
-                  <th colSpan={2} className="border border-navy-700 px-2 py-1 text-center">Scrap</th>
-                  <th colSpan={2} className="border border-navy-700 px-2 py-1 text-center">Closing Stock</th>
+                  <th colSpan={2} className="border border-navy-700 px-2 py-1 text-center">{i18n.t('ui.purchase')}</th>
+                  <th colSpan={2} className="border border-navy-700 px-2 py-1 text-center">{i18n.t('ui.sale')}</th>
+                  <th colSpan={2} className="border border-navy-700 px-2 py-1 text-center">{i18n.t('ui.scrap')}</th>
+                  <th colSpan={2} className="border border-navy-700 px-2 py-1 text-center">{i18n.t('ui.closingStock')}</th>
                 </tr>
                 <tr>
-                  <th className="border border-navy-700 px-2 py-1 text-right">Quantity Wt./Nos</th>
-                  <th className="border border-navy-700 px-2 py-1 text-right">AMOUNT</th>
-                  <th className="border border-navy-700 px-2 py-1 text-right">Quantity Wt./Nos</th>
-                  <th className="border border-navy-700 px-2 py-1 text-right">AMOUNT</th>
-                  <th className="border border-navy-700 px-2 py-1 text-right">Qty Wt./Nos</th>
-                  <th className="border border-navy-700 px-2 py-1 text-right">AMOUNT</th>
-                  <th className="border border-navy-700 px-2 py-1 text-right">Quantity</th>
-                  <th className="border border-navy-700 px-2 py-1 text-right">AMOUNT</th>
+                  <th className="border border-navy-700 px-2 py-1 text-right">{i18n.t('ui.quantityWtNos')}</th>
+                  <th className="border border-navy-700 px-2 py-1 text-right">{i18n.t('ui.amount')}</th>
+                  <th className="border border-navy-700 px-2 py-1 text-right">{i18n.t('ui.quantityWtNos')}</th>
+                  <th className="border border-navy-700 px-2 py-1 text-right">{i18n.t('ui.amount')}</th>
+                  <th className="border border-navy-700 px-2 py-1 text-right">{i18n.t('ui.qtyWtNos')}</th>
+                  <th className="border border-navy-700 px-2 py-1 text-right">{i18n.t('ui.amount')}</th>
+                  <th className="border border-navy-700 px-2 py-1 text-right">{i18n.t('ui.quantity')}</th>
+                  <th className="border border-navy-700 px-2 py-1 text-right">{i18n.t('ui.amount')}</th>
                 </tr>
               </thead>
               <tbody>
@@ -449,7 +457,7 @@ export const BazarFormatsView: React.FC<BazarFormatsViewProps> = ({
                   </tr>
                 ))}
                 <tr className="bg-navy-100 font-bold text-navy-950">
-                  <td colSpan={2} className="border border-slate-400 px-2 py-2 text-right">Total</td>
+                  <td colSpan={2} className="border border-slate-400 px-2 py-2 text-right">{i18n.t('app.total')}</td>
                   <td className="border border-slate-400 px-2 py-2 text-right tabular-nums">{stock2.totals.openingQty}</td>
                   <td className="border border-slate-400 px-2 py-2" />
                   <td className="border border-slate-400 px-2 py-2 text-right tabular-nums">{stock2.totals.purchaseQty}</td>
@@ -470,9 +478,7 @@ export const BazarFormatsView: React.FC<BazarFormatsViewProps> = ({
       {/* ============ STOCK FORMAT 3 ============ */}
       {mode === 'stock' && stockFmt === 3 && (
         <Card>
-          <h3 className="text-center text-base font-bold text-navy-900 border-b-2 border-navy-900 pb-2 mb-3">
-            Itemwise STOCK REPORT (Format 3)
-          </h3>
+          <h3 className="text-center text-base font-bold text-navy-900 border-b-2 border-navy-900 pb-2 mb-3">{i18n.t('ui.itemwiseStockReportFormat3')} </h3>
           <div className="mb-3 bg-navy-50/70 border border-surface-border rounded-lg px-3 py-2 text-xs grid grid-cols-1 sm:grid-cols-2 gap-2">
             <div><strong>Item&apos;s Name :</strong> {stock3.product ? `${stock3.product.itemCode} — ${stock3.product.nameEn}` : '-'}</div>
             <div><strong>Item&apos;s Group :</strong> {stock3.product?.groupCode || '-'}</div>
@@ -481,22 +487,22 @@ export const BazarFormatsView: React.FC<BazarFormatsViewProps> = ({
             <table className="w-full text-[11px] border-collapse">
               <thead className="bg-navy-900 text-white">
                 <tr>
-                  <th rowSpan={2} className="border border-navy-700 px-2 py-2">Date</th>
-                  <th rowSpan={2} className="border border-navy-700 px-2 py-2 text-right">Opening Stock</th>
-                  <th colSpan={2} className="border border-navy-700 px-2 py-1 text-center">PURCHASE</th>
-                  <th colSpan={2} className="border border-navy-700 px-2 py-1 text-center">SALE</th>
-                  <th colSpan={2} className="border border-navy-700 px-2 py-1 text-center">Scrap.</th>
-                  <th colSpan={2} className="border border-navy-700 px-2 py-1 text-center">CLOSING STOCK</th>
+                  <th rowSpan={2} className="border border-navy-700 px-2 py-2">{i18n.t('app.date')}</th>
+                  <th rowSpan={2} className="border border-navy-700 px-2 py-2 text-right">{i18n.t('ui.openingStock')}</th>
+                  <th colSpan={2} className="border border-navy-700 px-2 py-1 text-center">{i18n.t('ui.purchase')}</th>
+                  <th colSpan={2} className="border border-navy-700 px-2 py-1 text-center">{i18n.t('ui.sale')}</th>
+                  <th colSpan={2} className="border border-navy-700 px-2 py-1 text-center">{i18n.t('ui.scrap9a12')}</th>
+                  <th colSpan={2} className="border border-navy-700 px-2 py-1 text-center">{i18n.t('ui.closingStock4b4a')}</th>
                 </tr>
                 <tr>
-                  <th className="border border-navy-700 px-2 py-1 text-right">Quantity</th>
-                  <th className="border border-navy-700 px-2 py-1 text-right">AMOUNT</th>
-                  <th className="border border-navy-700 px-2 py-1 text-right">Quantity</th>
-                  <th className="border border-navy-700 px-2 py-1 text-right">AMOUNT</th>
-                  <th className="border border-navy-700 px-2 py-1 text-right">Qty.</th>
-                  <th className="border border-navy-700 px-2 py-1 text-right">AMT.</th>
-                  <th className="border border-navy-700 px-2 py-1 text-right">QTY</th>
-                  <th className="border border-navy-700 px-2 py-1 text-right">AMOUNT</th>
+                  <th className="border border-navy-700 px-2 py-1 text-right">{i18n.t('ui.quantity')}</th>
+                  <th className="border border-navy-700 px-2 py-1 text-right">{i18n.t('ui.amount')}</th>
+                  <th className="border border-navy-700 px-2 py-1 text-right">{i18n.t('ui.quantity')}</th>
+                  <th className="border border-navy-700 px-2 py-1 text-right">{i18n.t('ui.amount')}</th>
+                  <th className="border border-navy-700 px-2 py-1 text-right">{i18n.t('ui.qty3c06')}</th>
+                  <th className="border border-navy-700 px-2 py-1 text-right">{i18n.t('ui.amta4dc')}</th>
+                  <th className="border border-navy-700 px-2 py-1 text-right">{i18n.t('ui.qtye36b')}</th>
+                  <th className="border border-navy-700 px-2 py-1 text-right">{i18n.t('ui.amount')}</th>
                 </tr>
               </thead>
               <tbody>
@@ -531,34 +537,32 @@ export const BazarFormatsView: React.FC<BazarFormatsViewProps> = ({
       {/* ============ SALE FORMAT 1 ============ */}
       {mode === 'sale' && saleFmt === 1 && (
         <Card>
-          <h3 className="text-center text-base font-bold text-navy-900 border-b-2 border-navy-900 pb-2 mb-3">
-            Goods SALE Register (Format - 1)
-          </h3>
+          <h3 className="text-center text-base font-bold text-navy-900 border-b-2 border-navy-900 pb-2 mb-3">{i18n.t('ui.goodsSaleRegisterFormat1')} </h3>
           <div className="overflow-x-auto border border-slate-400 rounded">
             <table className="w-full text-[10px] border-collapse whitespace-nowrap">
               <thead className="bg-navy-900 text-white">
                 <tr>
-                  <th rowSpan={2} className="border border-navy-700 px-1.5 py-1.5">S. No.</th>
-                  <th rowSpan={2} className="border border-navy-700 px-2 py-1.5">Date</th>
-                  <th rowSpan={2} className="border border-navy-700 px-2 py-1.5">Bill No.</th>
+                  <th rowSpan={2} className="border border-navy-700 px-1.5 py-1.5">{i18n.t('ui.sNo')}</th>
+                  <th rowSpan={2} className="border border-navy-700 px-2 py-1.5">{i18n.t('app.date')}</th>
+                  <th rowSpan={2} className="border border-navy-700 px-2 py-1.5">{i18n.t('ui.billNo')}</th>
                   <th rowSpan={2} className="border border-navy-700 px-2 py-1.5 text-left">Member&apos;s Name</th>
-                  <th rowSpan={2} className="border border-navy-700 px-1.5 py-1.5">Member ID</th>
-                  <th rowSpan={2} className="border border-navy-700 px-1.5 py-1.5">SHG ID</th>
-                  <th rowSpan={2} className="border border-navy-700 px-1.5 py-1.5">Cluster ID</th>
-                  <th rowSpan={2} className="border border-navy-700 px-1.5 py-1.5">Item Code</th>
-                  <th rowSpan={2} className="border border-navy-700 px-1.5 py-1.5">Item Group</th>
-                  <th rowSpan={2} className="border border-navy-700 px-2 py-1.5 text-left">Item Name</th>
-                  <th rowSpan={2} className="border border-navy-700 px-1.5 py-1.5 text-right">Quantity Kg/Nos</th>
-                  <th rowSpan={2} className="border border-navy-700 px-1.5 py-1.5 text-right">Sale Rate</th>
-                  <th rowSpan={2} className="border border-navy-700 px-1.5 py-1.5 text-right">SHG Develop Fund %</th>
-                  <th rowSpan={2} className="border border-navy-700 px-1.5 py-1.5 text-right">SHG Develop Amount</th>
-                  <th rowSpan={2} className="border border-navy-700 px-1.5 py-1.5 text-right">Sale Return</th>
-                  <th colSpan={2} className="border border-navy-700 px-2 py-1 text-center">Amount</th>
-                  <th rowSpan={2} className="border border-navy-700 px-1.5 py-1.5 text-center">Pay. Mode</th>
+                  <th rowSpan={2} className="border border-navy-700 px-1.5 py-1.5">{i18n.t('ui.memberId')}</th>
+                  <th rowSpan={2} className="border border-navy-700 px-1.5 py-1.5">{i18n.t('ui.shgId')}</th>
+                  <th rowSpan={2} className="border border-navy-700 px-1.5 py-1.5">{i18n.t('ui.clusterId')}</th>
+                  <th rowSpan={2} className="border border-navy-700 px-1.5 py-1.5">{i18n.t('ui.itemCode')}</th>
+                  <th rowSpan={2} className="border border-navy-700 px-1.5 py-1.5">{i18n.t('ui.itemGroup')}</th>
+                  <th rowSpan={2} className="border border-navy-700 px-2 py-1.5 text-left">{i18n.t('ui.itemName')}</th>
+                  <th rowSpan={2} className="border border-navy-700 px-1.5 py-1.5 text-right">{i18n.t('ui.quantityKgNos')}</th>
+                  <th rowSpan={2} className="border border-navy-700 px-1.5 py-1.5 text-right">{i18n.t('ui.saleRate')}</th>
+                  <th rowSpan={2} className="border border-navy-700 px-1.5 py-1.5 text-right">{i18n.t('ui.shgDevelopFund0c17')}</th>
+                  <th rowSpan={2} className="border border-navy-700 px-1.5 py-1.5 text-right">{i18n.t('ui.shgDevelopAmount')}</th>
+                  <th rowSpan={2} className="border border-navy-700 px-1.5 py-1.5 text-right">{i18n.t('ui.saleReturn')}</th>
+                  <th colSpan={2} className="border border-navy-700 px-2 py-1 text-center">{i18n.t('app.amount')}</th>
+                  <th rowSpan={2} className="border border-navy-700 px-1.5 py-1.5 text-center">{i18n.t('ui.payMode')}</th>
                 </tr>
                 <tr>
-                  <th className="border border-navy-700 px-1.5 py-1 text-right">Debit</th>
-                  <th className="border border-navy-700 px-1.5 py-1 text-right">Credit</th>
+                  <th className="border border-navy-700 px-1.5 py-1 text-right">{i18n.t('finance.debit')}</th>
+                  <th className="border border-navy-700 px-1.5 py-1 text-right">{i18n.t('finance.credit')}</th>
                 </tr>
               </thead>
               <tbody>
@@ -594,32 +598,32 @@ export const BazarFormatsView: React.FC<BazarFormatsViewProps> = ({
       {mode === 'sale' && saleFmt === 2 && saleFormats.format2Bill && (
         <Card>
           <div className="text-center border-b-2 border-navy-900 pb-2 mb-3">
-            <h3 className="text-base font-bold text-navy-900">Sale Bill (Format - 2) (For SHG Member)</h3>
+            <h3 className="text-base font-bold text-navy-900">{i18n.t('ui.saleBillFormat2ForShgMember')}</h3>
             <p className="text-xs font-semibold text-slate-600">CASH - CREDIT ({saleFormats.format2Bill.paymentMode})</p>
           </div>
           <div className="mb-3 bg-navy-50/70 border border-surface-border rounded-lg p-3 text-xs grid grid-cols-1 sm:grid-cols-3 gap-2">
-            <div><strong>Bill No. :</strong> <span className="font-mono">{saleFormats.format2Bill.billNo}</span></div>
-            <div><strong>Date :</strong> {saleFormats.format2Bill.date}</div>
-            <div><strong>GSTIN No. :</strong> <span className="font-mono">{saleFormats.format2Bill.gstin}</span></div>
-            <div><strong>Customer Name :</strong> {saleFormats.format2Bill.customerName}</div>
-            <div><strong>SHG Name :</strong> {saleFormats.format2Bill.shgName}</div>
+            <div><strong>{i18n.t('ui.billNo26b9')}</strong> <span className="font-mono">{saleFormats.format2Bill.billNo}</span></div>
+            <div><strong>{i18n.t('ui.date')}</strong> {saleFormats.format2Bill.date}</div>
+            <div><strong>{i18n.t('ui.gstinNo')}</strong> <span className="font-mono">{saleFormats.format2Bill.gstin}</span></div>
+            <div><strong>{i18n.t('ui.customerName')}</strong> {saleFormats.format2Bill.customerName}</div>
+            <div><strong>{i18n.t('ui.shgName146f')}</strong> {saleFormats.format2Bill.shgName}</div>
             <div><strong>Member&apos;s ID :</strong> <span className="font-mono">{saleFormats.format2Bill.memberCode}</span></div>
-            <div><strong>SHG ID :</strong> <span className="font-mono">{saleFormats.format2Bill.shgCode}</span></div>
-            <div><strong>Cluster ID :</strong> <span className="font-mono">{saleFormats.format2Bill.clusterCode}</span></div>
+            <div><strong>{i18n.t('ui.shgId2d53')}</strong> <span className="font-mono">{saleFormats.format2Bill.shgCode}</span></div>
+            <div><strong>{i18n.t('ui.clusterId11b2')}</strong> <span className="font-mono">{saleFormats.format2Bill.clusterCode}</span></div>
           </div>
           <div className="overflow-x-auto border border-slate-400 rounded">
             <table className="w-full text-xs border-collapse">
               <thead className="bg-navy-900 text-white">
                 <tr>
-                  <th className="border border-navy-700 px-2 py-2">S. No.</th>
-                  <th className="border border-navy-700 px-2 py-2">Item Code</th>
-                  <th className="border border-navy-700 px-2 py-2 text-left">Item Name</th>
-                  <th className="border border-navy-700 px-2 py-2 text-right">Quantity Wt./Nos.</th>
-                  <th className="border border-navy-700 px-2 py-2 text-right">Sale Rate</th>
+                  <th className="border border-navy-700 px-2 py-2">{i18n.t('ui.sNo')}</th>
+                  <th className="border border-navy-700 px-2 py-2">{i18n.t('ui.itemCode')}</th>
+                  <th className="border border-navy-700 px-2 py-2 text-left">{i18n.t('ui.itemName')}</th>
+                  <th className="border border-navy-700 px-2 py-2 text-right">{i18n.t('ui.quantityWtNosee1b')}</th>
+                  <th className="border border-navy-700 px-2 py-2 text-right">{i18n.t('ui.saleRate')}</th>
                   <th className="border border-navy-700 px-2 py-2 text-right">GST</th>
-                  <th className="border border-navy-700 px-2 py-2 text-right">SHG Development Fund</th>
-                  <th className="border border-navy-700 px-2 py-2 text-right">MRP.</th>
-                  <th className="border border-navy-700 px-2 py-2 text-right">AMOUNT</th>
+                  <th className="border border-navy-700 px-2 py-2 text-right">{i18n.t('ui.shgDevelopmentFund')}</th>
+                  <th className="border border-navy-700 px-2 py-2 text-right">{i18n.t('ui.mrp')}</th>
+                  <th className="border border-navy-700 px-2 py-2 text-right">{i18n.t('ui.amount')}</th>
                 </tr>
               </thead>
               <tbody>
@@ -637,14 +641,14 @@ export const BazarFormatsView: React.FC<BazarFormatsViewProps> = ({
                   </tr>
                 ))}
                 <tr className="bg-slate-50 font-bold">
-                  <td colSpan={5} className="border border-slate-400 px-3 py-2 text-right">Gross Amount</td>
+                  <td colSpan={5} className="border border-slate-400 px-3 py-2 text-right">{i18n.t('ui.grossAmount')}</td>
                   <td className="border border-slate-400 px-2 py-2 text-right tabular-nums">{fmtInr(saleFormats.format2Bill.totalGstPaise)}</td>
                   <td className="border border-slate-400 px-2 py-2 text-right tabular-nums">{fmtInr(saleFormats.format2Bill.totalDevelopFundPaise)}</td>
                   <td className="border border-slate-400" />
                   <td className="border border-slate-400 px-2 py-2 text-right tabular-nums">{formatCurrency(saleFormats.format2Bill.grossAmountPaise)}</td>
                 </tr>
                 <tr className="bg-navy-100 font-bold text-navy-950">
-                  <td colSpan={8} className="border border-slate-400 px-3 py-2 text-right">Net Amount</td>
+                  <td colSpan={8} className="border border-slate-400 px-3 py-2 text-right">{i18n.t('ui.netAmountf873')}</td>
                   <td className="border border-slate-400 px-2 py-2 text-right tabular-nums">{formatCurrency(saleFormats.format2Bill.netAmountPaise)}</td>
                 </tr>
               </tbody>
@@ -656,28 +660,26 @@ export const BazarFormatsView: React.FC<BazarFormatsViewProps> = ({
       {/* ============ SALE FORMAT 3 ============ */}
       {mode === 'sale' && saleFmt === 3 && (
         <Card>
-          <h3 className="text-center text-base font-bold text-navy-900 border-b-2 border-navy-900 pb-2 mb-3">
-            Sale Bill - for SHG (Format - 3)
-          </h3>
+          <h3 className="text-center text-base font-bold text-navy-900 border-b-2 border-navy-900 pb-2 mb-3">{i18n.t('ui.saleBillForShgFormat3')} </h3>
           <div className="mb-3 bg-navy-50/70 border border-surface-border rounded-lg px-3 py-2 text-xs grid grid-cols-1 sm:grid-cols-3 gap-2">
-            <div><strong>SHG Name :</strong> {saleFormats.format3Shg?.nameEn || '-'}</div>
-            <div><strong>SHG ID :</strong> <span className="font-mono">{saleFormats.format3Shg?.code || '-'}</span></div>
-            <div><strong>Cluster ID :</strong> <span className="font-mono">{clusters.find((c) => c.id === saleFormats.format3Shg?.clusterId)?.code || '-'}</span></div>
+            <div><strong>{i18n.t('ui.shgName146f')}</strong> {saleFormats.format3Shg?.nameEn || '-'}</div>
+            <div><strong>{i18n.t('ui.shgId2d53')}</strong> <span className="font-mono">{saleFormats.format3Shg?.code || '-'}</span></div>
+            <div><strong>{i18n.t('ui.clusterId11b2')}</strong> <span className="font-mono">{clusters.find((c) => c.id === saleFormats.format3Shg?.clusterId)?.code || '-'}</span></div>
           </div>
           <div className="overflow-x-auto border border-slate-400 rounded">
             <table className="w-full text-xs border-collapse">
               <thead className="bg-navy-900 text-white">
                 <tr>
-                  <th rowSpan={2} className="border border-navy-700 px-2 py-2 text-center w-12">S. No.</th>
-                  <th rowSpan={2} className="border border-navy-700 px-2 py-2">Date</th>
-                  <th rowSpan={2} className="border border-navy-700 px-2 py-2">Member ID</th>
+                  <th rowSpan={2} className="border border-navy-700 px-2 py-2 text-center w-12">{i18n.t('ui.sNo')}</th>
+                  <th rowSpan={2} className="border border-navy-700 px-2 py-2">{i18n.t('app.date')}</th>
+                  <th rowSpan={2} className="border border-navy-700 px-2 py-2">{i18n.t('ui.memberId')}</th>
                   <th rowSpan={2} className="border border-navy-700 px-2 py-2 text-left">Member&apos;s Name</th>
-                  <th colSpan={2} className="border border-navy-700 px-2 py-1 text-center">Amount</th>
-                  <th rowSpan={2} className="border border-navy-700 px-2 py-2 text-right">SHG Development Fund</th>
+                  <th colSpan={2} className="border border-navy-700 px-2 py-1 text-center">{i18n.t('app.amount')}</th>
+                  <th rowSpan={2} className="border border-navy-700 px-2 py-2 text-right">{i18n.t('ui.shgDevelopmentFund')}</th>
                 </tr>
                 <tr>
-                  <th className="border border-navy-700 px-2 py-1 text-right">Debit</th>
-                  <th className="border border-navy-700 px-2 py-1 text-right">Credit</th>
+                  <th className="border border-navy-700 px-2 py-1 text-right">{i18n.t('finance.debit')}</th>
+                  <th className="border border-navy-700 px-2 py-1 text-right">{i18n.t('finance.credit')}</th>
                 </tr>
               </thead>
               <tbody>
@@ -693,7 +695,7 @@ export const BazarFormatsView: React.FC<BazarFormatsViewProps> = ({
                   </tr>
                 ))}
                 <tr className="bg-navy-100 font-bold text-navy-950">
-                  <td colSpan={4} className="border border-slate-400 px-3 py-2 text-right">Total</td>
+                  <td colSpan={4} className="border border-slate-400 px-3 py-2 text-right">{i18n.t('app.total')}</td>
                   <td className="border border-slate-400 px-2 py-2 text-right tabular-nums">{formatCurrency(saleFormats.format3Rows.reduce((s, r) => s + r.debitPaise, 0))}</td>
                   <td className="border border-slate-400 px-2 py-2 text-right tabular-nums">{formatCurrency(saleFormats.format3Rows.reduce((s, r) => s + r.creditPaise, 0))}</td>
                   <td className="border border-slate-400 px-2 py-2 text-right tabular-nums">{formatCurrency(saleFormats.format3Rows.reduce((s, r) => s + r.shgDevelopFundPaise, 0))}</td>
@@ -707,29 +709,27 @@ export const BazarFormatsView: React.FC<BazarFormatsViewProps> = ({
       {/* ============ SALE FORMAT 4 ============ */}
       {mode === 'sale' && saleFmt === 4 && (
         <Card>
-          <h3 className="text-center text-base font-bold text-navy-900 border-b-2 border-navy-900 pb-2 mb-3">
-            Daily Sale Report (Format - 4)
-          </h3>
+          <h3 className="text-center text-base font-bold text-navy-900 border-b-2 border-navy-900 pb-2 mb-3">{i18n.t('ui.dailySaleReportFormat4')} </h3>
           <div className="mb-3 bg-navy-50/70 border border-surface-border rounded-lg px-3 py-2 text-xs">
-            <strong>Date :</strong> {dailyDate || `${fromDate} to ${toDate}`}
+            <strong>{i18n.t('ui.date')}</strong> {dailyDate || `${fromDate} to ${toDate}`}
           </div>
           <div className="overflow-x-auto border border-slate-400 rounded">
             <table className="w-full text-xs border-collapse">
               <thead className="bg-navy-900 text-white">
                 <tr>
-                  <th rowSpan={2} className="border border-navy-700 px-2 py-2">S. No.</th>
-                  <th rowSpan={2} className="border border-navy-700 px-2 py-2">Bill No.</th>
-                  <th rowSpan={2} className="border border-navy-700 px-2 py-2">Cluster ID</th>
-                  <th rowSpan={2} className="border border-navy-700 px-2 py-2">SHG ID</th>
-                  <th rowSpan={2} className="border border-navy-700 px-2 py-2">Mem. ID</th>
-                  <th rowSpan={2} className="border border-navy-700 px-2 py-2 text-left">Customer Name</th>
-                  <th colSpan={2} className="border border-navy-700 px-2 py-1 text-center">Amount</th>
-                  <th rowSpan={2} className="border border-navy-700 px-2 py-2 text-right">SHG Develop Fund</th>
-                  <th rowSpan={2} className="border border-navy-700 px-2 py-2 text-center">Pay Mode (Cash/UPI)</th>
+                  <th rowSpan={2} className="border border-navy-700 px-2 py-2">{i18n.t('ui.sNo')}</th>
+                  <th rowSpan={2} className="border border-navy-700 px-2 py-2">{i18n.t('ui.billNo')}</th>
+                  <th rowSpan={2} className="border border-navy-700 px-2 py-2">{i18n.t('ui.clusterId')}</th>
+                  <th rowSpan={2} className="border border-navy-700 px-2 py-2">{i18n.t('ui.shgId')}</th>
+                  <th rowSpan={2} className="border border-navy-700 px-2 py-2">{i18n.t('ui.memId')}</th>
+                  <th rowSpan={2} className="border border-navy-700 px-2 py-2 text-left">{i18n.t('ui.customerName2ea9')}</th>
+                  <th colSpan={2} className="border border-navy-700 px-2 py-1 text-center">{i18n.t('app.amount')}</th>
+                  <th rowSpan={2} className="border border-navy-700 px-2 py-2 text-right">{i18n.t('ui.shgDevelopFund')}</th>
+                  <th rowSpan={2} className="border border-navy-700 px-2 py-2 text-center">{i18n.t('ui.payModeCashUpi')}</th>
                 </tr>
                 <tr>
-                  <th className="border border-navy-700 px-2 py-1 text-right">Debit</th>
-                  <th className="border border-navy-700 px-2 py-1 text-right">Credit</th>
+                  <th className="border border-navy-700 px-2 py-1 text-right">{i18n.t('finance.debit')}</th>
+                  <th className="border border-navy-700 px-2 py-1 text-right">{i18n.t('finance.credit')}</th>
                 </tr>
               </thead>
               <tbody>
@@ -748,7 +748,7 @@ export const BazarFormatsView: React.FC<BazarFormatsViewProps> = ({
                   </tr>
                 ))}
                 <tr className="bg-navy-100 font-bold text-navy-950">
-                  <td colSpan={6} className="border border-slate-400 px-3 py-2 text-right">Total</td>
+                  <td colSpan={6} className="border border-slate-400 px-3 py-2 text-right">{i18n.t('app.total')}</td>
                   <td className="border border-slate-400 px-2 py-2 text-right tabular-nums">{formatCurrency(saleFormats.format4Rows.reduce((s, r) => s + r.debitPaise, 0))}</td>
                   <td className="border border-slate-400 px-2 py-2 text-right tabular-nums">{formatCurrency(saleFormats.format4Rows.reduce((s, r) => s + r.creditPaise, 0))}</td>
                   <td className="border border-slate-400 px-2 py-2 text-right tabular-nums">{formatCurrency(saleFormats.format4Rows.reduce((s, r) => s + r.shgDevelopFundPaise, 0))}</td>
@@ -763,28 +763,27 @@ export const BazarFormatsView: React.FC<BazarFormatsViewProps> = ({
       {/* ============ SALE FORMAT 5 ============ */}
       {mode === 'sale' && saleFmt === 5 && (
         <Card>
-          <h3 className="text-center text-base font-bold text-navy-900 border-b-2 border-navy-900 pb-2 mb-3">
-            Cluster wise Sale Report (Format - 5)
-          </h3>
+          <h3 className="text-center text-base font-bold text-navy-900 border-b-2 border-navy-900 pb-2 mb-3">{i18n.t('ui.clusterWiseSaleReportFormat5')} </h3>
           <div className="mb-3 bg-navy-50/70 border border-surface-border rounded-lg px-3 py-2 text-xs grid grid-cols-1 sm:grid-cols-2 gap-2">
-            <div><strong>Cluster ID :</strong> <span className="font-mono">{saleFormats.format5Cluster?.code || '-'}</span></div>
-            <div><strong>Cluster Name :</strong> {saleFormats.format5Cluster?.nameEn || '-'}</div>
+            <div><strong>{i18n.t('ui.clusterId11b2')}</strong> <span className="font-mono">{saleFormats.format5Cluster?.code || '-'}</span></div>
+            <div><strong>{i18n.t('ui.clusterName')}</strong> {saleFormats.format5Cluster?.nameEn || '-'}</div>
+            <div className="sm:col-span-2 text-slate-600">{i18n.t('ui.eachInvoiceIsCountedOnceUnderTheSellingShgSh8abdfd')} </div>
           </div>
           <div className="overflow-x-auto border border-slate-400 rounded">
             <table className="w-full text-xs border-collapse">
               <thead className="bg-navy-900 text-white">
                 <tr>
-                  <th rowSpan={2} className="border border-navy-700 px-2 py-2">S. No.</th>
-                  <th rowSpan={2} className="border border-navy-700 px-2 py-2">SHG ID</th>
-                  <th rowSpan={2} className="border border-navy-700 px-2 py-2 text-left">SHG Name</th>
-                  <th colSpan={2} className="border border-navy-700 px-2 py-1 text-center">AMOUNT</th>
-                  <th colSpan={2} className="border border-navy-700 px-2 py-1 text-center">SHG Develop Fund</th>
+                  <th rowSpan={2} className="border border-navy-700 px-2 py-2">{i18n.t('ui.sNo')}</th>
+                  <th rowSpan={2} className="border border-navy-700 px-2 py-2">{i18n.t('ui.shgId')}</th>
+                  <th rowSpan={2} className="border border-navy-700 px-2 py-2 text-left">{i18n.t('ui.shgName')}</th>
+                  <th colSpan={2} className="border border-navy-700 px-2 py-1 text-center">{i18n.t('ui.amount')}</th>
+                  <th colSpan={2} className="border border-navy-700 px-2 py-1 text-center">{i18n.t('ui.shgDevelopFund')}</th>
                 </tr>
                 <tr>
-                  <th className="border border-navy-700 px-2 py-1 text-right">Debit</th>
-                  <th className="border border-navy-700 px-2 py-1 text-right">Credit</th>
-                  <th className="border border-navy-700 px-2 py-1 text-right">Debit</th>
-                  <th className="border border-navy-700 px-2 py-1 text-right">Credit</th>
+                  <th className="border border-navy-700 px-2 py-1 text-right">{i18n.t('finance.debit')}</th>
+                  <th className="border border-navy-700 px-2 py-1 text-right">{i18n.t('finance.credit')}</th>
+                  <th className="border border-navy-700 px-2 py-1 text-right">{i18n.t('finance.debit')}</th>
+                  <th className="border border-navy-700 px-2 py-1 text-right">{i18n.t('finance.credit')}</th>
                 </tr>
               </thead>
               <tbody>
@@ -800,7 +799,7 @@ export const BazarFormatsView: React.FC<BazarFormatsViewProps> = ({
                   </tr>
                 ))}
                 <tr className="bg-navy-100 font-bold text-navy-950">
-                  <td colSpan={3} className="border border-slate-400 px-3 py-2 text-right">Total</td>
+                  <td colSpan={3} className="border border-slate-400 px-3 py-2 text-right">{i18n.t('app.total')}</td>
                   <td className="border border-slate-400 px-2 py-2 text-right tabular-nums">{formatCurrency(saleFormats.format5Rows.reduce((s, r) => s + r.debitPaise, 0))}</td>
                   <td className="border border-slate-400 px-2 py-2 text-right tabular-nums">{formatCurrency(saleFormats.format5Rows.reduce((s, r) => s + r.creditPaise, 0))}</td>
                   <td className="border border-slate-400 px-2 py-2 text-right tabular-nums">{formatCurrency(saleFormats.format5Rows.reduce((s, r) => s + r.fundDebitPaise, 0))}</td>
@@ -822,11 +821,11 @@ export const BazarFormatsView: React.FC<BazarFormatsViewProps> = ({
             <table className="w-full text-xs border-collapse">
               <thead className="bg-navy-900 text-white">
                 <tr>
-                  <th className="border border-navy-700 px-2 py-2 w-14">S. No.</th>
-                  <th className="border border-navy-700 px-3 py-2 text-left">Item Group</th>
-                  <th className="border border-navy-700 px-3 py-2 text-left">Item Name</th>
-                  <th className="border border-navy-700 px-3 py-2 text-right">Quantity</th>
-                  <th className="border border-navy-700 px-3 py-2 text-right">AMOUNT</th>
+                  <th className="border border-navy-700 px-2 py-2 w-14">{i18n.t('ui.sNo')}</th>
+                  <th className="border border-navy-700 px-3 py-2 text-left">{i18n.t('ui.itemGroup')}</th>
+                  <th className="border border-navy-700 px-3 py-2 text-left">{i18n.t('ui.itemName')}</th>
+                  <th className="border border-navy-700 px-3 py-2 text-right">{i18n.t('ui.quantity')}</th>
+                  <th className="border border-navy-700 px-3 py-2 text-right">{i18n.t('ui.amount')}</th>
                 </tr>
               </thead>
               <tbody>
@@ -840,7 +839,7 @@ export const BazarFormatsView: React.FC<BazarFormatsViewProps> = ({
                   </tr>
                 ))}
                 <tr className="bg-navy-100 font-bold text-navy-950">
-                  <td colSpan={3} className="border border-slate-400 px-3 py-2 text-right">Total</td>
+                  <td colSpan={3} className="border border-slate-400 px-3 py-2 text-right">{i18n.t('app.total')}</td>
                   <td className="border border-slate-400 px-3 py-2 text-right tabular-nums">{saleFormats.format6Rows.reduce((s, r) => s + r.quantity, 0)}</td>
                   <td className="border border-slate-400 px-3 py-2 text-right tabular-nums">{formatCurrency(saleFormats.format6Rows.reduce((s, r) => s + r.amountPaise, 0))}</td>
                 </tr>
@@ -853,19 +852,17 @@ export const BazarFormatsView: React.FC<BazarFormatsViewProps> = ({
       {/* ============ SALE FORMAT 7 ============ */}
       {mode === 'sale' && saleFmt === 7 && (
         <Card>
-          <h3 className="text-center text-base font-bold text-navy-900 border-b-2 border-navy-900 pb-2 mb-3">
-            Item wise Sale Report (Format - 7)
-          </h3>
+          <h3 className="text-center text-base font-bold text-navy-900 border-b-2 border-navy-900 pb-2 mb-3">{i18n.t('ui.itemWiseSaleReportFormat7')} </h3>
           <div className="overflow-x-auto border border-slate-400 rounded">
             <table className="w-full text-xs border-collapse">
               <thead className="bg-navy-900 text-white">
                 <tr>
-                  <th className="border border-navy-700 px-2 py-2 w-14">S. No.</th>
-                  <th className="border border-navy-700 px-3 py-2">Item Code</th>
-                  <th className="border border-navy-700 px-3 py-2 text-left">Item Name</th>
-                  <th className="border border-navy-700 px-3 py-2">Item Group</th>
-                  <th className="border border-navy-700 px-3 py-2 text-right">Quantity</th>
-                  <th className="border border-navy-700 px-3 py-2 text-right">AMOUNT</th>
+                  <th className="border border-navy-700 px-2 py-2 w-14">{i18n.t('ui.sNo')}</th>
+                  <th className="border border-navy-700 px-3 py-2">{i18n.t('ui.itemCode')}</th>
+                  <th className="border border-navy-700 px-3 py-2 text-left">{i18n.t('ui.itemName')}</th>
+                  <th className="border border-navy-700 px-3 py-2">{i18n.t('ui.itemGroup')}</th>
+                  <th className="border border-navy-700 px-3 py-2 text-right">{i18n.t('ui.quantity')}</th>
+                  <th className="border border-navy-700 px-3 py-2 text-right">{i18n.t('ui.amount')}</th>
                 </tr>
               </thead>
               <tbody>
@@ -880,7 +877,7 @@ export const BazarFormatsView: React.FC<BazarFormatsViewProps> = ({
                   </tr>
                 ))}
                 <tr className="bg-navy-100 font-bold text-navy-950">
-                  <td colSpan={4} className="border border-slate-400 px-3 py-2 text-right">Total</td>
+                  <td colSpan={4} className="border border-slate-400 px-3 py-2 text-right">{i18n.t('app.total')}</td>
                   <td className="border border-slate-400 px-3 py-2 text-right tabular-nums">{saleFormats.format7Rows.reduce((s, r) => s + r.quantity, 0)}</td>
                   <td className="border border-slate-400 px-3 py-2 text-right tabular-nums">{formatCurrency(saleFormats.format7Rows.reduce((s, r) => s + r.amountPaise, 0))}</td>
                 </tr>

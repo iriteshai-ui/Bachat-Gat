@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import i18n from '../../i18n';
 import { useTranslation } from 'react-i18next';
 import type { ColumnDef } from '@tanstack/react-table';
 import {
@@ -38,6 +39,7 @@ import {
 } from '../../domain/accounting';
 import { formatCurrency, formatDate, fyMonthFromDate, toPaise, uid, validatePositiveAmount } from '../../domain/money';
 import { canAccessScopeRecord } from '../../domain/rbac';
+import { evaluateExportAccess } from '../../domain/entitlements';
 import { exportToCsv as rawExportToCsv, exportToExcel as rawExportToExcel } from '../../services/exportUtils';
 import type {
   AccountCategory,
@@ -50,7 +52,7 @@ import type {
 type VoucherMode = 'receipt' | 'payment' | 'transfer' | 'adjustment';
 
 export const TransactionsPage: React.FC<{ defaultTab?: string }> = ({ defaultTab = 'ledger' }) => {
-  const { db, currentOrg, currentMembership, can, mutateDb, notify, language, currentUser } = useApp();
+  const { db, currentOrg, currentMembership, can, makerCheckerEffective, entitlementCtx, mutateDb, notify, language, currentUser } = useApp();
   const { t } = useTranslation();
   const viewPerm = can('transactions', 'view');
   const createPerm = can('transactions', 'create');
@@ -59,11 +61,11 @@ export const TransactionsPage: React.FC<{ defaultTab?: string }> = ({ defaultTab
   const configPerm = can('customization', 'configure');
   const reconcilePerm = can('banking', 'edit');
   const exportToCsv: typeof rawExportToCsv = (...args) => {
-    if (!can('transactions', 'export').allowed) { notify('error', 'Your role does not have export permission for transactions.'); return; }
+    const decision = evaluateExportAccess(entitlementCtx, can('transactions', 'export').allowed); if (!decision.allowed) { notify('error', decision.reason || i18n.t('ui.exportIsNotAvailable')); return; }
     rawExportToCsv(...args);
   };
   const exportToExcel: typeof rawExportToExcel = (...args) => {
-    if (!can('transactions', 'export').allowed) { notify('error', 'Your role does not have export permission for transactions.'); return; }
+    const decision = evaluateExportAccess(entitlementCtx, can('transactions', 'export').allowed); if (!decision.allowed) { notify('error', decision.reason || i18n.t('ui.exportIsNotAvailable')); return; }
     rawExportToExcel(...args);
   };
 
@@ -127,14 +129,15 @@ export const TransactionsPage: React.FC<{ defaultTab?: string }> = ({ defaultTab
         ? db.transactions.filter(
             (tx) =>
               tx.organizationId === currentOrg.id &&
-              canAccessScopeRecord(viewPerm.scope, currentMembership, {
-                clusterId: tx.clusterId,
-                shgId: tx.shgId,
-                memberId: tx.memberId,
-              })
+              canAccessScopeRecord(
+                viewPerm.scope,
+                currentMembership,
+                { clusterId: tx.clusterId, shgId: tx.shgId, memberId: tx.memberId },
+                { shgs: db.shgs, members: db.members }
+              )
           )
         : [],
-    [db.transactions, currentOrg, viewPerm.scope, currentMembership]
+    [db.transactions, db.shgs, db.members, currentOrg, viewPerm.scope, currentMembership]
   );
 
   // Transaction Entry form state
@@ -244,7 +247,7 @@ export const TransactionsPage: React.FC<{ defaultTab?: string }> = ({ defaultTab
 
   const handleCreateTx = (e: React.FormEvent) => {
     e.preventDefault();
-    const amountError = validatePositiveAmount(txForm.amount, 'Voucher amount');
+    const amountError = validatePositiveAmount(txForm.amount, i18n.t('ui.labelVoucherAmount'));
     if (amountError) {
       notify('error', amountError);
       return;
@@ -254,40 +257,40 @@ export const TransactionsPage: React.FC<{ defaultTab?: string }> = ({ defaultTab
       return;
     }
     if (!txForm.transactionDate || !fyMonthFromDate(txForm.transactionDate)) {
-      notify('error', 'Enter a valid transaction date.');
+      notify('error', i18n.t('ui.enterAValidTransactionDate'));
       return;
     }
     if (!txForm.narration.trim()) {
-      notify('error', 'Narration is required for a manual voucher.');
+      notify('error', i18n.t('ui.narrationIsRequiredForAManualVoucher'));
       return;
     }
     if (!txForm.debitAccountHeadId || !txForm.creditAccountHeadId) {
-      notify('error', 'Select both Debit and Credit accounts.');
+      notify('error', i18n.t('ui.selectBothDebitAndCreditAccounts'));
       return;
     }
     if (txForm.debitAccountHeadId === txForm.creditAccountHeadId) {
-      notify('error', 'Debit and Credit accounts cannot be identical.');
+      notify('error', i18n.t('ui.debitAndCreditAccountsCannotBeIdentical'));
       return;
     }
 
     // Closed financial period guard
     const closedPeriod = isDateInClosedPeriod(txForm.transactionDate, periods);
     if (closedPeriod && !(entryMode === 'adjustment' && configPerm.allowed)) {
-      notify('error', `Posting blocked: ${txForm.transactionDate} falls in closed period ${closedPeriod.code}.`);
+      notify('error', i18n.t('ui.postingBlockedClosedPeriod', { date: txForm.transactionDate, code: closedPeriod.code }));
       return;
     }
 
     // SHG validation
     const selectedShg = shgs.find((s) => s.id === txForm.shgId);
     if (txForm.shgId && (!selectedShg || selectedShg.status !== 'active')) {
-      notify('error', 'Selected SHG must be active.');
+      notify('error', i18n.t('ui.selectedShgMustBeActive'));
       return;
     }
 
     const drHead = accountHeads.find((a) => a.id === txForm.debitAccountHeadId);
     const crHead = accountHeads.find((a) => a.id === txForm.creditAccountHeadId);
     if (!drHead || !crHead) {
-      notify('error', 'Select valid Debit and Credit accounts.');
+      notify('error', i18n.t('ui.selectValidDebitAndCreditAccounts'));
       return;
     }
     // Block manual entries straight to subledger heads (2001 member
@@ -297,7 +300,7 @@ export const TransactionsPage: React.FC<{ defaultTab?: string }> = ({ defaultTab
     if (subledgerHead) {
       notify(
         'error',
-        `Manual voucher blocked: account ${subledgerHead.code} (${subledgerHead.nameEn}) is a member subledger head. Record it from the ${subledgerHead.code === '2001' ? 'Savings' : 'Loans'} screen so the member balance updates too.`
+        `Manual voucher blocked: account ${subledgerHead.code} (${subledgerHead.nameEn}) is a member subledger head. Record it from the ${subledgerHead.code === '2001' ? i18n.t('ui.savings') : i18n.t('ui.loans')} screen so the member balance updates too.`
       );
       return;
     }
@@ -305,7 +308,7 @@ export const TransactionsPage: React.FC<{ defaultTab?: string }> = ({ defaultTab
       (cat) => cat === 'members_dividend'
     );
     if (needsMember && !txForm.memberId && entryMode !== 'adjustment') {
-      notify('error', 'Please select a Member for member-level account heads.');
+      notify('error', i18n.t('ui.pleaseSelectAMemberForMemberLevelAccountHeads'));
       return;
     }
 
@@ -319,14 +322,16 @@ export const TransactionsPage: React.FC<{ defaultTab?: string }> = ({ defaultTab
       referenceNumber: txForm.referenceNumber || undefined,
     });
     if (dup) {
-      notify('error', `Duplicate transaction blocked (matches existing voucher ${dup.voucherNumber}).`);
+      notify('error', i18n.t('ui.duplicateTransactionBlocked', { voucher: dup.voucherNumber }));
       return;
     }
 
     const id = uid('tx');
     const dt = txForm.transactionDate;
     const vch = `VCH-${dt.slice(2, 4)}${dt.slice(5, 7)}-${String(txs.length + 1).padStart(3, '0')}`;
-    const needsApproval = Boolean(currentOrg.makerCheckerEnabled && !approvePerm.allowed);
+    // Effective maker-checker (platform + plan + org toggle), not the raw org toggle:
+    // a plan without the feature must not pend postings nobody can check.
+    const needsApproval = Boolean(makerCheckerEffective && !approvePerm.allowed);
     const selectedMember = members.find((m) => m.id === txForm.memberId);
 
     const attachments: DocumentMetadata[] | undefined = txForm.attachmentName
@@ -434,13 +439,13 @@ export const TransactionsPage: React.FC<{ defaultTab?: string }> = ({ defaultTab
       }
     );
 
-    notify('success', needsApproval ? 'Submitted for maker-checker review.' : `Balanced voucher ${vch} posted.`);
+    notify('success', needsApproval ? 'Submitted for maker-checker review.' : i18n.t('ui.balancedVoucherPosted', { voucher: vch }));
     setTxModal(false);
   };
 
   const handleReverse = (tx: FinancialTransaction) => {
     if (tx.status !== 'posted' || tx.type === 'reversal') {
-      notify('error', 'Only a posted voucher can be reversed.');
+      notify('error', i18n.t('ui.onlyAPostedVoucherCanBeReversed'));
       return;
     }
     // Reversing a subledger voucher here would reverse the GL only and
@@ -450,7 +455,7 @@ export const TransactionsPage: React.FC<{ defaultTab?: string }> = ({ defaultTab
       'fd_open', 'fd_mature', 'dividend_payout',
     ];
     if (subledgerTypes.includes(tx.type)) {
-      notify('error', `Reversal blocked: ${tx.voucherNumber} is a ${tx.type.replace(/_/g, ' ')} voucher linked to a member subledger. Correct it from the Savings / Loans / Treasury screen instead.`);
+      notify('error', i18n.t('ui.reversalBlockedLinked', { voucher: tx.voucherNumber, type: i18n.t(`enums.${tx.type}`, tx.type.replace(/_/g, ' ')) }));
       return;
     }
     if (!window.confirm(t('finance.reverseConfirm'))) return;
@@ -497,7 +502,7 @@ export const TransactionsPage: React.FC<{ defaultTab?: string }> = ({ defaultTab
       }),
       { action: 'TX_REVERSED', resource: 'transactions', entityId: tx.id, details: `Reversed ${tx.voucherNumber} via immutable voucher ${revTx.voucherNumber}`, severity: 'warning' }
     );
-    notify('info', `Created reversing voucher ${revTx.voucherNumber}.`);
+    notify('info', i18n.t('ui.createdReversingVoucher', { voucher: revTx.voucherNumber }));
   };
 
   const handleToggleReconcile = (tx: FinancialTransaction) => {
@@ -520,24 +525,24 @@ export const TransactionsPage: React.FC<{ defaultTab?: string }> = ({ defaultTab
         action: nextState ? 'TX_RECONCILED' : 'TX_UNRECONCILED',
         resource: 'banking',
         entityId: tx.id,
-        details: `${nextState ? 'Reconciled' : 'Unreconciled'} voucher ${tx.voucherNumber}`,
+        details: `${nextState ? i18n.t('ui.reconciled') : i18n.t('ui.unreconciled')} voucher ${tx.voucherNumber}`,
       }
     );
-    notify('success', `${tx.voucherNumber} marked ${nextState ? 'Reconciled' : 'Unreconciled'}.`);
+    notify('success', i18n.t('ui.voucherMarked', { voucher: tx.voucherNumber, state: nextState ? i18n.t('ui.reconciled') : i18n.t('ui.unreconciled') }));
   };
 
   const handleAddAccountHead = (e: React.FormEvent) => {
     e.preventDefault();
     if (!acctForm.code.trim() || !acctForm.nameEn.trim()) {
-      notify('error', 'Account head code and name are required.');
+      notify('error', i18n.t('ui.accountHeadCodeAndNameAreRequired'));
       return;
     }
     if (!/^[A-Za-z0-9-]+$/.test(acctForm.code.trim())) {
-      notify('error', 'Account head code can use only letters, numbers and hyphens.');
+      notify('error', i18n.t('ui.accountHeadCodeCanUseOnlyLettersNumbersAndHyphens'));
       return;
     }
     if (accountHeads.some((a) => a.code.toLowerCase() === acctForm.code.trim().toLowerCase())) {
-      notify('error', 'Account head code must be unique.');
+      notify('error', i18n.t('ui.accountHeadCodeMustBeUnique'));
       return;
     }
     const parent = accountHeads.find((a) => a.id === acctForm.parentAccountId);
@@ -564,7 +569,7 @@ export const TransactionsPage: React.FC<{ defaultTab?: string }> = ({ defaultTab
       entityId: ah.id,
       details: `Added ${ah.isSubAccount ? 'subaccount' : 'account head'} ${ah.code} (${ah.nameEn})`,
     });
-    notify('success', `${ah.isSubAccount ? 'Subaccount' : 'Account head'} added.`);
+    notify('success', i18n.t('ui.accountHeadAdded', { kind: ah.isSubAccount ? i18n.t('ui.subaccount') : i18n.t('ui.accountHead') }));
     setAcctModal(false);
     setAcctForm({ code: '', nameEn: '', nameMr: '', category: 'expense', microBankCategory: 'expenses', parentAccountId: '' });
   };
@@ -602,13 +607,13 @@ export const TransactionsPage: React.FC<{ defaultTab?: string }> = ({ defaultTab
     { accessorKey: 'voucherNumber', header: t('finance.voucherNo'), cell: ({ row }) => <span className="font-mono text-xs font-semibold text-navy-800">{row.original.voucherNumber}</span> },
     { accessorKey: 'transactionDate', header: t('app.date'), cell: ({ row }) => formatDate(row.original.transactionDate, language) },
     {
-      header: 'SHG',
+      header: i18n.t('ui.shg'),
       cell: ({ row }) => {
         const s = shgs.find((x) => x.id === row.original.shgId);
-        return s ? <span className="text-xs">{s.code}</span> : <span className="text-xs text-slate-400">Org</span>;
+        return s ? <span className="text-xs">{s.code}</span> : <span className="text-xs text-slate-400">{i18n.t('ui.org')}</span>;
       },
     },
-    { accessorKey: 'type', header: 'Type', cell: ({ row }) => <Badge tone="slate">{row.original.type.replace(/_/g, ' ')}</Badge> },
+    { accessorKey: 'type', header: i18n.t('ui.type'), cell: ({ row }) => <Badge tone="slate">{i18n.t(`enums.${row.original.type}`, row.original.type.replace(/_/g, ' '))}</Badge> },
     { accessorKey: 'narration', header: t('finance.narration'), cell: ({ row }) => <span className="block max-w-[230px] truncate" title={row.original.narration}>{row.original.narration}</span> },
     { accessorKey: 'amountPaise', header: t('app.amount'), cell: ({ row }) => <span className="font-semibold tabular-nums">{formatCurrency(row.original.amountPaise, language)}</span> },
     { accessorKey: 'status', header: t('app.status'), cell: ({ row }) => <StatusBadge status={row.original.status} /> },
@@ -616,7 +621,7 @@ export const TransactionsPage: React.FC<{ defaultTab?: string }> = ({ defaultTab
       header: t('app.actions'),
       cell: ({ row }) => (
         <div className="flex items-center gap-1">
-          <Button size="sm" variant="ghost" onClick={() => setViewTx(row.original)} title="View Journal Lines">
+          <Button size="sm" variant="ghost" onClick={() => setViewTx(row.original)} title={i18n.t('ui.viewJournalLines')}>
             <Eye className="w-3.5 h-3.5" />
           </Button>
           {row.original.status === 'posted' && row.original.type !== 'reversal' && reversePerm.allowed && (
@@ -633,8 +638,7 @@ export const TransactionsPage: React.FC<{ defaultTab?: string }> = ({ defaultTab
     <div className="space-y-4">
       <PageHeader
         title={t('nav.transactions')}
-        subtitle="SHG Micro-Bank Ledger • Double-entry immutable vouchers, reversal workflow, and Cash/Bank reconciliation."
-        actions={
+        subtitle={i18n.t('ui.shgMicroBankLedgerDoubleEntryImmutableVoucheb8761b')} actions={
           <>
             <Button
               variant="outline"
@@ -642,7 +646,7 @@ export const TransactionsPage: React.FC<{ defaultTab?: string }> = ({ defaultTab
               onClick={() =>
                 exportToCsv(
                   'transactions.csv',
-                  ['Voucher', 'Date', 'Type', 'Mode', 'Reference', 'Amount (INR)', 'Narration', 'Status'],
+                  [i18n.t('ui.voucher'), i18n.t('app.date'), i18n.t('ui.type'), i18n.t('ui.mode'), i18n.t('ui.reference'), i18n.t('ui.amountInr'), i18n.t('finance.narration'), i18n.t('app.status')],
                   txs.map((x) => [x.voucherNumber, x.transactionDate, x.type, x.paymentMode, x.referenceNumber || '', x.amountPaise / 100, x.narration, x.status])
                 )
               }
@@ -656,7 +660,7 @@ export const TransactionsPage: React.FC<{ defaultTab?: string }> = ({ defaultTab
                 exportToExcel(
                   'voucher_register.xls',
                   `${currentOrg.nameEn} - Voucher Register`,
-                  ['Voucher', 'Date', 'Type', 'Mode', 'Reference', 'Amount (INR)', 'Narration', 'Status'],
+                  [i18n.t('ui.voucher'), i18n.t('app.date'), i18n.t('ui.type'), i18n.t('ui.mode'), i18n.t('ui.reference'), i18n.t('ui.amountInr'), i18n.t('finance.narration'), i18n.t('app.status')],
                   txs.map((x) => [x.voucherNumber, x.transactionDate, x.type, x.paymentMode, x.referenceNumber || '', x.amountPaise / 100, x.narration, x.status])
                 )
               }
@@ -679,7 +683,7 @@ export const TransactionsPage: React.FC<{ defaultTab?: string }> = ({ defaultTab
         activeId={tab}
         onChange={setTab}
         tabs={[
-          { id: 'ledger', label: 'Journal / Voucher Register', count: txs.length },
+          { id: 'ledger', label: i18n.t('ui.journalVoucherRegister'), count: txs.length },
           { id: 'micro_bank', label: language === 'mr' ? 'सूक्ष्म-बँक खातेवही (१० वर्ग)' : 'Micro-Bank Account Ledger (10 Categories)' },
           { id: 'cash_bank', label: language === 'mr' ? 'रोख व बँक पुस्तक (मेळ)' : 'Cash & Bank Book (Reconciliation)' },
           { id: 'accounts', label: t('finance.accountHeads'), count: accountHeads.length },
@@ -693,7 +697,7 @@ export const TransactionsPage: React.FC<{ defaultTab?: string }> = ({ defaultTab
       {tab === 'micro_bank' && activeLedgerHead && ledgerReport && (
         <div className="space-y-4">
           {/* Quick 10 Micro-Bank Category Pills */}
-          <Card title="10 Micro-Bank Account Categories" subtitle="Click any account category to inspect Opening Balance, Debit (Dr), Credit (Cr), Closing Balance, and Ledger History">
+          <Card title={i18n.t('ui.n10MicroBankAccountCategories')} subtitle={i18n.t('ui.clickAnyAccountCategoryToInspectOpeningBalan7bd4ad')}>
             <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
               {TEN_MICRO_BANK_CATEGORIES.map((cat) => {
                 const head = accountHeads.find((a) => a.microBankCategory === cat.key) || accountHeads.find((a) => a.code === cat.defaultCode);
@@ -717,51 +721,50 @@ export const TransactionsPage: React.FC<{ defaultTab?: string }> = ({ defaultTab
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-5 gap-3 mt-4 pt-4 border-t border-surface-border">
-              <FormField label="Account Head" hint="Member savings/loan subledger heads (2001/1004/4001) are recorded from Savings/Loans screens.">
+              <FormField label={i18n.t('finance.accountHead')} hint={i18n.t('ui.memberSavingsLoanSubledgerHeads200110044001Ac3aa83')}>
                 <select className={inputCls} value={activeLedgerHead.id} onChange={(e) => setSelectedHeadId(e.target.value)}>
                   {accountHeads.map((a) => (
                     <option key={a.id} value={a.id}>{a.code} — {language === 'mr' ? a.nameMr : a.nameEn}</option>
                   ))}
                 </select>
               </FormField>
-              <FormField label="SHG Filter">
+              <FormField label={i18n.t('ui.shgFilter')}>
                 <select className={inputCls} value={ledgerShgId} onChange={(e) => setLedgerShgId(e.target.value)}>
-                  <option value="">All SHGs</option>
+                  <option value="">{i18n.t('ui.allShgs')}</option>
                   {shgs.map((s) => <option key={s.id} value={s.id}>{s.code} — {language === 'mr' ? s.nameMr : s.nameEn}</option>)}
                 </select>
               </FormField>
-              <FormField label="Member Filter">
+              <FormField label={i18n.t('ui.memberFilter')}>
                 <select className={inputCls} value={ledgerMemberId} onChange={(e) => setLedgerMemberId(e.target.value)}>
-                  <option value="">All Members</option>
+                  <option value="">{i18n.t('ui.allMembers')}</option>
                   {members.filter((m) => !ledgerShgId || m.shgId === ledgerShgId).map((m) => (
                     <option key={m.id} value={m.id}>{m.memberCode} — {language === 'mr' ? m.fullNameMr : m.fullNameEn}</option>
                   ))}
                 </select>
               </FormField>
-              <FormField label="From Date">
+              <FormField label={i18n.t('ui.fromDate')}>
                 <input type="date" className={inputCls} value={ledgerFrom} onChange={(e) => setLedgerFrom(e.target.value)} />
               </FormField>
-              <FormField label="To Date">
+              <FormField label={i18n.t('ui.toDate')}>
                 <input type="date" className={inputCls} value={ledgerTo} onChange={(e) => setLedgerTo(e.target.value)} />
               </FormField>
             </div>
             <label className="inline-flex items-center gap-2 text-xs text-slate-600 mt-3">
               <input type="checkbox" checked={includeSubAccounts} onChange={(e) => setIncludeSubAccounts(e.target.checked)} />
-              <span>Include linked subaccounts under this head</span>
+              <span>{i18n.t('ui.includeLinkedSubaccountsUnderThisHead')}</span>
             </label>
           </Card>
 
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-            <StatCard label="Opening Balance" value={formatCurrency(ledgerReport.openingBalancePaise, language)} />
-            <StatCard label="Total Debit (Dr)" value={formatCurrency(ledgerReport.totalDebitPaise, language)} tone="blue" />
-            <StatCard label="Total Credit (Cr)" value={formatCurrency(ledgerReport.totalCreditPaise, language)} tone="emerald" />
-            <StatCard label="Closing Balance" value={formatCurrency(ledgerReport.closingBalancePaise, language)} tone="navy" sublabel={`Normal: ${activeLedgerHead.normalBalance.toUpperCase()}`} />
+            <StatCard label={i18n.t('ui.openingBalance')} value={formatCurrency(ledgerReport.openingBalancePaise, language)} />
+            <StatCard label={i18n.t('ui.totalDebitDr')} value={formatCurrency(ledgerReport.totalDebitPaise, language)} tone="blue" />
+            <StatCard label={i18n.t('ui.totalCreditCr')} value={formatCurrency(ledgerReport.totalCreditPaise, language)} tone="emerald" />
+            <StatCard label={i18n.t('ui.closingBalance')} value={formatCurrency(ledgerReport.closingBalancePaise, language)} tone="navy" sublabel={i18n.t('ui.normalBalance', { balance: i18n.t(`enums.${activeLedgerHead.normalBalance}`, activeLedgerHead.normalBalance) })} />
           </div>
 
           <Card
             title={`${activeLedgerHead.code} — ${language === 'mr' ? activeLedgerHead.nameMr : activeLedgerHead.nameEn}`}
-            subtitle="Account Ledger History"
-            action={
+            subtitle={i18n.t('ui.accountLedgerHistory')} action={
               <div className="flex gap-2">
                 <Button
                   size="sm"
@@ -769,7 +772,7 @@ export const TransactionsPage: React.FC<{ defaultTab?: string }> = ({ defaultTab
                   onClick={() =>
                     exportToCsv(
                       `ledger_${activeLedgerHead.code}.csv`,
-                      ['Date', 'Voucher', 'Reference', 'Description', 'Debit (Dr)', 'Credit (Cr)', 'Balance'],
+                      [i18n.t('app.date'), i18n.t('ui.voucher'), i18n.t('ui.reference'), i18n.t('ui.description'), i18n.t('ui.debitDr'), i18n.t('ui.creditCr'), i18n.t('ui.balance')],
                       ledgerReport.rows.map((r) => [r.date, r.voucherNumber, r.referenceNumber || '', r.description, r.debitPaise / 100, r.creditPaise / 100, r.runningBalancePaise / 100])
                     )
                   }
@@ -783,7 +786,7 @@ export const TransactionsPage: React.FC<{ defaultTab?: string }> = ({ defaultTab
                     exportToExcel(
                       `ledger_${activeLedgerHead.code}.xls`,
                       `${activeLedgerHead.code} ${activeLedgerHead.nameEn}`,
-                      ['Date', 'Voucher', 'Reference', 'Description', 'Debit (Dr)', 'Credit (Cr)', 'Balance'],
+                      [i18n.t('app.date'), i18n.t('ui.voucher'), i18n.t('ui.reference'), i18n.t('ui.description'), i18n.t('ui.debitDr'), i18n.t('ui.creditCr'), i18n.t('ui.balance')],
                       ledgerReport.rows.map((r) => [r.date, r.voucherNumber, r.referenceNumber || '', r.description, r.debitPaise / 100, r.creditPaise / 100, r.runningBalancePaise / 100]),
                       ['Closing Balance', '', '', '', ledgerReport.totalDebitPaise / 100, ledgerReport.totalCreditPaise / 100, ledgerReport.closingBalancePaise / 100]
                     )
@@ -798,18 +801,18 @@ export const TransactionsPage: React.FC<{ defaultTab?: string }> = ({ defaultTab
               <table className="w-full text-xs text-left">
                 <thead className="bg-navy-50 text-navy-800 border-b border-surface-border">
                   <tr>
-                    <th className="px-3 py-2">Date</th>
-                    <th className="px-3 py-2">Voucher No</th>
-                    <th className="px-3 py-2">Reference</th>
-                    <th className="px-3 py-2">Description</th>
-                    <th className="px-3 py-2 text-right">Debit (Dr)</th>
-                    <th className="px-3 py-2 text-right">Credit (Cr)</th>
-                    <th className="px-3 py-2 text-right">Running Balance</th>
+                    <th className="px-3 py-2">{i18n.t('app.date')}</th>
+                    <th className="px-3 py-2">{i18n.t('finance.voucherNo')}</th>
+                    <th className="px-3 py-2">{i18n.t('ui.reference')}</th>
+                    <th className="px-3 py-2">{i18n.t('ui.description')}</th>
+                    <th className="px-3 py-2 text-right">{i18n.t('ui.debitDr')}</th>
+                    <th className="px-3 py-2 text-right">{i18n.t('ui.creditCr')}</th>
+                    <th className="px-3 py-2 text-right">{i18n.t('ui.runningBalance')}</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-surface-border">
                   <tr className="bg-slate-50 font-semibold">
-                    <td colSpan={6} className="px-3 py-2 text-slate-600">Opening Balance</td>
+                    <td colSpan={6} className="px-3 py-2 text-slate-600">{i18n.t('ui.openingBalance')}</td>
                     <td className="px-3 py-2 text-right tabular-nums">{formatCurrency(ledgerReport.openingBalancePaise, language)}</td>
                   </tr>
                   {ledgerReport.rows.length === 0 ? (
@@ -828,7 +831,7 @@ export const TransactionsPage: React.FC<{ defaultTab?: string }> = ({ defaultTab
                     ))
                   )}
                   <tr className="bg-navy-50 font-bold text-navy-900">
-                    <td colSpan={4} className="px-3 py-2.5">Closing Balance Totals</td>
+                    <td colSpan={4} className="px-3 py-2.5">{i18n.t('ui.closingBalanceTotals')}</td>
                     <td className="px-3 py-2.5 text-right tabular-nums">{formatCurrency(ledgerReport.totalDebitPaise, language)}</td>
                     <td className="px-3 py-2.5 text-right tabular-nums">{formatCurrency(ledgerReport.totalCreditPaise, language)}</td>
                     <td className="px-3 py-2.5 text-right tabular-nums">{formatCurrency(ledgerReport.closingBalancePaise, language)}</td>
@@ -849,48 +852,46 @@ export const TransactionsPage: React.FC<{ defaultTab?: string }> = ({ defaultTab
                 onClick={() => setBookMode('cash')}
                 className={`px-3 py-1.5 rounded-md text-xs font-semibold flex items-center gap-1.5 ${bookMode === 'cash' ? 'bg-navy-800 text-white' : 'text-slate-600'}`}
               >
-                <BookOpen className="w-3.5 h-3.5" /> Cash Book (1001)
-              </button>
+                <BookOpen className="w-3.5 h-3.5" /> {i18n.t('ui.cashBook1001')} </button>
               <button
                 type="button"
                 onClick={() => setBookMode('bank')}
                 className={`px-3 py-1.5 rounded-md text-xs font-semibold flex items-center gap-1.5 ${bookMode === 'bank' ? 'bg-navy-800 text-white' : 'text-slate-600'}`}
               >
-                <Landmark className="w-3.5 h-3.5" /> Bank Book & Reconciliation (1002)
-              </button>
+                <Landmark className="w-3.5 h-3.5" /> {i18n.t('ui.bankBookReconciliation1002')} </button>
             </div>
             <div className="flex flex-wrap gap-2">
               <select className="text-xs rounded-lg border border-surface-border px-2.5 py-1.5 bg-white" value={ledgerShgId} onChange={(e) => setLedgerShgId(e.target.value)}>
-                <option value="">All SHGs</option>
+                <option value="">{i18n.t('ui.allShgs')}</option>
                 {shgs.map((s) => <option key={s.id} value={s.id}>{s.code} — {language === 'mr' ? s.nameMr : s.nameEn}</option>)}
               </select>
             </div>
           </div>
 
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-            <StatCard label="Opening Balance" value={formatCurrency(bookLedger.openingBalancePaise, language)} />
-            <StatCard label="Total Receipts (Dr)" value={formatCurrency(bookLedger.totalDebitPaise, language)} tone="emerald" />
-            <StatCard label="Total Payments (Cr)" value={formatCurrency(bookLedger.totalCreditPaise, language)} tone="rose" />
-            <StatCard label="Closing Balance" value={formatCurrency(bookLedger.closingBalancePaise, language)} tone="navy" />
+            <StatCard label={i18n.t('ui.openingBalance')} value={formatCurrency(bookLedger.openingBalancePaise, language)} />
+            <StatCard label={i18n.t('ui.totalReceiptsDr')} value={formatCurrency(bookLedger.totalDebitPaise, language)} tone="emerald" />
+            <StatCard label={i18n.t('ui.totalPaymentsCr')} value={formatCurrency(bookLedger.totalCreditPaise, language)} tone="rose" />
+            <StatCard label={i18n.t('ui.closingBalance')} value={formatCurrency(bookLedger.closingBalancePaise, language)} tone="navy" />
           </div>
 
-          <Card title={bookMode === 'cash' ? 'Cash Book Register' : 'Bank Book & Statement Reconciliation'}>
+          <Card title={bookMode === 'cash' ? i18n.t('ui.cashBookRegister') : i18n.t('ui.bankBookStatementReconciliation')}>
             <div className="overflow-x-auto">
               <table className="w-full text-xs text-left">
                 <thead className="bg-navy-50 text-navy-800 border-b border-surface-border">
                   <tr>
-                    <th className="px-3 py-2">Date</th>
-                    <th className="px-3 py-2">Voucher</th>
-                    <th className="px-3 py-2">Particulars</th>
-                    <th className="px-3 py-2 text-right">Receipts (Dr)</th>
-                    <th className="px-3 py-2 text-right">Payments (Cr)</th>
-                    <th className="px-3 py-2 text-right">Balance</th>
-                    <th className="px-3 py-2 text-center">Reconciliation</th>
+                    <th className="px-3 py-2">{i18n.t('app.date')}</th>
+                    <th className="px-3 py-2">{i18n.t('ui.voucher')}</th>
+                    <th className="px-3 py-2">{i18n.t('ui.particulars')}</th>
+                    <th className="px-3 py-2 text-right">{i18n.t('ui.receiptsDr')}</th>
+                    <th className="px-3 py-2 text-right">{i18n.t('ui.paymentsCr')}</th>
+                    <th className="px-3 py-2 text-right">{i18n.t('ui.balance')}</th>
+                    <th className="px-3 py-2 text-center">{i18n.t('ui.reconciliation')}</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-surface-border">
                   <tr className="bg-slate-50 font-semibold">
-                    <td colSpan={5} className="px-3 py-2">Opening Balance</td>
+                    <td colSpan={5} className="px-3 py-2">{i18n.t('ui.openingBalance')}</td>
                     <td className="px-3 py-2 text-right tabular-nums">{formatCurrency(bookLedger.openingBalancePaise, language)}</td>
                     <td />
                   </tr>
@@ -911,10 +912,10 @@ export const TransactionsPage: React.FC<{ defaultTab?: string }> = ({ defaultTab
                               variant={r.reconciled ? 'success' : 'outline'}
                               onClick={() => handleToggleReconcile(parentTx)}
                             >
-                              {r.reconciled ? 'Reconciled ✓' : 'Mark Reconciled'}
+                              {r.reconciled ? i18n.t('ui.reconciled9a8c') : i18n.t('ui.markReconciled')}
                             </Button>
                           ) : (
-                            <Badge tone={r.reconciled ? 'green' : 'slate'}>{r.reconciled ? 'Reconciled' : 'Pending'}</Badge>
+                            <Badge tone={r.reconciled ? 'green' : 'slate'}>{r.reconciled ? i18n.t('ui.reconciled') : i18n.t('app.pending')}</Badge>
                           )}
                         </td>
                       </tr>
@@ -930,12 +931,10 @@ export const TransactionsPage: React.FC<{ defaultTab?: string }> = ({ defaultTab
       {tab === 'accounts' && (
         <Card
           title={t('finance.accountHeads')}
-          subtitle="Standard SHG Account Heads + Configurable Subaccounts"
-          action={
+          subtitle={i18n.t('ui.standardShgAccountHeadsConfigurableSubaccounts')} action={
             configPerm.allowed && (
               <Button size="sm" onClick={() => setAcctModal(true)}>
-                <Plus className="w-3.5 h-3.5" /> Add Account / Subaccount
-              </Button>
+                <Plus className="w-3.5 h-3.5" /> {i18n.t('ui.addAccountSubaccount')} </Button>
             )
           }
         >
@@ -943,11 +942,11 @@ export const TransactionsPage: React.FC<{ defaultTab?: string }> = ({ defaultTab
             <table className="w-full text-xs text-left">
               <thead className="bg-navy-50 text-navy-800 border-b border-surface-border">
                 <tr>
-                  <th className="px-3 py-2">Code</th>
-                  <th className="px-3 py-2">Account Head (EN / MR)</th>
-                  <th className="px-3 py-2">Category</th>
-                  <th className="px-3 py-2">Normal</th>
-                  <th className="px-3 py-2">Type</th>
+                  <th className="px-3 py-2">{i18n.t('ui.code')}</th>
+                  <th className="px-3 py-2">{i18n.t('ui.accountHeadEnMr')}</th>
+                  <th className="px-3 py-2">{i18n.t('ui.category')}</th>
+                  <th className="px-3 py-2">{i18n.t('ui.normal')}</th>
+                  <th className="px-3 py-2">{i18n.t('ui.type')}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-surface-border">
@@ -965,7 +964,7 @@ export const TransactionsPage: React.FC<{ defaultTab?: string }> = ({ defaultTab
                     <td className="px-3 py-2.5 capitalize">{a.normalBalance}</td>
                     <td className="px-3 py-2.5">
                       <Badge tone={a.isSystemProtected ? 'navy' : a.isSubAccount ? 'green' : 'blue'}>
-                        {a.isSystemProtected ? 'Protected Standard' : a.isSubAccount ? 'Subaccount' : 'Custom'}
+                        {a.isSystemProtected ? 'Protected Standard' : a.isSubAccount ? i18n.t('ui.subaccount') : i18n.t('ui.custom')}
                       </Badge>
                     </td>
                   </tr>
@@ -977,10 +976,10 @@ export const TransactionsPage: React.FC<{ defaultTab?: string }> = ({ defaultTab
       )}
 
       {/* Enhanced Micro-Bank Transaction Entry Modal */}
-      <Modal open={txModal} onClose={() => setTxModal(false)} title={t('finance.newTransaction')} subtitle="Generates balanced double-entry journal vouchers automatically." size="lg">
+      <Modal open={txModal} onClose={() => setTxModal(false)} title={t('finance.newTransaction')} subtitle={i18n.t('ui.generatesBalancedDoubleEntryJournalVouchersA66e1ca')} size="lg">
         <form onSubmit={handleCreateTx} className="space-y-4" noValidate>
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-            <FormField label="Transaction Type">
+            <FormField label={i18n.t('ui.transactionType')}>
               <select
                 className={inputCls}
                 value={entryMode}
@@ -990,13 +989,13 @@ export const TransactionsPage: React.FC<{ defaultTab?: string }> = ({ defaultTab
                   syncAccountsForMode(mode, txForm.accountHeadId, txForm.paymentMode);
                 }}
               >
-                <option value="receipt">Receipt (प्राप्ती)</option>
-                <option value="payment">Payment (देय / खर्च)</option>
-                <option value="transfer">Transfer (रोख ↔ बँक)</option>
-                <option value="adjustment">Adjustment (समायोजन)</option>
+                <option value="receipt">{i18n.t('ui.receipt')}</option>
+                <option value="payment">{i18n.t('ui.paymentb18a')}</option>
+                <option value="transfer">{i18n.t('ui.transfer')}</option>
+                <option value="adjustment">{i18n.t('ui.adjustment')}</option>
               </select>
             </FormField>
-            <FormField label="Transaction Date" required>
+            <FormField label={i18n.t('ui.transactionDate')} required>
               <input
                 type="date"
                 className={inputCls}
@@ -1014,35 +1013,35 @@ export const TransactionsPage: React.FC<{ defaultTab?: string }> = ({ defaultTab
                   syncAccountsForMode(entryMode, txForm.accountHeadId, pm);
                 }}
               >
-                <option value="cash">Cash</option>
-                <option value="bank">Bank</option>
+                <option value="cash">{i18n.t('finance.cash')}</option>
+                <option value="bank">{i18n.t('finance.bank')}</option>
                 <option value="upi">UPI</option>
-                <option value="cheque">Other / Cheque</option>
-                <option value="journal">Journal</option>
+                <option value="cheque">{i18n.t('ui.otherCheque')}</option>
+                <option value="journal">{i18n.t('finance.journal')}</option>
               </select>
             </FormField>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <FormField label="SHG Selection">
+            <FormField label={i18n.t('ui.shgSelection')}>
               <select
                 className={inputCls}
                 value={txForm.shgId}
                 onChange={(e) => setTxForm({ ...txForm, shgId: e.target.value, memberId: '' })}
               >
-                <option value="">Organization-Level (No specific SHG)</option>
+                <option value="">{i18n.t('ui.organizationLevelNoSpecificShg')}</option>
                 {shgs.map((s) => (
                   <option key={s.id} value={s.id}>{s.code} — {language === 'mr' ? s.nameMr : s.nameEn}</option>
                 ))}
               </select>
             </FormField>
-            <FormField label="Member Selection (where applicable)">
+            <FormField label={i18n.t('ui.memberSelectionWhereApplicable')}>
               <select
                 className={inputCls}
                 value={txForm.memberId}
                 onChange={(e) => setTxForm({ ...txForm, memberId: e.target.value })}
               >
-                <option value="">Not member-specific</option>
+                <option value="">{i18n.t('ui.notMemberSpecific')}</option>
                 {members
                   .filter((m) => !txForm.shgId || m.shgId === txForm.shgId)
                   .map((m) => (
@@ -1053,7 +1052,7 @@ export const TransactionsPage: React.FC<{ defaultTab?: string }> = ({ defaultTab
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-            <FormField label="Account Head">
+            <FormField label={i18n.t('finance.accountHead')}>
               <select
                 className={inputCls}
                 value={txForm.accountHeadId}
@@ -1064,7 +1063,7 @@ export const TransactionsPage: React.FC<{ defaultTab?: string }> = ({ defaultTab
                 ))}
               </select>
             </FormField>
-            <FormField label="Amount (₹)" required>
+            <FormField label={i18n.t('ui.amounteea8')} required>
               <input
                 type="number"
                 step="0.01"
@@ -1075,18 +1074,17 @@ export const TransactionsPage: React.FC<{ defaultTab?: string }> = ({ defaultTab
                 required
               />
             </FormField>
-            <FormField label="Reference Number">
+            <FormField label={i18n.t('public.refNumber')}>
               <input
                 className={inputCls}
                 value={txForm.referenceNumber}
                 onChange={(e) => setTxForm({ ...txForm, referenceNumber: e.target.value })}
-                placeholder="UTR / Cheque / Receipt No"
-              />
+                placeholder={i18n.t('ui.utrChequeReceiptNo')}/>
             </FormField>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3 rounded-lg bg-surface-muted border border-surface-border">
-            <FormField label="Debit Account (Dr)" required>
+            <FormField label={i18n.t('ui.debitAccountDr')} required>
               <select
                 className={inputCls}
                 value={txForm.debitAccountHeadId}
@@ -1097,7 +1095,7 @@ export const TransactionsPage: React.FC<{ defaultTab?: string }> = ({ defaultTab
                 ))}
               </select>
             </FormField>
-            <FormField label="Credit Account (Cr)" required>
+            <FormField label={i18n.t('ui.creditAccountCr')} required>
               <select
                 className={inputCls}
                 value={txForm.creditAccountHeadId}
@@ -1110,13 +1108,12 @@ export const TransactionsPage: React.FC<{ defaultTab?: string }> = ({ defaultTab
             </FormField>
           </div>
 
-          <FormField label="Remarks / Narration" required>
+          <FormField label={i18n.t('ui.remarksNarration')} required>
             <input
               className={inputCls}
               value={txForm.narration}
               onChange={(e) => setTxForm({ ...txForm, narration: e.target.value })}
-              placeholder="Describe voucher details..."
-              required
+              placeholder={i18n.t('ui.describeVoucherDetails')} required
             />
           </FormField>
 
@@ -1132,7 +1129,7 @@ export const TransactionsPage: React.FC<{ defaultTab?: string }> = ({ defaultTab
               <CheckCircle2 className="w-4 h-4" />
               Dr: {formatCurrency(previewValidation.totalDebitPaise, language)} | Cr: {formatCurrency(previewValidation.totalCreditPaise, language)}
             </span>
-            <span className="font-semibold">{previewValidation.valid ? 'Double-Entry Balanced ✓' : 'Enter valid amount'}</span>
+            <span className="font-semibold">{previewValidation.valid ? i18n.t('ui.doubleEntryBalanced') : i18n.t('ui.enterValidAmount')}</span>
           </div>
 
           <div className="flex justify-end gap-2">
@@ -1143,21 +1140,21 @@ export const TransactionsPage: React.FC<{ defaultTab?: string }> = ({ defaultTab
       </Modal>
 
       {/* View Immutable Journal Voucher Modal */}
-      <Modal open={Boolean(viewTx)} onClose={() => setViewTx(null)} title={viewTx ? `Voucher ${viewTx.voucherNumber}` : ''} size="lg">
+      <Modal open={Boolean(viewTx)} onClose={() => setViewTx(null)} title={viewTx ? i18n.t('ui.voucherNumberTitle', { number: viewTx.voucherNumber }) : ''} size="lg">
         {viewTx && (
           <div className="space-y-4 text-xs">
             <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 p-3 rounded-lg bg-surface-muted border border-surface-border">
-              <div><span className="text-slate-500 block">Date</span><strong>{formatDate(viewTx.transactionDate, language)}</strong></div>
-              <div><span className="text-slate-500 block">Type / Mode</span><strong>{viewTx.type} ({viewTx.paymentMode})</strong></div>
-              <div><span className="text-slate-500 block">Reference No</span><strong className="font-mono">{viewTx.referenceNumber || '—'}</strong></div>
-              <div><span className="text-slate-500 block">Maker</span><strong>{viewTx.createdByName}</strong></div>
-              <div><span className="text-slate-500 block">Approver</span><strong>{viewTx.approvedByName || 'Pending'}</strong></div>
-              <div><span className="text-slate-500 block">Status</span><StatusBadge status={viewTx.status} /></div>
-              <div className="col-span-2 sm:col-span-3"><span className="text-slate-500 block">Narration</span><strong>{viewTx.narration}</strong></div>
+              <div><span className="text-slate-500 block">{i18n.t('app.date')}</span><strong>{formatDate(viewTx.transactionDate, language)}</strong></div>
+              <div><span className="text-slate-500 block">{i18n.t('ui.typeMode')}</span><strong>{viewTx.type} ({viewTx.paymentMode})</strong></div>
+              <div><span className="text-slate-500 block">{i18n.t('ui.referenceNo')}</span><strong className="font-mono">{viewTx.referenceNumber || '—'}</strong></div>
+              <div><span className="text-slate-500 block">{i18n.t('ui.maker6424')}</span><strong>{viewTx.createdByName}</strong></div>
+              <div><span className="text-slate-500 block">{i18n.t('ui.approver')}</span><strong>{viewTx.approvedByName || 'Pending'}</strong></div>
+              <div><span className="text-slate-500 block">{i18n.t('app.status')}</span><StatusBadge status={viewTx.status} /></div>
+              <div className="col-span-2 sm:col-span-3"><span className="text-slate-500 block">{i18n.t('finance.narration')}</span><strong>{viewTx.narration}</strong></div>
             </div>
             <table className="w-full text-xs text-left border border-surface-border rounded-lg overflow-hidden">
               <thead className="bg-navy-50 text-navy-800">
-                <tr><th className="px-3 py-2">Account Head</th><th className="px-3 py-2 text-right">Debit (Dr)</th><th className="px-3 py-2 text-right">Credit (Cr)</th></tr>
+                <tr><th className="px-3 py-2">{i18n.t('finance.accountHead')}</th><th className="px-3 py-2 text-right">{i18n.t('ui.debitDr')}</th><th className="px-3 py-2 text-right">{i18n.t('ui.creditCr')}</th></tr>
               </thead>
               <tbody className="divide-y divide-surface-border">
                 {viewTx.entries.map((e) => {
@@ -1180,34 +1177,34 @@ export const TransactionsPage: React.FC<{ defaultTab?: string }> = ({ defaultTab
       </Modal>
 
       {/* Add Custom Account Head / Subaccount Modal */}
-      <Modal open={acctModal} onClose={() => setAcctModal(false)} title="Add Account Head / Subaccount">
+      <Modal open={acctModal} onClose={() => setAcctModal(false)} title={i18n.t('ui.addAccountHeadSubaccount')}>
         <form onSubmit={handleAddAccountHead} className="space-y-3" noValidate>
-          <FormField label="Parent Account (Optional — creates a Subaccount)">
+          <FormField label={i18n.t('ui.parentAccountOptionalCreatesASubaccount')}>
             <select
               className={inputCls}
               value={acctForm.parentAccountId}
               onChange={(e) => setAcctForm({ ...acctForm, parentAccountId: e.target.value })}
             >
-              <option value="">None (Top-level Account Head)</option>
+              <option value="">{i18n.t('ui.noneTopLevelAccountHead')}</option>
               {accountHeads.filter((a) => !a.isSubAccount).map((a) => (
                 <option key={a.id} value={a.id}>{a.code} — {a.nameEn}</option>
               ))}
             </select>
           </FormField>
           <div className="grid grid-cols-2 gap-3">
-            <FormField label="Account Code" required><input className={inputCls} value={acctForm.code} onChange={(e) => setAcctForm({ ...acctForm, code: e.target.value })} placeholder="5003" required /></FormField>
-            <FormField label="Category">
+            <FormField label={i18n.t('ui.accountCode')} required><input className={inputCls} value={acctForm.code} onChange={(e) => setAcctForm({ ...acctForm, code: e.target.value })} placeholder="5003" required /></FormField>
+            <FormField label={i18n.t('ui.category')}>
               <select className={inputCls} disabled={Boolean(acctForm.parentAccountId)} value={acctForm.category} onChange={(e) => setAcctForm({ ...acctForm, category: e.target.value as AccountCategory })}>
-                <option value="asset">Asset</option>
-                <option value="liability">Liability</option>
-                <option value="equity">Equity</option>
-                <option value="income">Income</option>
-                <option value="expense">Expense</option>
+                <option value="asset">{i18n.t('ui.asset')}</option>
+                <option value="liability">{i18n.t('ui.liability')}</option>
+                <option value="equity">{i18n.t('ui.equity')}</option>
+                <option value="income">{i18n.t('finance.income')}</option>
+                <option value="expense">{i18n.t('finance.expense')}</option>
               </select>
             </FormField>
           </div>
-          <FormField label="Name (English)" required><input className={inputCls} value={acctForm.nameEn} onChange={(e) => setAcctForm({ ...acctForm, nameEn: e.target.value })} required /></FormField>
-          <FormField label="Name (Marathi)"><input className={inputCls} value={acctForm.nameMr} onChange={(e) => setAcctForm({ ...acctForm, nameMr: e.target.value })} /></FormField>
+          <FormField label={i18n.t('ui.nameEnglish')} required><input className={inputCls} value={acctForm.nameEn} onChange={(e) => setAcctForm({ ...acctForm, nameEn: e.target.value })} required /></FormField>
+          <FormField label={i18n.t('ui.nameMarathi')}><input className={inputCls} value={acctForm.nameMr} onChange={(e) => setAcctForm({ ...acctForm, nameMr: e.target.value })} /></FormField>
           <div className="flex justify-end gap-2 pt-2">
             <Button variant="outline" type="button" onClick={() => setAcctModal(false)}>{t('app.cancel')}</Button>
             <Button type="submit">{t('app.save')}</Button>

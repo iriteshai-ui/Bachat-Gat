@@ -113,11 +113,16 @@ export function DataTable<T>({
       {table.getPageCount() > 1 && (
         <div className="flex items-center justify-between text-xs text-slate-500 pt-1 no-print">
           <span>
-            Page {table.getState().pagination.pageIndex + 1} of {table.getPageCount()} ({table.getFilteredRowModel().rows.length} rows)
+            {t('ui.pageOfRows', {
+              page: table.getState().pagination.pageIndex + 1,
+              pages: table.getPageCount(),
+              rows: table.getFilteredRowModel().rows.length,
+            })}
           </span>
           <div className="flex items-center gap-1">
             <button
               type="button"
+              aria-label={t('ui.previousPage')}
               disabled={!table.getCanPreviousPage()}
               onClick={() => table.previousPage()}
               className="p-1.5 rounded border border-surface-border bg-white disabled:opacity-40 hover:bg-navy-50"
@@ -126,6 +131,7 @@ export function DataTable<T>({
             </button>
             <button
               type="button"
+              aria-label={t('ui.nextPage')}
               disabled={!table.getCanNextPage()}
               onClick={() => table.nextPage()}
               className="p-1.5 rounded border border-surface-border bg-white disabled:opacity-40 hover:bg-navy-50"
