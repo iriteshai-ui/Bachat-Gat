@@ -1,0 +1,886 @@
+import React, { useMemo, useState } from 'react';
+import { Download, FileSpreadsheet, Printer } from 'lucide-react';
+import {
+  computeBazarSaleFormats1To7,
+  computeBazarStockFormat1General,
+  computeBazarStockFormat2GroupWise,
+  computeBazarStockFormat3Itemwise,
+} from '../../domain/bazarFormatsEngine';
+import type { BazarDatabaseSlice } from '../../domain/bazarTypes';
+import { formatCurrency } from '../../domain/money';
+import type { Cluster, Member, Shg } from '../../domain/types';
+import { exportToCsv, exportToExcel } from '../../services/exportUtils';
+import { Button, Card, inputCls } from '../ui';
+
+interface BazarFormatsViewProps {
+  mode: 'stock' | 'sale';
+  bazar: BazarDatabaseSlice;
+  organizationId: string;
+  clusters: Cluster[];
+  shgs: Shg[];
+  members: Member[];
+  fromDate: string;
+  toDate: string;
+}
+
+export const BazarFormatsView: React.FC<BazarFormatsViewProps> = ({
+  mode,
+  bazar,
+  organizationId,
+  clusters,
+  shgs,
+  members,
+  fromDate,
+  toDate,
+}) => {
+  const orgProducts = useMemo(
+    () => bazar.products.filter((p) => p.organizationId === organizationId),
+    [bazar.products, organizationId]
+  );
+  const orgInvoices = useMemo(
+    () => bazar.salesInvoices.filter((i) => i.organizationId === organizationId),
+    [bazar.salesInvoices, organizationId]
+  );
+  const orgCategories = useMemo(
+    () => bazar.categories.filter((c) => c.organizationId === organizationId),
+    [bazar.categories, organizationId]
+  );
+
+  const [stockFmt, setStockFmt] = useState<1 | 2 | 3>(1);
+  const [saleFmt, setSaleFmt] = useState<1 | 2 | 3 | 4 | 5 | 6 | 7>(1);
+  const [groupFilter, setGroupFilter] = useState('');
+  const [selectedProductId, setSelectedProductId] = useState(orgProducts[0]?.id || '');
+  const [selectedInvoiceId, setSelectedInvoiceId] = useState(orgInvoices[0]?.id || '');
+  const [selectedShgId, setSelectedShgId] = useState(shgs[0]?.id || '');
+  const [selectedClusterId, setSelectedClusterId] = useState(clusters[0]?.id || '');
+  const [dailyDate, setDailyDate] = useState('');
+
+  const stock1 = useMemo(
+    () =>
+      computeBazarStockFormat1General({
+        bazar,
+        organizationId,
+        fromDate: fromDate || undefined,
+        toDate: toDate || undefined,
+        groupCode: groupFilter || undefined,
+      }),
+    [bazar, organizationId, fromDate, toDate, groupFilter]
+  );
+
+  const stock2 = useMemo(
+    () =>
+      computeBazarStockFormat2GroupWise({
+        bazar,
+        organizationId,
+        fromDate: fromDate || undefined,
+        toDate: toDate || undefined,
+        groupCode: groupFilter || undefined,
+      }),
+    [bazar, organizationId, fromDate, toDate, groupFilter]
+  );
+
+  const stock3 = useMemo(
+    () =>
+      computeBazarStockFormat3Itemwise({
+        bazar,
+        organizationId,
+        productId: selectedProductId || orgProducts[0]?.id || '',
+        fromDate: fromDate || undefined,
+        toDate: toDate || undefined,
+      }),
+    [bazar, organizationId, selectedProductId, orgProducts, fromDate, toDate]
+  );
+
+  const saleFormats = useMemo(
+    () =>
+      computeBazarSaleFormats1To7({
+        bazar,
+        organizationId,
+        clusters,
+        shgs,
+        members,
+        fromDate: fromDate || undefined,
+        toDate: toDate || undefined,
+        selectedShgId: selectedShgId || shgs[0]?.id,
+        selectedClusterId: selectedClusterId || clusters[0]?.id,
+        selectedDate: dailyDate || undefined,
+        selectedInvoiceId: selectedInvoiceId || orgInvoices[0]?.id,
+      }),
+    [bazar, organizationId, clusters, shgs, members, fromDate, toDate, selectedShgId, selectedClusterId, dailyDate, selectedInvoiceId, orgInvoices]
+  );
+
+  const fmtInr = (p: number) => (p / 100).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
+  const handleExport = (asExcel: boolean) => {
+    const save = (name: string, title: string, headers: string[], rows: (string | number)[][], footer?: (string | number)[]) => {
+      if (asExcel) exportToExcel(`${name}.xls`, title, headers, rows, footer);
+      else exportToCsv(`${name}.csv`, headers, rows);
+    };
+
+    if (mode === 'stock') {
+      if (stockFmt === 1) {
+        save(
+          'Bazar_General_Stock_Register_Format_1',
+          'GENERAL STOCK REGISTER (Format - 1)',
+          ['S.No.', 'Date', 'Opening Stock', 'Item Group', 'Item Code', 'Item Name', 'Purch Qty', 'Purch Rate', 'Purch Ret Q', 'Purch Ret RT', 'Purch Ret AMT', 'Purch AMT', 'Sale Bill No.', 'Sale Qty', 'Sale Rate', 'Sale Ret QTY', 'Sale Ret RT', 'Sale Ret AMT', 'Scrap QTY', 'Scrap RT', 'Scrap AMT', 'Closing Qty', 'Closing AMT'],
+          stock1.map((r) => [r.srNo, r.date, r.openingStockQty, r.itemGroup, r.itemCode, r.itemName, r.purchaseQty, r.purchaseRatePaise / 100, r.purchaseReturnQty, r.purchaseReturnRatePaise / 100, r.purchaseReturnAmountPaise / 100, r.purchaseAmountPaise / 100, r.saleBillNo, r.saleQty, r.saleRatePaise / 100, r.saleReturnQty, r.saleReturnRatePaise / 100, r.saleReturnAmountPaise / 100, r.scrapQty, r.scrapRatePaise / 100, r.scrapAmountPaise / 100, r.closingQty, r.closingAmountPaise / 100])
+        );
+      } else if (stockFmt === 2) {
+        save(
+          'Bazar_Group_Stock_Report_Format_2',
+          "Item's Group / Category wise STOCK REPORT (Format - 2)",
+          ["Item's Group", 'Date', 'Opening Stock', "Item's Name", 'Purchase Qty', 'Purchase AMT', 'Sale Qty', 'Sale AMT', 'Scrap Qty', 'Scrap AMT', 'Closing Qty', 'Closing AMT'],
+          stock2.rows.map((r) => [r.itemGroup, r.date, r.openingStockQty, r.itemName, r.purchaseQty, r.purchaseAmountPaise / 100, r.saleQty, r.saleAmountPaise / 100, r.scrapQty, r.scrapAmountPaise / 100, r.closingQty, r.closingAmountPaise / 100]),
+          ['Total', '', stock2.totals.openingQty, '', stock2.totals.purchaseQty, stock2.totals.purchaseAmountPaise / 100, stock2.totals.saleQty, stock2.totals.saleAmountPaise / 100, stock2.totals.scrapQty, stock2.totals.scrapAmountPaise / 100, stock2.totals.closingQty, stock2.totals.closingAmountPaise / 100]
+        );
+      } else {
+        save(
+          'Bazar_Itemwise_Stock_Report_Format_3',
+          `Itemwise STOCK REPORT (Format 3) - ${stock3.product?.nameEn || ''}`,
+          ['Date', 'Opening Stock', 'Purchase Qty', 'Purchase AMT', 'Sale Qty', 'Sale AMT', 'Scrap Qty', 'Scrap AMT', 'Closing QTY', 'Closing AMT'],
+          stock3.rows.map((r) => [r.date, r.openingStockQty, r.purchaseQty, r.purchaseAmountPaise / 100, r.saleQty, r.saleAmountPaise / 100, r.scrapQty, r.scrapAmountPaise / 100, r.closingQty, r.closingAmountPaise / 100])
+        );
+      }
+      return;
+    }
+
+    // Sale Exports (1-7)
+    if (saleFmt === 1) {
+      save(
+        'Goods_Sale_Register_Format_1',
+        'Goods SALE Register (Format - 1)',
+        ['S.No.', 'Date', 'Bill No.', "Member's Name", 'Member ID', 'SHG ID', 'Cluster ID', 'Item Code', 'Item Group', 'Item Name', 'Qty Kg/Nos', 'Sale Rate', 'SHG Dev Fund %', 'SHG Dev AMT', 'Sale Return', 'Debit', 'Credit', 'Pay. Mode'],
+        saleFormats.format1Rows.map((r) => [r.srNo, r.date, r.billNo, r.memberName, r.memberCode, r.shgCode, r.clusterCode, r.itemCode, r.itemGroup, r.itemName, r.qtyWeightLabel, r.saleRatePaise / 100, r.shgDevelopFundPercent, r.shgDevelopFundPaise / 100, r.saleReturnPaise / 100, r.debitPaise / 100, r.creditPaise / 100, r.payMode])
+      );
+    } else if (saleFmt === 2 && saleFormats.format2Bill) {
+      const b = saleFormats.format2Bill;
+      save(
+        `Sale_Bill_${b.billNo}_Format_2`,
+        `Sale Bill (Format - 2) - ${b.billNo}`,
+        ['S.No.', 'Item Code', 'Item Name', 'Quantity Wt./Nos.', 'Sale Rate', 'GST', 'SHG Development Fund', 'MRP.', 'AMOUNT'],
+        b.items.map((it) => [it.srNo, it.itemCode, it.itemName, it.qtyWeightLabel, it.saleRatePaise / 100, it.gstPaise / 100, it.shgDevelopFundPaise / 100, it.mrpPaise / 100, it.amountPaise / 100]),
+        ['Gross Amount', '', '', '', '', '', '', '', b.grossAmountPaise / 100]
+      );
+    } else if (saleFmt === 3) {
+      save(
+        'Sale_Bill_SHG_Format_3',
+        `Sale Bill - for SHG (Format - 3) - ${saleFormats.format3Shg?.nameEn || ''}`,
+        ['S.No.', 'Date', 'Member ID', "Member's Name", 'Debit', 'Credit', 'SHG Development Fund'],
+        saleFormats.format3Rows.filter((r) => r.date).map((r) => [r.srNo, r.date, r.memberCode, r.memberName, r.debitPaise / 100, r.creditPaise / 100, r.shgDevelopFundPaise / 100])
+      );
+    } else if (saleFmt === 4) {
+      save(
+        'Daily_Sale_Report_Format_4',
+        'Daily Sale Report (Format - 4)',
+        ['S.No.', 'Bill No.', 'Cluster ID', 'SHG ID', 'Mem. ID', 'Customer Name', 'Debit', 'Credit', 'SHG Develop Fund', 'Pay Mode'],
+        saleFormats.format4Rows.map((r) => [r.srNo, r.billNo, r.clusterCode, r.shgCode, r.memberCode, r.customerName, r.debitPaise / 100, r.creditPaise / 100, r.shgDevelopFundPaise / 100, r.payMode])
+      );
+    } else if (saleFmt === 5) {
+      save(
+        'Cluster_Wise_Sale_Report_Format_5',
+        `Cluster wise Sale Report (Format - 5) - ${saleFormats.format5Cluster?.nameEn || ''}`,
+        ['S.No.', 'SHG ID', 'SHG Name', 'Amount Debit', 'Amount Credit', 'SHG Develop Fund Debit', 'SHG Develop Fund Credit'],
+        saleFormats.format5Rows.map((r) => [r.srNo, r.shgCode, r.shgName, r.debitPaise / 100, r.creditPaise / 100, r.fundDebitPaise / 100, r.fundCreditPaise / 100])
+      );
+    } else if (saleFmt === 6) {
+      save(
+        'Category_Wise_Sale_Report_Format_6',
+        "Item's Group OR Category wise Sale Report (Format - 6)",
+        ['S.No.', 'Item Group', 'Item Name', 'Quantity', 'AMOUNT'],
+        saleFormats.format6Rows.map((r) => [r.srNo, r.itemGroup, r.itemName, r.quantity, r.amountPaise / 100])
+      );
+    } else if (saleFmt === 7) {
+      save(
+        'Item_Wise_Sale_Report_Format_7',
+        'Item wise Sale Report (Format - 7)',
+        ['S.No.', 'Item Code', 'Item Name', 'Item Group', 'Quantity', 'AMOUNT'],
+        saleFormats.format7Rows.map((r) => [r.srNo, r.itemCode, r.itemName, r.itemGroup, r.quantity, r.amountPaise / 100])
+      );
+    }
+  };
+
+  return (
+    <div className="space-y-4">
+      <Card
+        title={mode === 'stock' ? 'Bazar Stock Report Formats (1–3)' : 'Bazar Sale Report Formats (1–7)'}
+        subtitle="Official structured formats derived live from approved Bazar stock movements, sales invoices, and SHG development fund rules"
+        className="no-print"
+        action={
+          <div className="flex flex-wrap gap-1.5">
+            <Button size="sm" variant="outline" onClick={() => handleExport(false)}><Download className="w-3.5 h-3.5" /> CSV</Button>
+            <Button size="sm" variant="outline" onClick={() => handleExport(true)}><FileSpreadsheet className="w-3.5 h-3.5" /> Excel</Button>
+            <Button size="sm" onClick={() => window.print()}><Printer className="w-3.5 h-3.5" /> Print / PDF</Button>
+          </div>
+        }
+      >
+        {mode === 'stock' ? (
+          <div className="space-y-3">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+              {[
+                { id: 1 as const, label: 'Format 1: GENERAL STOCK REGISTER' },
+                { id: 2 as const, label: "Format 2: Group / Category wise STOCK REPORT" },
+                { id: 3 as const, label: 'Format 3: Itemwise STOCK REPORT' },
+              ].map((f) => (
+                <button
+                  key={f.id}
+                  type="button"
+                  onClick={() => setStockFmt(f.id)}
+                  className={`p-2.5 rounded-lg border text-left text-xs font-semibold transition-colors ${
+                    stockFmt === f.id ? 'bg-navy-800 text-white border-navy-800' : 'bg-surface-muted/60 hover:bg-navy-50 text-navy-900 border-surface-border'
+                  }`}
+                >
+                  {f.label}
+                </button>
+              ))}
+            </div>
+            <div className="flex flex-wrap gap-3 text-xs pt-2 border-t border-surface-border">
+              {(stockFmt === 1 || stockFmt === 2) && (
+                <div className="flex items-center gap-2">
+                  <span className="text-slate-600 font-medium">Item Group:</span>
+                  <select className={inputCls} value={groupFilter} onChange={(e) => setGroupFilter(e.target.value)}>
+                    <option value="">All Item Groups</option>
+                    {orgCategories.map((c) => <option key={c.id} value={c.groupCode}>{c.groupCode} — {c.nameEn}</option>)}
+                  </select>
+                </div>
+              )}
+              {stockFmt === 3 && (
+                <div className="flex items-center gap-2">
+                  <span className="text-slate-600 font-medium">Select Item:</span>
+                  <select className={inputCls} value={selectedProductId} onChange={(e) => setSelectedProductId(e.target.value)}>
+                    {orgProducts.map((p) => <option key={p.id} value={p.id}>{p.itemCode} — {p.nameEn} ({p.groupCode})</option>)}
+                  </select>
+                </div>
+              )}
+            </div>
+          </div>
+        ) : (
+          <div className="space-y-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
+              {[
+                { id: 1 as const, label: 'Format 1: Goods SALE Register' },
+                { id: 2 as const, label: 'Format 2: Sale Bill (SHG Member)' },
+                { id: 3 as const, label: 'Format 3: Sale Bill - for SHG' },
+                { id: 4 as const, label: 'Format 4: Daily Sale Report' },
+                { id: 5 as const, label: 'Format 5: Cluster wise Sale Report' },
+                { id: 6 as const, label: "Format 6: Group / Category Sale Report" },
+                { id: 7 as const, label: 'Format 7: Item wise Sale Report' },
+              ].map((f) => (
+                <button
+                  key={f.id}
+                  type="button"
+                  onClick={() => setSaleFmt(f.id)}
+                  className={`p-2.5 rounded-lg border text-left text-xs font-semibold transition-colors ${
+                    saleFmt === f.id ? 'bg-navy-800 text-white border-navy-800' : 'bg-surface-muted/60 hover:bg-navy-50 text-navy-900 border-surface-border'
+                  }`}
+                >
+                  {f.label}
+                </button>
+              ))}
+            </div>
+            <div className="flex flex-wrap gap-3 text-xs pt-2 border-t border-surface-border">
+              {saleFmt === 2 && (
+                <div className="flex items-center gap-2">
+                  <span className="text-slate-600 font-medium">Select Bill No.:</span>
+                  <select className={inputCls} value={selectedInvoiceId} onChange={(e) => setSelectedInvoiceId(e.target.value)}>
+                    {orgInvoices.map((i) => <option key={i.id} value={i.id}>{i.invoiceNumber} — {i.buyerName}</option>)}
+                  </select>
+                </div>
+              )}
+              {saleFmt === 3 && (
+                <div className="flex items-center gap-2">
+                  <span className="text-slate-600 font-medium">Select SHG:</span>
+                  <select className={inputCls} value={selectedShgId} onChange={(e) => setSelectedShgId(e.target.value)}>
+                    {shgs.map((s) => <option key={s.id} value={s.id}>{s.code} — {s.nameEn}</option>)}
+                  </select>
+                </div>
+              )}
+              {saleFmt === 4 && (
+                <div className="flex items-center gap-2">
+                  <span className="text-slate-600 font-medium">Filter Date (Optional):</span>
+                  <input type="date" className={inputCls} value={dailyDate} onChange={(e) => setDailyDate(e.target.value)} />
+                </div>
+              )}
+              {saleFmt === 5 && (
+                <div className="flex items-center gap-2">
+                  <span className="text-slate-600 font-medium">Select Cluster:</span>
+                  <select className={inputCls} value={selectedClusterId} onChange={(e) => setSelectedClusterId(e.target.value)}>
+                    {clusters.map((c) => <option key={c.id} value={c.id}>{c.code} — {c.nameEn}</option>)}
+                  </select>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+      </Card>
+
+      {/* ============ STOCK FORMAT 1 ============ */}
+      {mode === 'stock' && stockFmt === 1 && (
+        <Card>
+          <h3 className="text-center text-base font-bold text-navy-900 border-b-2 border-navy-900 pb-2 mb-3">
+            GENERAL STOCK REGISTER (Format - 1)
+          </h3>
+          <div className="overflow-x-auto border border-slate-400 rounded">
+            <table className="w-full text-[10px] border-collapse whitespace-nowrap">
+              <thead className="bg-navy-900 text-white">
+                <tr>
+                  <th rowSpan={3} className="border border-navy-700 px-1.5 py-1.5">S. No.</th>
+                  <th rowSpan={3} className="border border-navy-700 px-2 py-1.5">Date</th>
+                  <th rowSpan={3} className="border border-navy-700 px-1.5 py-1.5 text-right">Opening Stock</th>
+                  <th rowSpan={3} className="border border-navy-700 px-1.5 py-1.5">Item Group</th>
+                  <th rowSpan={3} className="border border-navy-700 px-1.5 py-1.5">Item Code</th>
+                  <th colSpan={7} className="border border-navy-700 px-2 py-1 text-center bg-navy-800">PURCHASE - SIDE</th>
+                  <th colSpan={6} className="border border-navy-700 px-2 py-1 text-center bg-slate-800">SALE SIDE</th>
+                  <th colSpan={3} rowSpan={2} className="border border-navy-700 px-2 py-1 text-center">Scrap</th>
+                  <th colSpan={2} className="border border-navy-700 px-2 py-1 text-center bg-emerald-900">Stock</th>
+                </tr>
+                <tr>
+                  <th rowSpan={2} className="border border-navy-700 px-2 py-1">Item Name</th>
+                  <th rowSpan={2} className="border border-navy-700 px-1.5 py-1 text-right">Quantity Kg/Nos</th>
+                  <th rowSpan={2} className="border border-navy-700 px-1.5 py-1 text-right">Rate</th>
+                  <th colSpan={3} className="border border-navy-700 px-1.5 py-1 text-center">Purchase Return</th>
+                  <th rowSpan={2} className="border border-navy-700 px-1.5 py-1 text-right">AMOUNT</th>
+                  <th rowSpan={2} className="border border-navy-700 px-1.5 py-1">Sale Bill No.</th>
+                  <th rowSpan={2} className="border border-navy-700 px-1.5 py-1 text-right">Quantity Wt./Nos</th>
+                  <th rowSpan={2} className="border border-navy-700 px-1.5 py-1 text-right">Rate</th>
+                  <th colSpan={3} className="border border-navy-700 px-1.5 py-1 text-center">Sale Return</th>
+                  <th colSpan={2} className="border border-navy-700 px-2 py-1 text-center">Closing Stock</th>
+                </tr>
+                <tr>
+                  <th className="border border-navy-700 px-1 py-1 text-right">Quantity (Q)</th>
+                  <th className="border border-navy-700 px-1 py-1 text-right">RT</th>
+                  <th className="border border-navy-700 px-1 py-1 text-right">AMT</th>
+                  <th className="border border-navy-700 px-1 py-1 text-right">QTY</th>
+                  <th className="border border-navy-700 px-1 py-1 text-right">RT</th>
+                  <th className="border border-navy-700 px-1 py-1 text-right">AMT</th>
+                  <th className="border border-navy-700 px-1 py-1 text-right">QTY</th>
+                  <th className="border border-navy-700 px-1 py-1 text-right">RT</th>
+                  <th className="border border-navy-700 px-1 py-1 text-right">AMT</th>
+                  <th className="border border-navy-700 px-1.5 py-1 text-right">Quantity</th>
+                  <th className="border border-navy-700 px-1.5 py-1 text-right">AMOUNT</th>
+                </tr>
+              </thead>
+              <tbody>
+                {stock1.map((r) => (
+                  <tr key={r.srNo} className="hover:bg-navy-50/30">
+                    <td className="border border-slate-300 px-1.5 py-1 text-center tabular-nums">{r.srNo}</td>
+                    <td className="border border-slate-300 px-2 py-1">{r.date}</td>
+                    <td className="border border-slate-300 px-1.5 py-1 text-right tabular-nums">{r.openingStockQty}</td>
+                    <td className="border border-slate-300 px-1.5 py-1">{r.itemGroup}</td>
+                    <td className="border border-slate-300 px-1.5 py-1 font-mono">{r.itemCode}</td>
+                    <td className="border border-slate-300 px-2 py-1 font-medium">{r.itemName}</td>
+                    <td className="border border-slate-300 px-1.5 py-1 text-right">{r.purchaseQty > 0 ? r.purchaseWeightLabel : ''}</td>
+                    <td className="border border-slate-300 px-1.5 py-1 text-right tabular-nums">{r.purchaseRatePaise > 0 ? fmtInr(r.purchaseRatePaise) : ''}</td>
+                    <td className="border border-slate-300 px-1 py-1 text-right">{r.purchaseReturnQty || ''}</td>
+                    <td className="border border-slate-300 px-1 py-1 text-right">{r.purchaseReturnRatePaise ? fmtInr(r.purchaseReturnRatePaise) : ''}</td>
+                    <td className="border border-slate-300 px-1 py-1 text-right">{r.purchaseReturnAmountPaise ? fmtInr(r.purchaseReturnAmountPaise) : ''}</td>
+                    <td className="border border-slate-300 px-1.5 py-1 text-right tabular-nums font-semibold">{r.purchaseAmountPaise ? fmtInr(r.purchaseAmountPaise) : ''}</td>
+                    <td className="border border-slate-300 px-1.5 py-1 font-mono">{r.saleBillNo}</td>
+                    <td className="border border-slate-300 px-1.5 py-1 text-right">{r.saleQty > 0 ? r.saleWeightLabel : ''}</td>
+                    <td className="border border-slate-300 px-1.5 py-1 text-right tabular-nums">{r.saleRatePaise ? fmtInr(r.saleRatePaise) : ''}</td>
+                    <td className="border border-slate-300 px-1 py-1 text-right">{r.saleReturnQty || ''}</td>
+                    <td className="border border-slate-300 px-1 py-1 text-right">{r.saleReturnRatePaise ? fmtInr(r.saleReturnRatePaise) : ''}</td>
+                    <td className="border border-slate-300 px-1 py-1 text-right">{r.saleReturnAmountPaise ? fmtInr(r.saleReturnAmountPaise) : ''}</td>
+                    <td className="border border-slate-300 px-1 py-1 text-right">{r.scrapQty || ''}</td>
+                    <td className="border border-slate-300 px-1 py-1 text-right">{r.scrapRatePaise ? fmtInr(r.scrapRatePaise) : ''}</td>
+                    <td className="border border-slate-300 px-1 py-1 text-right">{r.scrapAmountPaise ? fmtInr(r.scrapAmountPaise) : ''}</td>
+                    <td className="border border-slate-300 px-1.5 py-1 text-right font-bold text-navy-900 tabular-nums">{r.closingQty}</td>
+                    <td className="border border-slate-300 px-1.5 py-1 text-right font-bold text-navy-900 tabular-nums">{fmtInr(r.closingAmountPaise)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </Card>
+      )}
+
+      {/* ============ STOCK FORMAT 2 ============ */}
+      {mode === 'stock' && stockFmt === 2 && (
+        <Card>
+          <h3 className="text-center text-base font-bold text-navy-900 border-b-2 border-navy-900 pb-2 mb-3">
+            Item&apos;s Group / Category wise STOCK REPORT (Format - 2)
+          </h3>
+          <div className="overflow-x-auto border border-slate-400 rounded">
+            <table className="w-full text-[11px] border-collapse whitespace-nowrap">
+              <thead className="bg-navy-900 text-white">
+                <tr>
+                  <th rowSpan={2} className="border border-navy-700 px-2 py-2">Item&apos;s Group</th>
+                  <th rowSpan={2} className="border border-navy-700 px-2 py-2">Date</th>
+                  <th rowSpan={2} className="border border-navy-700 px-2 py-2 text-right">Opening Stock</th>
+                  <th rowSpan={2} className="border border-navy-700 px-2 py-2 text-left">Item&apos;s Name</th>
+                  <th colSpan={2} className="border border-navy-700 px-2 py-1 text-center">PURCHASE</th>
+                  <th colSpan={2} className="border border-navy-700 px-2 py-1 text-center">SALE</th>
+                  <th colSpan={2} className="border border-navy-700 px-2 py-1 text-center">Scrap</th>
+                  <th colSpan={2} className="border border-navy-700 px-2 py-1 text-center">Closing Stock</th>
+                </tr>
+                <tr>
+                  <th className="border border-navy-700 px-2 py-1 text-right">Quantity Wt./Nos</th>
+                  <th className="border border-navy-700 px-2 py-1 text-right">AMOUNT</th>
+                  <th className="border border-navy-700 px-2 py-1 text-right">Quantity Wt./Nos</th>
+                  <th className="border border-navy-700 px-2 py-1 text-right">AMOUNT</th>
+                  <th className="border border-navy-700 px-2 py-1 text-right">Qty Wt./Nos</th>
+                  <th className="border border-navy-700 px-2 py-1 text-right">AMOUNT</th>
+                  <th className="border border-navy-700 px-2 py-1 text-right">Quantity</th>
+                  <th className="border border-navy-700 px-2 py-1 text-right">AMOUNT</th>
+                </tr>
+              </thead>
+              <tbody>
+                {stock2.rows.map((r, i) => (
+                  <tr key={i} className="hover:bg-navy-50/30">
+                    <td className="border border-slate-300 px-2 py-1.5 font-mono">{r.itemGroup}</td>
+                    <td className="border border-slate-300 px-2 py-1.5">{r.date}</td>
+                    <td className="border border-slate-300 px-2 py-1.5 text-right tabular-nums">{r.openingStockQty}</td>
+                    <td className="border border-slate-300 px-2 py-1.5 font-medium">{r.itemName}</td>
+                    <td className="border border-slate-300 px-2 py-1.5 text-right tabular-nums">{r.purchaseQty}</td>
+                    <td className="border border-slate-300 px-2 py-1.5 text-right tabular-nums">{formatCurrency(r.purchaseAmountPaise)}</td>
+                    <td className="border border-slate-300 px-2 py-1.5 text-right tabular-nums">{r.saleQty}</td>
+                    <td className="border border-slate-300 px-2 py-1.5 text-right tabular-nums">{formatCurrency(r.saleAmountPaise)}</td>
+                    <td className="border border-slate-300 px-2 py-1.5 text-right tabular-nums">{r.scrapQty}</td>
+                    <td className="border border-slate-300 px-2 py-1.5 text-right tabular-nums">{formatCurrency(r.scrapAmountPaise)}</td>
+                    <td className="border border-slate-300 px-2 py-1.5 text-right font-bold tabular-nums">{r.closingQty}</td>
+                    <td className="border border-slate-300 px-2 py-1.5 text-right font-bold tabular-nums">{formatCurrency(r.closingAmountPaise)}</td>
+                  </tr>
+                ))}
+                <tr className="bg-navy-100 font-bold text-navy-950">
+                  <td colSpan={2} className="border border-slate-400 px-2 py-2 text-right">Total</td>
+                  <td className="border border-slate-400 px-2 py-2 text-right tabular-nums">{stock2.totals.openingQty}</td>
+                  <td className="border border-slate-400 px-2 py-2" />
+                  <td className="border border-slate-400 px-2 py-2 text-right tabular-nums">{stock2.totals.purchaseQty}</td>
+                  <td className="border border-slate-400 px-2 py-2 text-right tabular-nums">{formatCurrency(stock2.totals.purchaseAmountPaise)}</td>
+                  <td className="border border-slate-400 px-2 py-2 text-right tabular-nums">{stock2.totals.saleQty}</td>
+                  <td className="border border-slate-400 px-2 py-2 text-right tabular-nums">{formatCurrency(stock2.totals.saleAmountPaise)}</td>
+                  <td className="border border-slate-400 px-2 py-2 text-right tabular-nums">{stock2.totals.scrapQty}</td>
+                  <td className="border border-slate-400 px-2 py-2 text-right tabular-nums">{formatCurrency(stock2.totals.scrapAmountPaise)}</td>
+                  <td className="border border-slate-400 px-2 py-2 text-right tabular-nums">{stock2.totals.closingQty}</td>
+                  <td className="border border-slate-400 px-2 py-2 text-right tabular-nums">{formatCurrency(stock2.totals.closingAmountPaise)}</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </Card>
+      )}
+
+      {/* ============ STOCK FORMAT 3 ============ */}
+      {mode === 'stock' && stockFmt === 3 && (
+        <Card>
+          <h3 className="text-center text-base font-bold text-navy-900 border-b-2 border-navy-900 pb-2 mb-3">
+            Itemwise STOCK REPORT (Format 3)
+          </h3>
+          <div className="mb-3 bg-navy-50/70 border border-surface-border rounded-lg px-3 py-2 text-xs grid grid-cols-1 sm:grid-cols-2 gap-2">
+            <div><strong>Item&apos;s Name :</strong> {stock3.product ? `${stock3.product.itemCode} — ${stock3.product.nameEn}` : '-'}</div>
+            <div><strong>Item&apos;s Group :</strong> {stock3.product?.groupCode || '-'}</div>
+          </div>
+          <div className="overflow-x-auto border border-slate-400 rounded">
+            <table className="w-full text-[11px] border-collapse">
+              <thead className="bg-navy-900 text-white">
+                <tr>
+                  <th rowSpan={2} className="border border-navy-700 px-2 py-2">Date</th>
+                  <th rowSpan={2} className="border border-navy-700 px-2 py-2 text-right">Opening Stock</th>
+                  <th colSpan={2} className="border border-navy-700 px-2 py-1 text-center">PURCHASE</th>
+                  <th colSpan={2} className="border border-navy-700 px-2 py-1 text-center">SALE</th>
+                  <th colSpan={2} className="border border-navy-700 px-2 py-1 text-center">Scrap.</th>
+                  <th colSpan={2} className="border border-navy-700 px-2 py-1 text-center">CLOSING STOCK</th>
+                </tr>
+                <tr>
+                  <th className="border border-navy-700 px-2 py-1 text-right">Quantity</th>
+                  <th className="border border-navy-700 px-2 py-1 text-right">AMOUNT</th>
+                  <th className="border border-navy-700 px-2 py-1 text-right">Quantity</th>
+                  <th className="border border-navy-700 px-2 py-1 text-right">AMOUNT</th>
+                  <th className="border border-navy-700 px-2 py-1 text-right">Qty.</th>
+                  <th className="border border-navy-700 px-2 py-1 text-right">AMT.</th>
+                  <th className="border border-navy-700 px-2 py-1 text-right">QTY</th>
+                  <th className="border border-navy-700 px-2 py-1 text-right">AMOUNT</th>
+                </tr>
+              </thead>
+              <tbody>
+                {stock3.rows.length === 0 ? (
+                  <tr>
+                    <td colSpan={10} className="border border-slate-300 px-3 py-6 text-center text-slate-500">
+                      Opening Stock: {stock3.product?.openingStockQty || 0} units • No stock movements recorded yet for this item.
+                    </td>
+                  </tr>
+                ) : (
+                  stock3.rows.map((r, i) => (
+                    <tr key={i} className="hover:bg-navy-50/30">
+                      <td className="border border-slate-300 px-2 py-1.5">{r.date}</td>
+                      <td className="border border-slate-300 px-2 py-1.5 text-right tabular-nums">{r.openingStockQty}</td>
+                      <td className="border border-slate-300 px-2 py-1.5 text-right tabular-nums">{r.purchaseQty}</td>
+                      <td className="border border-slate-300 px-2 py-1.5 text-right tabular-nums">{formatCurrency(r.purchaseAmountPaise)}</td>
+                      <td className="border border-slate-300 px-2 py-1.5 text-right tabular-nums">{r.saleQty}</td>
+                      <td className="border border-slate-300 px-2 py-1.5 text-right tabular-nums">{formatCurrency(r.saleAmountPaise)}</td>
+                      <td className="border border-slate-300 px-2 py-1.5 text-right tabular-nums">{r.scrapQty}</td>
+                      <td className="border border-slate-300 px-2 py-1.5 text-right tabular-nums">{formatCurrency(r.scrapAmountPaise)}</td>
+                      <td className="border border-slate-300 px-2 py-1.5 text-right font-bold tabular-nums">{r.closingQty}</td>
+                      <td className="border border-slate-300 px-2 py-1.5 text-right font-bold tabular-nums">{formatCurrency(r.closingAmountPaise)}</td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+        </Card>
+      )}
+
+      {/* ============ SALE FORMAT 1 ============ */}
+      {mode === 'sale' && saleFmt === 1 && (
+        <Card>
+          <h3 className="text-center text-base font-bold text-navy-900 border-b-2 border-navy-900 pb-2 mb-3">
+            Goods SALE Register (Format - 1)
+          </h3>
+          <div className="overflow-x-auto border border-slate-400 rounded">
+            <table className="w-full text-[10px] border-collapse whitespace-nowrap">
+              <thead className="bg-navy-900 text-white">
+                <tr>
+                  <th rowSpan={2} className="border border-navy-700 px-1.5 py-1.5">S. No.</th>
+                  <th rowSpan={2} className="border border-navy-700 px-2 py-1.5">Date</th>
+                  <th rowSpan={2} className="border border-navy-700 px-2 py-1.5">Bill No.</th>
+                  <th rowSpan={2} className="border border-navy-700 px-2 py-1.5 text-left">Member&apos;s Name</th>
+                  <th rowSpan={2} className="border border-navy-700 px-1.5 py-1.5">Member ID</th>
+                  <th rowSpan={2} className="border border-navy-700 px-1.5 py-1.5">SHG ID</th>
+                  <th rowSpan={2} className="border border-navy-700 px-1.5 py-1.5">Cluster ID</th>
+                  <th rowSpan={2} className="border border-navy-700 px-1.5 py-1.5">Item Code</th>
+                  <th rowSpan={2} className="border border-navy-700 px-1.5 py-1.5">Item Group</th>
+                  <th rowSpan={2} className="border border-navy-700 px-2 py-1.5 text-left">Item Name</th>
+                  <th rowSpan={2} className="border border-navy-700 px-1.5 py-1.5 text-right">Quantity Kg/Nos</th>
+                  <th rowSpan={2} className="border border-navy-700 px-1.5 py-1.5 text-right">Sale Rate</th>
+                  <th rowSpan={2} className="border border-navy-700 px-1.5 py-1.5 text-right">SHG Develop Fund %</th>
+                  <th rowSpan={2} className="border border-navy-700 px-1.5 py-1.5 text-right">SHG Develop Amount</th>
+                  <th rowSpan={2} className="border border-navy-700 px-1.5 py-1.5 text-right">Sale Return</th>
+                  <th colSpan={2} className="border border-navy-700 px-2 py-1 text-center">Amount</th>
+                  <th rowSpan={2} className="border border-navy-700 px-1.5 py-1.5 text-center">Pay. Mode</th>
+                </tr>
+                <tr>
+                  <th className="border border-navy-700 px-1.5 py-1 text-right">Debit</th>
+                  <th className="border border-navy-700 px-1.5 py-1 text-right">Credit</th>
+                </tr>
+              </thead>
+              <tbody>
+                {saleFormats.format1Rows.map((r) => (
+                  <tr key={r.srNo} className="hover:bg-navy-50/30">
+                    <td className="border border-slate-300 px-1.5 py-1 text-center">{r.srNo}</td>
+                    <td className="border border-slate-300 px-2 py-1">{r.date}</td>
+                    <td className="border border-slate-300 px-2 py-1 font-mono font-semibold">{r.billNo}</td>
+                    <td className="border border-slate-300 px-2 py-1 font-medium">{r.memberName}</td>
+                    <td className="border border-slate-300 px-1.5 py-1 font-mono">{r.memberCode}</td>
+                    <td className="border border-slate-300 px-1.5 py-1 font-mono">{r.shgCode}</td>
+                    <td className="border border-slate-300 px-1.5 py-1 font-mono">{r.clusterCode}</td>
+                    <td className="border border-slate-300 px-1.5 py-1 font-mono">{r.itemCode}</td>
+                    <td className="border border-slate-300 px-1.5 py-1">{r.itemGroup}</td>
+                    <td className="border border-slate-300 px-2 py-1">{r.itemName}</td>
+                    <td className="border border-slate-300 px-1.5 py-1 text-right">{r.qtyWeightLabel}</td>
+                    <td className="border border-slate-300 px-1.5 py-1 text-right tabular-nums">{fmtInr(r.saleRatePaise)}</td>
+                    <td className="border border-slate-300 px-1.5 py-1 text-right">{r.shgDevelopFundPercent}%</td>
+                    <td className="border border-slate-300 px-1.5 py-1 text-right tabular-nums">{fmtInr(r.shgDevelopFundPaise)}</td>
+                    <td className="border border-slate-300 px-1.5 py-1 text-right tabular-nums">{fmtInr(r.saleReturnPaise)}</td>
+                    <td className="border border-slate-300 px-1.5 py-1 text-right tabular-nums text-emerald-700 font-semibold">{fmtInr(r.debitPaise)}</td>
+                    <td className="border border-slate-300 px-1.5 py-1 text-right tabular-nums text-amber-700 font-semibold">{fmtInr(r.creditPaise)}</td>
+                    <td className="border border-slate-300 px-1.5 py-1 text-center">{r.payMode}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </Card>
+      )}
+
+      {/* ============ SALE FORMAT 2 ============ */}
+      {mode === 'sale' && saleFmt === 2 && saleFormats.format2Bill && (
+        <Card>
+          <div className="text-center border-b-2 border-navy-900 pb-2 mb-3">
+            <h3 className="text-base font-bold text-navy-900">Sale Bill (Format - 2) (For SHG Member)</h3>
+            <p className="text-xs font-semibold text-slate-600">CASH - CREDIT ({saleFormats.format2Bill.paymentMode})</p>
+          </div>
+          <div className="mb-3 bg-navy-50/70 border border-surface-border rounded-lg p-3 text-xs grid grid-cols-1 sm:grid-cols-3 gap-2">
+            <div><strong>Bill No. :</strong> <span className="font-mono">{saleFormats.format2Bill.billNo}</span></div>
+            <div><strong>Date :</strong> {saleFormats.format2Bill.date}</div>
+            <div><strong>GSTIN No. :</strong> <span className="font-mono">{saleFormats.format2Bill.gstin}</span></div>
+            <div><strong>Customer Name :</strong> {saleFormats.format2Bill.customerName}</div>
+            <div><strong>SHG Name :</strong> {saleFormats.format2Bill.shgName}</div>
+            <div><strong>Member&apos;s ID :</strong> <span className="font-mono">{saleFormats.format2Bill.memberCode}</span></div>
+            <div><strong>SHG ID :</strong> <span className="font-mono">{saleFormats.format2Bill.shgCode}</span></div>
+            <div><strong>Cluster ID :</strong> <span className="font-mono">{saleFormats.format2Bill.clusterCode}</span></div>
+          </div>
+          <div className="overflow-x-auto border border-slate-400 rounded">
+            <table className="w-full text-xs border-collapse">
+              <thead className="bg-navy-900 text-white">
+                <tr>
+                  <th className="border border-navy-700 px-2 py-2">S. No.</th>
+                  <th className="border border-navy-700 px-2 py-2">Item Code</th>
+                  <th className="border border-navy-700 px-2 py-2 text-left">Item Name</th>
+                  <th className="border border-navy-700 px-2 py-2 text-right">Quantity Wt./Nos.</th>
+                  <th className="border border-navy-700 px-2 py-2 text-right">Sale Rate</th>
+                  <th className="border border-navy-700 px-2 py-2 text-right">GST</th>
+                  <th className="border border-navy-700 px-2 py-2 text-right">SHG Development Fund</th>
+                  <th className="border border-navy-700 px-2 py-2 text-right">MRP.</th>
+                  <th className="border border-navy-700 px-2 py-2 text-right">AMOUNT</th>
+                </tr>
+              </thead>
+              <tbody>
+                {saleFormats.format2Bill.items.map((it) => (
+                  <tr key={it.srNo}>
+                    <td className="border border-slate-300 px-2 py-2 text-center">{it.srNo}</td>
+                    <td className="border border-slate-300 px-2 py-2 font-mono">{it.itemCode}</td>
+                    <td className="border border-slate-300 px-2 py-2 font-medium">{it.itemName}</td>
+                    <td className="border border-slate-300 px-2 py-2 text-right">{it.qtyWeightLabel}</td>
+                    <td className="border border-slate-300 px-2 py-2 text-right tabular-nums">{fmtInr(it.saleRatePaise)}</td>
+                    <td className="border border-slate-300 px-2 py-2 text-right tabular-nums">{fmtInr(it.gstPaise)}</td>
+                    <td className="border border-slate-300 px-2 py-2 text-right tabular-nums">{fmtInr(it.shgDevelopFundPaise)}</td>
+                    <td className="border border-slate-300 px-2 py-2 text-right tabular-nums">{fmtInr(it.mrpPaise)}</td>
+                    <td className="border border-slate-300 px-2 py-2 text-right font-bold tabular-nums">{fmtInr(it.amountPaise)}</td>
+                  </tr>
+                ))}
+                <tr className="bg-slate-50 font-bold">
+                  <td colSpan={5} className="border border-slate-400 px-3 py-2 text-right">Gross Amount</td>
+                  <td className="border border-slate-400 px-2 py-2 text-right tabular-nums">{fmtInr(saleFormats.format2Bill.totalGstPaise)}</td>
+                  <td className="border border-slate-400 px-2 py-2 text-right tabular-nums">{fmtInr(saleFormats.format2Bill.totalDevelopFundPaise)}</td>
+                  <td className="border border-slate-400" />
+                  <td className="border border-slate-400 px-2 py-2 text-right tabular-nums">{formatCurrency(saleFormats.format2Bill.grossAmountPaise)}</td>
+                </tr>
+                <tr className="bg-navy-100 font-bold text-navy-950">
+                  <td colSpan={8} className="border border-slate-400 px-3 py-2 text-right">Net Amount</td>
+                  <td className="border border-slate-400 px-2 py-2 text-right tabular-nums">{formatCurrency(saleFormats.format2Bill.netAmountPaise)}</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </Card>
+      )}
+
+      {/* ============ SALE FORMAT 3 ============ */}
+      {mode === 'sale' && saleFmt === 3 && (
+        <Card>
+          <h3 className="text-center text-base font-bold text-navy-900 border-b-2 border-navy-900 pb-2 mb-3">
+            Sale Bill - for SHG (Format - 3)
+          </h3>
+          <div className="mb-3 bg-navy-50/70 border border-surface-border rounded-lg px-3 py-2 text-xs grid grid-cols-1 sm:grid-cols-3 gap-2">
+            <div><strong>SHG Name :</strong> {saleFormats.format3Shg?.nameEn || '-'}</div>
+            <div><strong>SHG ID :</strong> <span className="font-mono">{saleFormats.format3Shg?.code || '-'}</span></div>
+            <div><strong>Cluster ID :</strong> <span className="font-mono">{clusters.find((c) => c.id === saleFormats.format3Shg?.clusterId)?.code || '-'}</span></div>
+          </div>
+          <div className="overflow-x-auto border border-slate-400 rounded">
+            <table className="w-full text-xs border-collapse">
+              <thead className="bg-navy-900 text-white">
+                <tr>
+                  <th rowSpan={2} className="border border-navy-700 px-2 py-2 text-center w-12">S. No.</th>
+                  <th rowSpan={2} className="border border-navy-700 px-2 py-2">Date</th>
+                  <th rowSpan={2} className="border border-navy-700 px-2 py-2">Member ID</th>
+                  <th rowSpan={2} className="border border-navy-700 px-2 py-2 text-left">Member&apos;s Name</th>
+                  <th colSpan={2} className="border border-navy-700 px-2 py-1 text-center">Amount</th>
+                  <th rowSpan={2} className="border border-navy-700 px-2 py-2 text-right">SHG Development Fund</th>
+                </tr>
+                <tr>
+                  <th className="border border-navy-700 px-2 py-1 text-right">Debit</th>
+                  <th className="border border-navy-700 px-2 py-1 text-right">Credit</th>
+                </tr>
+              </thead>
+              <tbody>
+                {saleFormats.format3Rows.map((r) => (
+                  <tr key={r.srNo}>
+                    <td className="border border-slate-300 px-2 py-1.5 text-center">{r.srNo}</td>
+                    <td className="border border-slate-300 px-2 py-1.5">{r.date}</td>
+                    <td className="border border-slate-300 px-2 py-1.5 font-mono">{r.memberCode}</td>
+                    <td className="border border-slate-300 px-2 py-1.5 font-medium">{r.memberName}</td>
+                    <td className="border border-slate-300 px-2 py-1.5 text-right tabular-nums">{r.date ? fmtInr(r.debitPaise) : ''}</td>
+                    <td className="border border-slate-300 px-2 py-1.5 text-right tabular-nums">{r.date ? fmtInr(r.creditPaise) : ''}</td>
+                    <td className="border border-slate-300 px-2 py-1.5 text-right tabular-nums">{r.date ? fmtInr(r.shgDevelopFundPaise) : ''}</td>
+                  </tr>
+                ))}
+                <tr className="bg-navy-100 font-bold text-navy-950">
+                  <td colSpan={4} className="border border-slate-400 px-3 py-2 text-right">Total</td>
+                  <td className="border border-slate-400 px-2 py-2 text-right tabular-nums">{formatCurrency(saleFormats.format3Rows.reduce((s, r) => s + r.debitPaise, 0))}</td>
+                  <td className="border border-slate-400 px-2 py-2 text-right tabular-nums">{formatCurrency(saleFormats.format3Rows.reduce((s, r) => s + r.creditPaise, 0))}</td>
+                  <td className="border border-slate-400 px-2 py-2 text-right tabular-nums">{formatCurrency(saleFormats.format3Rows.reduce((s, r) => s + r.shgDevelopFundPaise, 0))}</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </Card>
+      )}
+
+      {/* ============ SALE FORMAT 4 ============ */}
+      {mode === 'sale' && saleFmt === 4 && (
+        <Card>
+          <h3 className="text-center text-base font-bold text-navy-900 border-b-2 border-navy-900 pb-2 mb-3">
+            Daily Sale Report (Format - 4)
+          </h3>
+          <div className="mb-3 bg-navy-50/70 border border-surface-border rounded-lg px-3 py-2 text-xs">
+            <strong>Date :</strong> {dailyDate || `${fromDate} to ${toDate}`}
+          </div>
+          <div className="overflow-x-auto border border-slate-400 rounded">
+            <table className="w-full text-xs border-collapse">
+              <thead className="bg-navy-900 text-white">
+                <tr>
+                  <th rowSpan={2} className="border border-navy-700 px-2 py-2">S. No.</th>
+                  <th rowSpan={2} className="border border-navy-700 px-2 py-2">Bill No.</th>
+                  <th rowSpan={2} className="border border-navy-700 px-2 py-2">Cluster ID</th>
+                  <th rowSpan={2} className="border border-navy-700 px-2 py-2">SHG ID</th>
+                  <th rowSpan={2} className="border border-navy-700 px-2 py-2">Mem. ID</th>
+                  <th rowSpan={2} className="border border-navy-700 px-2 py-2 text-left">Customer Name</th>
+                  <th colSpan={2} className="border border-navy-700 px-2 py-1 text-center">Amount</th>
+                  <th rowSpan={2} className="border border-navy-700 px-2 py-2 text-right">SHG Develop Fund</th>
+                  <th rowSpan={2} className="border border-navy-700 px-2 py-2 text-center">Pay Mode (Cash/UPI)</th>
+                </tr>
+                <tr>
+                  <th className="border border-navy-700 px-2 py-1 text-right">Debit</th>
+                  <th className="border border-navy-700 px-2 py-1 text-right">Credit</th>
+                </tr>
+              </thead>
+              <tbody>
+                {saleFormats.format4Rows.map((r) => (
+                  <tr key={r.srNo}>
+                    <td className="border border-slate-300 px-2 py-1.5 text-center">{r.srNo}</td>
+                    <td className="border border-slate-300 px-2 py-1.5 font-mono font-semibold">{r.billNo}</td>
+                    <td className="border border-slate-300 px-2 py-1.5 font-mono">{r.clusterCode}</td>
+                    <td className="border border-slate-300 px-2 py-1.5 font-mono">{r.shgCode}</td>
+                    <td className="border border-slate-300 px-2 py-1.5 font-mono">{r.memberCode}</td>
+                    <td className="border border-slate-300 px-2 py-1.5 font-medium">{r.customerName}</td>
+                    <td className="border border-slate-300 px-2 py-1.5 text-right tabular-nums text-emerald-700 font-semibold">{fmtInr(r.debitPaise)}</td>
+                    <td className="border border-slate-300 px-2 py-1.5 text-right tabular-nums text-amber-700 font-semibold">{fmtInr(r.creditPaise)}</td>
+                    <td className="border border-slate-300 px-2 py-1.5 text-right tabular-nums">{fmtInr(r.shgDevelopFundPaise)}</td>
+                    <td className="border border-slate-300 px-2 py-1.5 text-center">{r.payMode}</td>
+                  </tr>
+                ))}
+                <tr className="bg-navy-100 font-bold text-navy-950">
+                  <td colSpan={6} className="border border-slate-400 px-3 py-2 text-right">Total</td>
+                  <td className="border border-slate-400 px-2 py-2 text-right tabular-nums">{formatCurrency(saleFormats.format4Rows.reduce((s, r) => s + r.debitPaise, 0))}</td>
+                  <td className="border border-slate-400 px-2 py-2 text-right tabular-nums">{formatCurrency(saleFormats.format4Rows.reduce((s, r) => s + r.creditPaise, 0))}</td>
+                  <td className="border border-slate-400 px-2 py-2 text-right tabular-nums">{formatCurrency(saleFormats.format4Rows.reduce((s, r) => s + r.shgDevelopFundPaise, 0))}</td>
+                  <td className="border border-slate-400" />
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </Card>
+      )}
+
+      {/* ============ SALE FORMAT 5 ============ */}
+      {mode === 'sale' && saleFmt === 5 && (
+        <Card>
+          <h3 className="text-center text-base font-bold text-navy-900 border-b-2 border-navy-900 pb-2 mb-3">
+            Cluster wise Sale Report (Format - 5)
+          </h3>
+          <div className="mb-3 bg-navy-50/70 border border-surface-border rounded-lg px-3 py-2 text-xs grid grid-cols-1 sm:grid-cols-2 gap-2">
+            <div><strong>Cluster ID :</strong> <span className="font-mono">{saleFormats.format5Cluster?.code || '-'}</span></div>
+            <div><strong>Cluster Name :</strong> {saleFormats.format5Cluster?.nameEn || '-'}</div>
+          </div>
+          <div className="overflow-x-auto border border-slate-400 rounded">
+            <table className="w-full text-xs border-collapse">
+              <thead className="bg-navy-900 text-white">
+                <tr>
+                  <th rowSpan={2} className="border border-navy-700 px-2 py-2">S. No.</th>
+                  <th rowSpan={2} className="border border-navy-700 px-2 py-2">SHG ID</th>
+                  <th rowSpan={2} className="border border-navy-700 px-2 py-2 text-left">SHG Name</th>
+                  <th colSpan={2} className="border border-navy-700 px-2 py-1 text-center">AMOUNT</th>
+                  <th colSpan={2} className="border border-navy-700 px-2 py-1 text-center">SHG Develop Fund</th>
+                </tr>
+                <tr>
+                  <th className="border border-navy-700 px-2 py-1 text-right">Debit</th>
+                  <th className="border border-navy-700 px-2 py-1 text-right">Credit</th>
+                  <th className="border border-navy-700 px-2 py-1 text-right">Debit</th>
+                  <th className="border border-navy-700 px-2 py-1 text-right">Credit</th>
+                </tr>
+              </thead>
+              <tbody>
+                {saleFormats.format5Rows.map((r) => (
+                  <tr key={r.srNo}>
+                    <td className="border border-slate-300 px-2 py-2 text-center">{r.srNo}</td>
+                    <td className="border border-slate-300 px-2 py-2 font-mono">{r.shgCode}</td>
+                    <td className="border border-slate-300 px-2 py-2 font-medium">{r.shgName}</td>
+                    <td className="border border-slate-300 px-2 py-2 text-right tabular-nums">{formatCurrency(r.debitPaise)}</td>
+                    <td className="border border-slate-300 px-2 py-2 text-right tabular-nums">{formatCurrency(r.creditPaise)}</td>
+                    <td className="border border-slate-300 px-2 py-2 text-right tabular-nums">{formatCurrency(r.fundDebitPaise)}</td>
+                    <td className="border border-slate-300 px-2 py-2 text-right tabular-nums font-semibold">{formatCurrency(r.fundCreditPaise)}</td>
+                  </tr>
+                ))}
+                <tr className="bg-navy-100 font-bold text-navy-950">
+                  <td colSpan={3} className="border border-slate-400 px-3 py-2 text-right">Total</td>
+                  <td className="border border-slate-400 px-2 py-2 text-right tabular-nums">{formatCurrency(saleFormats.format5Rows.reduce((s, r) => s + r.debitPaise, 0))}</td>
+                  <td className="border border-slate-400 px-2 py-2 text-right tabular-nums">{formatCurrency(saleFormats.format5Rows.reduce((s, r) => s + r.creditPaise, 0))}</td>
+                  <td className="border border-slate-400 px-2 py-2 text-right tabular-nums">{formatCurrency(saleFormats.format5Rows.reduce((s, r) => s + r.fundDebitPaise, 0))}</td>
+                  <td className="border border-slate-400 px-2 py-2 text-right tabular-nums">{formatCurrency(saleFormats.format5Rows.reduce((s, r) => s + r.fundCreditPaise, 0))}</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </Card>
+      )}
+
+      {/* ============ SALE FORMAT 6 ============ */}
+      {mode === 'sale' && saleFmt === 6 && (
+        <Card>
+          <h3 className="text-center text-base font-bold text-navy-900 border-b-2 border-navy-900 pb-2 mb-3">
+            Item&apos;s Group OR Category wise Sale Report (Format - 6)
+          </h3>
+          <div className="overflow-x-auto border border-slate-400 rounded">
+            <table className="w-full text-xs border-collapse">
+              <thead className="bg-navy-900 text-white">
+                <tr>
+                  <th className="border border-navy-700 px-2 py-2 w-14">S. No.</th>
+                  <th className="border border-navy-700 px-3 py-2 text-left">Item Group</th>
+                  <th className="border border-navy-700 px-3 py-2 text-left">Item Name</th>
+                  <th className="border border-navy-700 px-3 py-2 text-right">Quantity</th>
+                  <th className="border border-navy-700 px-3 py-2 text-right">AMOUNT</th>
+                </tr>
+              </thead>
+              <tbody>
+                {saleFormats.format6Rows.map((r) => (
+                  <tr key={r.srNo}>
+                    <td className="border border-slate-300 px-2 py-2 text-center">{r.srNo}</td>
+                    <td className="border border-slate-300 px-3 py-2 font-mono">{r.itemGroup}</td>
+                    <td className="border border-slate-300 px-3 py-2 font-medium">{r.itemName}</td>
+                    <td className="border border-slate-300 px-3 py-2 text-right tabular-nums">{r.quantity}</td>
+                    <td className="border border-slate-300 px-3 py-2 text-right font-bold tabular-nums">{formatCurrency(r.amountPaise)}</td>
+                  </tr>
+                ))}
+                <tr className="bg-navy-100 font-bold text-navy-950">
+                  <td colSpan={3} className="border border-slate-400 px-3 py-2 text-right">Total</td>
+                  <td className="border border-slate-400 px-3 py-2 text-right tabular-nums">{saleFormats.format6Rows.reduce((s, r) => s + r.quantity, 0)}</td>
+                  <td className="border border-slate-400 px-3 py-2 text-right tabular-nums">{formatCurrency(saleFormats.format6Rows.reduce((s, r) => s + r.amountPaise, 0))}</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </Card>
+      )}
+
+      {/* ============ SALE FORMAT 7 ============ */}
+      {mode === 'sale' && saleFmt === 7 && (
+        <Card>
+          <h3 className="text-center text-base font-bold text-navy-900 border-b-2 border-navy-900 pb-2 mb-3">
+            Item wise Sale Report (Format - 7)
+          </h3>
+          <div className="overflow-x-auto border border-slate-400 rounded">
+            <table className="w-full text-xs border-collapse">
+              <thead className="bg-navy-900 text-white">
+                <tr>
+                  <th className="border border-navy-700 px-2 py-2 w-14">S. No.</th>
+                  <th className="border border-navy-700 px-3 py-2">Item Code</th>
+                  <th className="border border-navy-700 px-3 py-2 text-left">Item Name</th>
+                  <th className="border border-navy-700 px-3 py-2">Item Group</th>
+                  <th className="border border-navy-700 px-3 py-2 text-right">Quantity</th>
+                  <th className="border border-navy-700 px-3 py-2 text-right">AMOUNT</th>
+                </tr>
+              </thead>
+              <tbody>
+                {saleFormats.format7Rows.map((r) => (
+                  <tr key={r.srNo}>
+                    <td className="border border-slate-300 px-2 py-2 text-center">{r.srNo}</td>
+                    <td className="border border-slate-300 px-3 py-2 font-mono">{r.itemCode}</td>
+                    <td className="border border-slate-300 px-3 py-2 font-medium">{r.itemName}</td>
+                    <td className="border border-slate-300 px-3 py-2 font-mono">{r.itemGroup}</td>
+                    <td className="border border-slate-300 px-3 py-2 text-right tabular-nums">{r.quantity}</td>
+                    <td className="border border-slate-300 px-3 py-2 text-right font-bold tabular-nums">{formatCurrency(r.amountPaise)}</td>
+                  </tr>
+                ))}
+                <tr className="bg-navy-100 font-bold text-navy-950">
+                  <td colSpan={4} className="border border-slate-400 px-3 py-2 text-right">Total</td>
+                  <td className="border border-slate-400 px-3 py-2 text-right tabular-nums">{saleFormats.format7Rows.reduce((s, r) => s + r.quantity, 0)}</td>
+                  <td className="border border-slate-400 px-3 py-2 text-right tabular-nums">{formatCurrency(saleFormats.format7Rows.reduce((s, r) => s + r.amountPaise, 0))}</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </Card>
+      )}
+    </div>
+  );
+};

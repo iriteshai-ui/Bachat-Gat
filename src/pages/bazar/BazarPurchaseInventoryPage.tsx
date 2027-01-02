@@ -35,6 +35,7 @@ import {
   inputCls,
 } from '../../components/ui';
 import { DataTable } from '../../components/ui/DataTable';
+import { BazarFormatsView } from '../../components/bazar/BazarFormatsView';
 
 export const BazarPurchaseInventoryPage: React.FC = () => {
   const { t } = useTranslation();
@@ -42,7 +43,7 @@ export const BazarPurchaseInventoryPage: React.FC = () => {
 
   const orgId = currentOrg?.id || '';
   const bazar = db.bazar;
-  const [tab, setTab] = useState<'bills' | 'format1' | 'format2' | 'format3'>('bills');
+  const [tab, setTab] = useState<'bills' | 'format1' | 'format2' | 'format3' | 'stock_formats'>('bills');
 
   const [fromDate, setFromDate] = useState('2026-04-01');
   const [toDate, setToDate] = useState('2027-03-31');
@@ -525,8 +526,22 @@ export const BazarPurchaseInventoryPage: React.FC = () => {
           { id: 'format1', label: t('bazar.format1Title'), count: format1Rows.length },
           { id: 'format2', label: t('bazar.format2Title'), count: format2Rows.length },
           { id: 'format3', label: t('bazar.format3Title'), count: format3Rows.length },
+          { id: 'stock_formats', label: 'Stock Report Formats (1–3)' },
         ]}
       />
+
+      {tab === 'stock_formats' && bazar && (
+        <BazarFormatsView
+          mode="stock"
+          bazar={bazar}
+          organizationId={orgId}
+          clusters={db.clusters.filter((c) => c.organizationId === orgId)}
+          shgs={db.shgs.filter((s) => s.organizationId === orgId)}
+          members={db.members.filter((m) => m.organizationId === orgId)}
+          fromDate={fromDate}
+          toDate={toDate}
+        />
+      )}
 
       <Card className="no-print">
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5 items-end">

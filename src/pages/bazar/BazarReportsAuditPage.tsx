@@ -26,6 +26,7 @@ import {
   inputCls,
 } from '../../components/ui';
 import { DataTable } from '../../components/ui/DataTable';
+import { BazarFormatsView } from '../../components/bazar/BazarFormatsView';
 
 type ReportKind =
   | 'member_sales'
@@ -45,7 +46,7 @@ export const BazarReportsAuditPage: React.FC = () => {
 
   const orgId = currentOrg?.id || '';
   const bazar = db.bazar;
-  const [tab, setTab] = useState<'reports' | 'approvals' | 'audit' | 'settings'>('reports');
+  const [tab, setTab] = useState<'reports' | 'sale_formats' | 'stock_formats' | 'approvals' | 'audit' | 'settings'>('reports');
   const [reportKind, setReportKind] = useState<ReportKind>('seller_sales');
   const [fromDate, setFromDate] = useState('2026-04-01');
   const [toDate, setToDate] = useState('2027-03-31');
@@ -334,11 +335,39 @@ export const BazarReportsAuditPage: React.FC = () => {
         onChange={(k) => setTab(k as typeof tab)}
         tabs={[
           { id: 'reports', label: 'Bazar Sales Reports (D–M)' },
+          { id: 'sale_formats', label: 'Sale Formats (1–7)' },
+          { id: 'stock_formats', label: 'Stock Formats (1–3)' },
           { id: 'approvals', label: 'Approval Queue', count: orgApprovals.filter((a) => a.status === 'pending').length },
           { id: 'audit', label: 'Bazar Audit Logs', count: orgAuditLogs.length },
           ...(canConfigureAdmin ? [{ id: 'settings', label: t('bazar.settings') }] : []),
         ]}
       />
+
+      {tab === 'sale_formats' && bazar && (
+        <BazarFormatsView
+          mode="sale"
+          bazar={bazar}
+          organizationId={orgId}
+          clusters={db.clusters.filter((c) => c.organizationId === orgId)}
+          shgs={db.shgs.filter((s) => s.organizationId === orgId)}
+          members={db.members.filter((m) => m.organizationId === orgId)}
+          fromDate={fromDate}
+          toDate={toDate}
+        />
+      )}
+
+      {tab === 'stock_formats' && bazar && (
+        <BazarFormatsView
+          mode="stock"
+          bazar={bazar}
+          organizationId={orgId}
+          clusters={db.clusters.filter((c) => c.organizationId === orgId)}
+          shgs={db.shgs.filter((s) => s.organizationId === orgId)}
+          members={db.members.filter((m) => m.organizationId === orgId)}
+          fromDate={fromDate}
+          toDate={toDate}
+        />
+      )}
 
       {tab === 'reports' && (
         <div className="space-y-4">
@@ -458,6 +487,9 @@ export const BazarReportsAuditPage: React.FC = () => {
               </label>
               <FormField label="Default GST %">
                 <input type="number" className={inputCls} value={settingsForm.defaultGstPercent} onChange={(e) => setSettingsForm({ ...settingsForm, defaultGstPercent: Number(e.target.value) || 0 })} />
+              </FormField>
+              <FormField label="SHG Development Fund %">
+                <input type="number" step="0.5" className={inputCls} value={settingsForm.shgDevelopFundPercent ?? 2} onChange={(e) => setSettingsForm({ ...settingsForm, shgDevelopFundPercent: Number(e.target.value) || 0 })} />
               </FormField>
             </div>
 

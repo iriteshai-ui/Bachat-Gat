@@ -164,6 +164,7 @@ export function getBazarSettingsForOrg(
     requireProductApproval: true,
     requireSellerApproval: true,
     defaultGstPercent: 5,
+    shgDevelopFundPercent: 2,
     purchaseAccountCode: '5101',
     creditorAccountCode: '2101',
     salesAccountCode: '4101',

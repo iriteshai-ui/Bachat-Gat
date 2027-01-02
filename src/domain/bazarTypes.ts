@@ -34,6 +34,7 @@ export interface BazarSettings {
   requireProductApproval: boolean;
   requireSellerApproval: boolean;
   defaultGstPercent: number;
+  shgDevelopFundPercent?: number;
   // Configurable Accounting Account Head Codes (linked to ERP AccountHead)
   purchaseAccountCode: string; // e.g. '5101' Goods Purchase Account
   creditorAccountCode: string; // e.g. '2101' Sundry Creditors

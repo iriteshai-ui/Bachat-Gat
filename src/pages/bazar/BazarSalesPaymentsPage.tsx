@@ -20,6 +20,7 @@ import {
   inputCls,
 } from '../../components/ui';
 import { DataTable } from '../../components/ui/DataTable';
+import { BazarFormatsView } from '../../components/bazar/BazarFormatsView';
 
 export const BazarSalesPaymentsPage: React.FC = () => {
   const { t } = useTranslation();
@@ -27,7 +28,7 @@ export const BazarSalesPaymentsPage: React.FC = () => {
 
   const orgId = currentOrg?.id || '';
   const bazar = db.bazar;
-  const [tab, setTab] = useState<'invoices' | 'register' | 'returns' | 'payments'>('invoices');
+  const [tab, setTab] = useState<'invoices' | 'register' | 'sale_formats' | 'returns' | 'payments'>('invoices');
   const [fromDate, setFromDate] = useState('2026-04-01');
   const [toDate, setToDate] = useState('2027-03-31');
 
@@ -380,10 +381,24 @@ export const BazarSalesPaymentsPage: React.FC = () => {
         tabs={[
           { id: 'invoices', label: 'Sales Invoices', count: invoices.length },
           { id: 'register', label: 'Bazar Sales Register', count: invoices.length },
+          { id: 'sale_formats', label: 'Sale Formats (1–7)' },
           { id: 'returns', label: 'Sales Return Register', count: salesReturns.length },
           { id: 'payments', label: 'Payment Ledger', count: payments.length },
         ]}
       />
+
+      {tab === 'sale_formats' && bazar && (
+        <BazarFormatsView
+          mode="sale"
+          bazar={bazar}
+          organizationId={orgId}
+          clusters={db.clusters.filter((c) => c.organizationId === orgId)}
+          shgs={db.shgs.filter((s) => s.organizationId === orgId)}
+          members={db.members.filter((m) => m.organizationId === orgId)}
+          fromDate={fromDate}
+          toDate={toDate}
+        />
+      )}
 
       <Card className="no-print">
         <div className="flex flex-wrap items-end justify-between gap-3">
